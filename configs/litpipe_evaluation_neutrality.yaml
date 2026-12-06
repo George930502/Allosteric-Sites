@@ -1,0 +1,244 @@
+name: Global Quantum + AI Challenge 2026 — Scientific-Neutral Evaluation Protocol Review (E1-E3)
+description: 'Systematic literature review of scientific-neutral evaluation methodology across three pillars:
+  (E1) Class-imbalance & prevalence-invariant ranking metrics (PR-AUC vs. PRG, normalized AUPRC, AUROC,
+  enrichment factors, metric pitfalls); (E2) Statistical multi-method benchmarking, ranking stability,
+  stratum/covariate adjustment, and Bayesian/frequentist ROPE inference; and (E3) Structural biology &
+  allosteric/binding-site benchmarking neutrality (biological assemblies, cofactor/metal stripping, physical
+  validity, CASP/CAPRI/LIGYSIS/AlloBench/CryptoBench/AlloDyn).'
+cache_db: data/cache/litpipe.sqlite
+rate_limit_lock: data/cache/.s2_rate.lock
+min_interval_sec: 3.5
+output_dir: data/corpus_eval_neutrality
+pillars:
+- id: E1
+  name: Metric Neutrality, Prevalence Bias & Class-Imbalance Ranking Evaluation
+  target_shortlist_count: 6
+  positive_keywords:
+  - metrics reloaded
+  - precision-recall
+  - precision-recall-gain
+  - auprc
+  - pr-auc
+  - class imbalance
+  - prevalence
+  - enrichment factor
+  - metric pitfalls
+  - auroc
+  negative_keywords:
+  - clinical trial
+  - case report
+- id: E2
+  name: Statistical Benchmarking, Ranking Stability & Winner-Selection Rigor
+  target_shortlist_count: 6
+  positive_keywords:
+  - statistical comparisons of classifiers
+  - bayesian analysis
+  - rope
+  - wilcoxon
+  - challenge results
+  - ranking stability
+  - method comparison
+  - methodological failures
+  - covariate
+  - hierarchical
+  negative_keywords:
+  - clinical trial
+  - case report
+- id: E3
+  name: Structural Biology & Allosteric/Binding-Site Preprocessing & Evaluation Neutrality
+  target_shortlist_count: 6
+  positive_keywords:
+  - allosteric site
+  - binding site
+  - biological assembly
+  - posebusters
+  - casp
+  - capri
+  - ligysis
+  - cryptobench
+  - allobench
+  - allodyn
+  - cofactor
+  negative_keywords:
+  - clinical trial
+  - case report
+seeds:
+- index: 1
+  title: 'Metrics reloaded: recommendations for image analysis validation'
+  doi: 10.1038/s41592-023-02151-z
+  year: 2024
+  pillar: E1
+  snowball: true
+- index: 2
+  title: Understanding metric-related pitfalls in image analysis validation
+  doi: 10.1038/s41592-023-02150-0
+  year: 2024
+  pillar: E1
+  snowball: true
+- index: 3
+  title: The receiver operating characteristic curve accurately assesses imbalanced datasets
+  doi: 10.1016/j.patter.2024.100994
+  year: 2024
+  pillar: E1
+  snowball: true
+- index: 4
+  title: A Closer Look at AUROC and AUPRC under Class Imbalance
+  doi: 10.52202/079017-1400
+  year: 2024
+  pillar: E1
+  snowball: true
+- index: 5
+  title: The Effect of Class Imbalance on Precision-Recall Curves
+  doi: 10.1162/neco_a_01362
+  year: 2021
+  pillar: E1
+  snowball: false
+- index: 6
+  title: The Precision-Recall Plot Is More Informative than the ROC Plot When Evaluating Binary Classifiers
+    on Imbalanced Datasets
+  doi: 10.1371/journal.pone.0118432
+  year: 2015
+  pillar: E1
+  snowball: false
+- index: 7
+  title: 'Precision-Recall-Gain Curves: PR Analysis Done Right'
+  doi: 10.5555/2969239.2969329
+  year: 2015
+  pillar: E1
+  snowball: false
+- index: 8
+  title: Statistical Comparisons of Classifiers over Multiple Data Sets
+  doi: 10.5555/1248547.1248548
+  year: 2006
+  pillar: E2
+  snowball: false
+- index: 9
+  title: 'Time for a change: a tutorial for comparing multiple classifiers through Bayesian analysis'
+  doi: 10.48550/arXiv.1606.04316
+  year: 2017
+  pillar: E2
+  snowball: true
+- index: 10
+  title: 'Machine learning for medical imaging: methodological failures and recommendations for the future'
+  doi: 10.1038/s41746-022-00592-y
+  year: 2022
+  pillar: E2
+  snowball: true
+- index: 11
+  title: Methods and open-source toolkit for analyzing and visualizing challenge results
+  doi: 10.1038/s41598-021-82017-6
+  year: 2021
+  pillar: E2
+  snowball: true
+- index: 12
+  title: Practically Significant Method Comparison Protocols for Machine Learning in Small Molecule Drug
+    Discovery
+  doi: 10.1021/acs.jcim.5c01609
+  year: 2025
+  pillar: E2
+  snowball: true
+- index: 13
+  title: 'PoseBusters: AI-based docking methods fail to generate physically valid poses or generalise
+    to novel sequences'
+  doi: 10.1039/d3sc04185a
+  year: 2024
+  pillar: E3
+  snowball: true
+- index: 14
+  title: Comparative evaluation of methods for the prediction of protein-ligand binding sites
+  doi: 10.1186/s13321-024-00923-z
+  year: 2024
+  pillar: E3
+  snowball: false
+- index: 15
+  title: 'AlloBench: A Data Set Pipeline for the Development and Benchmarking of Allosteric Site Prediction
+    Tools'
+  doi: 10.1021/acsomega.5c01263
+  year: 2025
+  pillar: E3
+  snowball: false
+- index: 16
+  title: 'CryptoBench: cryptic protein-ligand binding sites dataset and benchmark'
+  doi: 10.1093/bioinformatics/btae745
+  year: 2024
+  pillar: E3
+  snowball: false
+- index: 17
+  title: Benchmark Bias and Conformational Dynamics in Allosteric Site Prediction
+  doi: 10.64898/2026.05.22.727284
+  year: 2026
+  pillar: E3
+  snowball: false
+- index: 18
+  title: Critical assessment of methods of protein structure prediction (CASP)-Round XV
+  doi: 10.1002/prot.26617
+  year: 2023
+  pillar: E3
+  snowball: false
+- index: 19
+  title: 'Impact of AlphaFold on structure prediction of protein complexes: The CASP15-CAPRI experiment'
+  doi: 10.1002/prot.26609
+  year: 2023
+  pillar: E3
+  snowball: false
+s2_bulk_queries: []
+s2_relevance_queries: []
+s2_snippet_queries: []
+arxiv_queries:
+- query: ti:"Precision-Recall" AND (auprc OR prevalence OR "class imbalance")
+  pillar: E1
+  max_results: 15
+  sort_by: relevance
+europepmc_queries:
+- query: TITLE_ABS:("Metrics reloaded" OR ("precision-recall" AND "class imbalance" AND "prevalence"))
+    AND OPEN_ACCESS:y
+  pillar: E1
+  max_results: 15
+  sort_by: CITED desc
+- query: TITLE_ABS:(("allosteric site" OR "binding site") AND ("benchmark" OR "biological assembly" OR
+    "cryptic")) AND OPEN_ACCESS:y
+  pillar: E3
+  max_results: 15
+  sort_by: CITED desc
+openalex_queries:
+- query: Metrics reloaded validation pitfalls precision-recall class imbalance prevalence
+  pillar: E1
+  max_results: 15
+  sort_by: cited_by_count:desc
+- query: statistical comparison classifiers Bayesian ROPE ranking stability challenge results
+  pillar: E2
+  max_results: 15
+  sort_by: cited_by_count:desc
+- query: protein binding site allosteric benchmark biological assembly PoseBusters CASP CAPRI
+  pillar: E3
+  max_results: 15
+  sort_by: cited_by_count:desc
+snowball:
+  max_citations_per_seed: 10
+  max_references_per_seed: 10
+  recommendations_per_pillar: 10
+  enable_recommendations: false
+scoring:
+  weight_specter: 0.3
+  weight_graph: 0.25
+  weight_recency_impact: 0.2
+  weight_challenge_fit: 0.2
+  weight_oa: 0.05
+  seed_bonus: 0.25
+  max_candidates_to_enrich: 150
+  shortlist_size: 19
+  global_positive_keywords:
+  - precision-recall
+  - prevalence
+  - imbalance
+  - metrics reloaded
+  - bayesian
+  - ranking stability
+  - benchmark
+  - allosteric
+  - binding site
+  - biological assembly
+  global_negative_keywords:
+  - clinical trial
+  - case report
+  - patient survival

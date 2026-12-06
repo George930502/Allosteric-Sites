@@ -1,0 +1,34 @@
+# Environment & Python artifacts
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+.licenses/
+*.egg-info/
+
+# Ephemeral pipeline caches & downloads (keep directory placeholders)
+data/cache/*
+!data/cache/.gitkeep
+data/downloads/*
+!data/downloads/.gitkeep
+data/corpus*/
+
+# Local Chinese translations (not committed to canonical English repository)
+docs_zh/
+
+# Local internal QA & audit dossiers (never committed)
+.internal/
+
+# Large fetchable structural files (restorable via scripts/fetch_structures.py)
+data/benchmarks/structures/*.cif
+data/structures/*.cif
+data/structures/alphafold/*.cif
+data/structures/alphafold/*.json
+
+# Local non-redistributable challenge PDF & experiment outputs
+Challenge-Statement.pdf
+outputs/*
+!outputs/.gitkeep

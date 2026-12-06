@@ -1,0 +1,6 @@
+{
+  "data/benchmarks/tier1_dev.json": "cd9ecc7c4af0710871b8996f871026f1cfb4d008ff2726077177e6d5ac24c48b",
+  "data/benchmarks/tier2a_checkpoint.json": "6f4e5655314f42eed48dc490cee44671c8229ef5741b1e0cecaed500c7a6e1c2",
+  "data/benchmarks/tier2b_holdout.json": "ce704e81d8738678d6457b210cc1563ebc3fd807ab1610236b2915fa5edf7766",
+  "data/benchmarks/tier3_challenge.json": "0d71f73ae4067193a037933ed2c2233a4fa93248326c240664832a005b714bed"
+}

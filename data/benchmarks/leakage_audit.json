@@ -1,0 +1,137 @@
+{
+  "max_seq_id_threshold": 0.3,
+  "max_tm_score_threshold": 0.5,
+  "n_pairs_checked": 863,
+  "n_violations": 0,
+  "passed": true,
+  "max_seq_id": 0.219,
+  "max_tm_score": 0.4965,
+  "max_seq_id_pair": {
+    "tier_a": "tier1_dev",
+    "target_a": "1NH7_1NH8_HIS",
+    "tier_b": "tier2a_checkpoint",
+    "target_b": "1YGY_3DC2_SER",
+    "seq_id": 0.219,
+    "tm_score": 0.4625
+  },
+  "max_tm_score_pair": {
+    "tier_a": "tier2b_holdout",
+    "target_a": "1PVD_2VK8_2OP",
+    "tier_b": "tier3_challenge",
+    "target_b": "KRAS_G12C_official",
+    "seq_id": 0.1471,
+    "tm_score": 0.4965
+  },
+  "per_tier_counts": {
+    "tier1_dev": 19,
+    "tier2a_checkpoint": 11,
+    "tier2b_holdout": 12,
+    "tier3_challenge": 7
+  },
+  "violations": [],
+  "rcsb_tier3_myosin_verification": {
+    "9I8P": {
+      "http_status": 200,
+      "resolution_A": 2.601,
+      "methods": [
+        "X-RAY DIFFRACTION"
+      ],
+      "title": "Human beta-cardiac myosin wild type motor domain in the pre-powerstroke state, MgADP.VO4 form",
+      "uniprot_ids": [
+        "P12883"
+      ],
+      "ligands": [
+        "VO4",
+        "EDO",
+        "SO4",
+        "GOL",
+        "ADP",
+        "MG"
+      ]
+    },
+    "31GZ": {
+      "http_status": 200,
+      "resolution_A": 3.1,
+      "methods": [
+        "ELECTRON MICROSCOPY"
+      ],
+      "title": "Human beta-cardiac myosin motor domain in the primed state",
+      "uniprot_ids": [
+        "P12883"
+      ],
+      "ligands": [
+        "ADP",
+        "PO4",
+        "MG"
+      ]
+    },
+    "9GZ2": {
+      "http_status": 200,
+      "resolution_A": 2.9,
+      "methods": [
+        "ELECTRON MICROSCOPY"
+      ],
+      "title": "Beta-cardiac heavy meromyosin motor domain in the primed state complexed to mavacamten",
+      "uniprot_ids": [
+        "P12883"
+      ],
+      "ligands": [
+        "MG",
+        "PO4",
+        "XB2",
+        "ADP"
+      ]
+    },
+    "4DB1": {
+      "http_status": 200,
+      "resolution_A": 2.6,
+      "methods": [
+        "X-RAY DIFFRACTION"
+      ],
+      "title": "Cardiac human myosin S1dC, beta isoform complexed with Mn-AMPPNP",
+      "uniprot_ids": [
+        "P12883"
+      ],
+      "ligands": [
+        "MN",
+        "ANP"
+      ]
+    },
+    "5N69": {
+      "http_status": 200,
+      "resolution_A": 2.45,
+      "methods": [
+        "X-RAY DIFFRACTION"
+      ],
+      "title": "Cardiac muscle myosin S1 fragment in the pre-powerstroke state co-crystallized with the activator Omecamtiv Mecarbil",
+      "uniprot_ids": [
+        "P85100",
+        "Q9BE39"
+      ],
+      "ligands": [
+        "TCE",
+        "GOL",
+        "2OW",
+        "MG",
+        "VO4",
+        "ADP"
+      ]
+    },
+    "8QYP": {
+      "http_status": 200,
+      "resolution_A": 2.759,
+      "methods": [
+        "X-RAY DIFFRACTION"
+      ],
+      "title": "Beta-cardiac myosin motor domain in the pre-powerstroke state",
+      "uniprot_ids": [
+        "Q9BE39"
+      ],
+      "ligands": [
+        "ADP",
+        "VO4",
+        "MG"
+      ]
+    }
+  }
+}

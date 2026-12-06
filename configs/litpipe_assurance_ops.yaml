@@ -1,0 +1,297 @@
+name: Global Quantum + AI Challenge 2026 — Frontier AI-Science Assurance & Verification Ops (A1-A5)
+description: Unified systematic review of Agile scientific discovery loops, scientific software V&V, metamorphic
+  testing, multi-agent debiasing and adversarial verification, citation-entailment factuality, and reproducible
+  AI-for-science operations (pillars A1-A5).
+cache_db: data/cache/litpipe.sqlite
+rate_limit_lock: data/cache/.s2_rate.lock
+min_interval_sec: 3.5
+output_dir: data/corpus_assurance
+pillars:
+- id: A1
+  name: Agile Scientific Discovery Loops, Scientific Software V&V & Metamorphic Testing
+  target_shortlist_count: 8
+  positive_keywords:
+  - scientific software
+  - scientific computing
+  - agile
+  - scrum
+  - reproducible
+  - reproducibility
+  - metamorphic testing
+  - oracle problem
+  - verification
+  - validation
+  - best practices
+  - computational research
+  - software engineering
+  - testing
+  - silent error
+  negative_keywords:
+  - clinical trial
+  - phase iii
+  - case report
+- id: A2
+  name: AI-Agent Scientific Discovery, Multi-Agent Verification & Anti-Bias Protocols
+  target_shortlist_count: 8
+  positive_keywords:
+  - ai scientist
+  - co-scientist
+  - virtual lab
+  - multi-agent
+  - multiagent
+  - debate
+  - verification
+  - leakage
+  - reproducibility crisis
+  - automated scientific discovery
+  - hallucination
+  - factuality
+  - critic
+  - scientific discovery
+  - bias
+  negative_keywords:
+  - clinical trial
+  - phase iii
+  - case report
+- id: A3
+  name: Multi-Agent Failure Taxonomies, Debiasing & Adversarial Debate Verification
+  target_shortlist_count: 6
+  positive_keywords:
+  - multi-agent
+  - multi-llm debate
+  - adversarial debate
+  - failure taxonomy
+  - biased consensus
+  - correlated bias
+  - sycophancy
+  - scalable oversight
+  - verification
+  - persuasive
+  - truthful
+  negative_keywords:
+  - clinical trial
+  - phase iii
+  - case report
+- id: A4
+  name: Scientific Citation Hallucination, Retrieval Grounding & Claim-Entailment Checking
+  target_shortlist_count: 6
+  positive_keywords:
+  - citation hallucination
+  - citation attribution
+  - retrieval-augmented
+  - scientific literature
+  - entailment
+  - hallucination checker
+  - factuality
+  - contradiction detection
+  - literature synthesis
+  - reference-based
+  negative_keywords:
+  - clinical trial
+  - phase iii
+  - case report
+- id: A5
+  name: Frontier AI-for-Science Ops, Computational Reproducibility & Low-Friction Co-Pilot Workflows
+  target_shortlist_count: 6
+  positive_keywords:
+  - computational reproducibility
+  - scientific discovery
+  - research assistant
+  - replicate
+  - paperbench
+  - core-bench
+  - scienceagentbench
+  - lab-in-the-loop
+  - autonomous research
+  - multi-agent system
+  - human-in-the-loop
+  negative_keywords:
+  - clinical trial
+  - phase iii
+  - case report
+seeds:
+- index: 1
+  title: Best Practices for Scientific Computing
+  doi: 10.1371/journal.pbio.1001745
+  year: 2014
+  pillar: A1
+  snowball: true
+- index: 2
+  title: Good enough practices in scientific computing
+  doi: 10.1371/journal.pcbi.1005510
+  year: 2017
+  pillar: A1
+  snowball: true
+- index: 3
+  title: What Do We Know about Scientific Software Development's Agile Practices?
+  doi: 10.1109/MCSE.2011.113
+  year: 2012
+  pillar: A1
+  snowball: true
+- index: 4
+  title: 'Testing scientific software: A systematic literature review'
+  doi: 10.1016/j.infsof.2014.05.006
+  year: 2014
+  pillar: A1
+  snowball: true
+- index: 5
+  title: 'Metamorphic Testing: A Review of Challenges and Opportunities'
+  doi: 10.1145/3143561
+  year: 2018
+  pillar: A1
+  snowball: true
+- index: 6
+  title: Ten Simple Rules for Reproducible Computational Research
+  doi: 10.1371/journal.pcbi.1003285
+  year: 2013
+  pillar: A1
+  snowball: false
+- index: 7
+  title: Towards an AI co-scientist
+  doi: 10.48550/arXiv.2502.18864
+  year: 2025
+  pillar: A2
+  snowball: true
+- index: 8
+  title: The Virtual Lab of AI agents designs new SARS-CoV-2 nanobodies
+  doi: 10.1038/s41586-025-09442-9
+  year: 2025
+  pillar: A2
+  snowball: true
+- index: 9
+  title: 'The AI Scientist: Towards Fully Automated Open-Ended Scientific Discovery'
+  doi: 10.48550/arXiv.2408.06292
+  year: 2024
+  pillar: A2
+  snowball: true
+- index: 10
+  title: 'The AI Scientist-v2: Workshop-Level Automated Scientific Discovery via Agentic Tree Search'
+  doi: 10.48550/arXiv.2504.08066
+  year: 2025
+  pillar: A2
+  snowball: false
+- index: 11
+  title: Leakage and the reproducibility crisis in machine-learning-based science
+  doi: 10.1016/j.patter.2023.100804
+  year: 2023
+  pillar: A2
+  snowball: true
+- index: 12
+  title: Improving Factuality and Reasoning in Language Models through Multiagent Debate
+  doi: 10.48550/arXiv.2305.14325
+  year: 2024
+  pillar: A2
+  snowball: false
+- index: 13
+  title: Scientific discovery in the age of artificial intelligence
+  doi: 10.1038/s41586-023-06221-2
+  year: 2023
+  pillar: A2
+  snowball: false
+s2_bulk_queries:
+- query: ("scientific software" | "scientific computing") +(agile | scrum | testing | "oracle problem"
+    | "metamorphic testing")
+  pillar: A1
+  sort: citationCount:desc
+  year: 2010-
+  max_results: 30
+- query: ("reproducible computational research" | "scientific computing") +("best practices" | "good enough"
+    | verification)
+  pillar: A1
+  sort: citationCount:desc
+  year: 2012-
+  max_results: 25
+- query: ("ai scientist" | "co-scientist" | "virtual lab") +("scientific discovery" | agents | verification
+    | review)
+  pillar: A2
+  sort: citationCount:desc
+  year: 2023-
+  max_results: 30
+- query: ("multiagent debate" | "multi-agent debate" | "data leakage") +(factuality | "reproducibility
+    crisis" | science)
+  pillar: A2
+  sort: citationCount:desc
+  year: 2022-
+  max_results: 25
+s2_relevance_queries:
+- query: agile practices scientific software development empirical study scrum
+  pillar: A1
+  year: 2010-
+  limit: 15
+- query: testing scientific software oracle problem metamorphic testing verification
+  pillar: A1
+  year: 2012-
+  limit: 15
+- query: AI co-scientist virtual lab multi-agent scientific discovery critic verification
+  pillar: A2
+  year: 2023-
+  limit: 15
+- query: leakage reproducibility crisis machine learning science model info sheet
+  pillar: A2
+  year: 2022-
+  limit: 15
+s2_snippet_queries:
+- query: scientific software agile practices oracle problem metamorphic testing
+  pillar: A1
+  limit: 10
+- query: AI scientist virtual lab co-scientist multi-agent verification data leakage
+  pillar: A2
+  limit: 10
+arxiv_queries: []
+europepmc_queries:
+- query: TITLE_ABS:("scientific computing" AND ("best practices" OR "reproducible" OR "testing")) AND
+    OPEN_ACCESS:y
+  pillar: A1
+  max_results: 15
+  sort_by: CITED desc
+- query: TITLE_ABS:(("leakage" OR "virtual lab" OR "co-scientist") AND ("reproducibility" OR "scientific
+    discovery" OR "AI agents")) AND OPEN_ACCESS:y
+  pillar: A2
+  max_results: 15
+  sort_by: CITED desc
+openalex_queries:
+- query: scientific software testing oracle problem metamorphic testing agile practices
+  pillar: A1
+  max_results: 15
+  sort_by: cited_by_count:desc
+- query: AI co-scientist virtual lab automated scientific discovery multi-agent verification
+  pillar: A2
+  max_results: 15
+  sort_by: cited_by_count:desc
+- query: leakage reproducibility crisis machine learning based science
+  pillar: A2
+  max_results: 15
+  sort_by: cited_by_count:desc
+snowball:
+  max_citations_per_seed: 12
+  max_references_per_seed: 10
+  recommendations_per_pillar: 15
+  enable_recommendations: true
+scoring:
+  weight_specter: 0.34
+  weight_graph: 0.24
+  weight_recency_impact: 0.16
+  weight_challenge_fit: 0.2
+  weight_oa: 0.06
+  seed_bonus: 0.22
+  max_candidates_to_enrich: 200
+  shortlist_size: 16
+  global_positive_keywords:
+  - scientific software
+  - scientific computing
+  - agile
+  - metamorphic testing
+  - oracle problem
+  - reproducible
+  - ai scientist
+  - co-scientist
+  - virtual lab
+  - multi-agent
+  - leakage
+  - verification
+  - factuality
+  global_negative_keywords:
+  - clinical trial
+  - phase iii
+  - case report
+  - patient survival

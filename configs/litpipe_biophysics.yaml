@@ -1,0 +1,322 @@
+name: Global Quantum + AI Challenge 2026 — Bio-Chemical & Ensemble Allostery Review (B1-B4)
+description: First-principles biophysical, biochemical, and statistical-thermodynamic literature expansion
+  covering conformational ensembles, Kirchhoff spanning-tree thermostatistics, MD-free co-vibrational
+  modes, physicochemical residue networks, local frustration, intrinsic disorder, and target biochemistry.
+cache_db: data/cache/litpipe.sqlite
+rate_limit_lock: data/cache/.s2_rate.lock
+min_interval_sec: 1.65
+output_dir: data/corpus_biophysics
+pillars:
+- id: B1
+  name: Ensemble Allostery, Statistical Thermodynamics & Condition Dependence
+  target_shortlist_count: 8
+  positive_keywords:
+  - ensemble
+  - allostery
+  - allosteric
+  - population shift
+  - free energy landscape
+  - thermodynamic coupling
+  - dynamic allostery
+  - entropic
+  - temperature
+  - b-factor
+  - conformational ensemble
+  - second secret of life
+  negative_keywords:
+  - clinical trial
+  - phase ii
+  - phase iii
+  - case report
+- id: B2
+  name: Topology, Graph Thermostatistics, Kirchhoff Spanning Trees & MD-Free Co-Vibrational Modes
+  target_shortlist_count: 8
+  positive_keywords:
+  - kirchhoff
+  - spanning-tree
+  - spanning tree
+  - thermostatistics
+  - co-vibrational
+  - covib
+  - cryptic pocket
+  - normal mode
+  - ohm
+  - percolation
+  - bond-to-bond
+  - markov transient
+  - rigidity
+  - effective resistance
+  - allosteric communication
+  negative_keywords:
+  - clinical trial
+  - phase iii
+- id: B3
+  name: Physicochemical Interaction Networks, Local Frustration & Cryptic Pocket Chemistry
+  target_shortlist_count: 6
+  positive_keywords:
+  - frustration
+  - energetic frustration
+  - hydrogen bond
+  - salt bridge
+  - hydrophobic
+  - side-chain
+  - rotamer
+  - residue interaction network
+  - energy-weighted
+  - room-temperature crystallography
+  - b-factor
+  - cryptic pocket
+  negative_keywords:
+  - clinical trial
+  - case report
+- id: B4
+  name: Intrinsic Disorder, Evolutionary Coevolution/Sectors & Target Biochemistry
+  target_shortlist_count: 6
+  positive_keywords:
+  - intrinsic disorder
+  - intrinsically disordered
+  - protein sectors
+  - coevolution
+  - allosteric landscape
+  - deep mutational scanning
+  - kras
+  - switch-ii
+  - bcr-abl
+  - myristoyl
+  - cardiac myosin
+  - super-relaxed
+  - c-myc
+  - myc/max
+  negative_keywords:
+  - clinical trial
+  - phase iii
+  - patient survival
+seeds:
+- index: 1
+  title: The ensemble nature of allostery
+  doi: 10.1038/nature13001
+  year: 2014
+  pillar: B1
+  snowball: true
+- index: 2
+  title: Efficient detection of cryptic pockets on challenging drug targets using MD-free co-vibrational
+    modes
+  doi: 10.64898/2026.10.07.757394
+  year: 2026
+  pillar: B2
+  snowball: true
+- index: 3
+  title: Mapping allosteric communications within individual proteins
+  doi: 10.1038/s41467-020-17618-2
+  year: 2020
+  pillar: B2
+  snowball: true
+- index: 4
+  title: 'Allostery: an illustrated definition for the ''second secret of life'''
+  doi: 10.1016/j.tibs.2008.05.009
+  year: 2008
+  pillar: B1
+  snowball: true
+- index: 5
+  title: 'Spanning-Tree Thermostatistics of Protein Allostery: An Exact Kirchhoff Framework with Application
+    to Oncogenic KRAS'
+  doi: 10.1088/1478-3975/ae9e79
+  year: 2026
+  pillar: B2
+  snowball: true
+- index: 6
+  title: 'Allostery in Its Many Disguises: From Theory to Applications'
+  doi: 10.1016/j.str.2019.01.003
+  year: 2019
+  pillar: B1
+  snowball: false
+- index: 7
+  title: 'Allostery without conformational change: a plausible model'
+  doi: 10.1007/BF00254887
+  year: 1984
+  pillar: B1
+  snowball: false
+- index: 8
+  title: A non-equilibrium approach to allosteric communication
+  doi: 10.1098/rstb.2017.0187
+  year: 2018
+  pillar: B1
+  snowball: false
+- index: 9
+  title: Prediction of allosteric sites and mediating interactions through bond-to-bond propensities
+  doi: 10.1038/ncomms12477
+  year: 2016
+  pillar: B2
+  snowball: true
+- index: 10
+  title: Local frustration around enzyme active sites
+  doi: 10.1073/pnas.0709915104
+  year: 2007
+  pillar: B3
+  snowball: false
+- index: 11
+  title: Frustration in biomolecules
+  doi: 10.1017/S0033583514000092
+  year: 2014
+  pillar: B3
+  snowball: true
+- index: 12
+  title: Mapping the energetic and allosteric landscapes of protein binding domains
+  doi: 10.1038/s41586-022-04586-4
+  year: 2022
+  pillar: B4
+  snowball: true
+- index: 13
+  title: 'Protein Sectors: Evolutionary Units of Three-Dimensional Structure'
+  doi: 10.1016/j.cell.2009.07.038
+  year: 2009
+  pillar: B4
+  snowball: false
+- index: 14
+  title: 'Ensemble allostery model: energetic frustration within the intrinsically disordered protein
+    ensemble'
+  doi: 10.1073/pnas.1112640109
+  year: 2012
+  pillar: B4
+  snowball: false
+s2_bulk_queries:
+- query: ("ensemble allostery" | "conformational ensemble") +allosteric +("population shift" | "free energy"
+    | "entropic") +protein
+  pillar: B1
+  sort: citationCount:desc
+  year: 2010-
+  max_results: 30
+- query: ("kirchhoff" | "spanning tree" | "effective resistance" | "bond-to-bond") +allosteric +protein
+  pillar: B2
+  sort: citationCount:desc
+  year: 2012-
+  max_results: 30
+- query: ("co-vibrational" | "normal mode" | "percolation" | "rigidity") +("cryptic pocket" | "allosteric
+    communication" | "allosteric site") +protein
+  pillar: B2
+  sort: citationCount:desc
+  year: 2016-
+  max_results: 30
+- query: ("local frustration" | "energetic frustration" | "energy-weighted") +allosteric +protein
+  pillar: B3
+  sort: citationCount:desc
+  year: 2014-
+  max_results: 25
+- query: ("hydrogen bond network" | "hydrophobic core" | "side-chain" | "room-temperature crystallography")
+    +allosteric +communication +protein
+  pillar: B3
+  sort: citationCount:desc
+  year: 2015-
+  max_results: 25
+- query: ("intrinsically disordered" | "protein sectors" | "deep mutational scanning") +allosteric +("landscape"
+    | "coupling" | "communication")
+  pillar: B4
+  sort: citationCount:desc
+  year: 2015-
+  max_results: 30
+s2_relevance_queries:
+- query: Spanning-Tree Thermostatistics of Protein Allostery Kirchhoff KRAS
+  pillar: B2
+  year: 2020-
+  limit: 15
+- query: MD-free co-vibrational modes cryptic pockets KRAS
+  pillar: B2
+  year: 2020-
+  limit: 15
+- query: Mapping allosteric communications within individual proteins Ohm
+  pillar: B2
+  year: 2018-
+  limit: 15
+- query: ensemble nature of allostery conformational entropy population shift
+  pillar: B1
+  year: 2012-
+  limit: 20
+- query: local energetic frustration allosteric regulation cryptic pockets
+  pillar: B3
+  year: 2015-
+  limit: 15
+- query: intrinsically disordered protein allostery c-Myc Max conformational ensemble
+  pillar: B4
+  year: 2014-
+  limit: 15
+s2_snippet_queries:
+- query: Allostery an illustrated definition second secret of life Fenton
+  pillar: B1
+  limit: 10
+- query: Spanning-Tree Thermostatistics Kirchhoff Matrix-Tree protein allostery KRAS
+  pillar: B2
+  limit: 10
+- query: co-vibrational modes cryptic pockets MD-free
+  pillar: B2
+  limit: 10
+- query: local frustration allosteric sites conformational ensemble
+  pillar: B3
+  limit: 10
+arxiv_queries:
+- query: cat:q-bio.BM AND (allostery OR allosteric) AND (kirchhoff OR "spanning tree" OR frustration OR
+    ensemble OR "normal mode")
+  pillar: B2
+  max_results: 15
+- query: cat:q-bio.BM AND ("cryptic pocket" OR "intrinsically disordered") AND (allosteric OR ensemble
+    OR "free energy")
+  pillar: B4
+  max_results: 15
+europepmc_queries:
+- query: TITLE_ABS:("allostery" AND ("conformational ensemble" OR "population shift" OR "entropic")) AND
+    OPEN_ACCESS:y
+  pillar: B1
+  max_results: 15
+  sort_by: CITED desc
+- query: TITLE_ABS:("allosteric" AND ("bond-to-bond" OR "percolation" OR "local frustration" OR "kirchhoff"))
+    AND OPEN_ACCESS:y
+  pillar: B2
+  max_results: 15
+  sort_by: CITED desc
+- query: TITLE_ABS:("allosteric" AND ("intrinsically disordered" OR "deep mutational scanning" OR "protein
+    sectors")) AND OPEN_ACCESS:y
+  pillar: B4
+  max_results: 15
+  sort_by: CITED desc
+openalex_queries:
+- query: ensemble nature of allostery thermodynamic coupling protein
+  pillar: B1
+  max_results: 15
+  sort_by: cited_by_count:desc
+- query: allosteric communication network frustration bond-to-bond protein
+  pillar: B3
+  max_results: 15
+  sort_by: cited_by_count:desc
+snowball:
+  max_citations_per_seed: 15
+  max_references_per_seed: 12
+  recommendations_per_pillar: 20
+  enable_recommendations: true
+scoring:
+  weight_specter: 0.34
+  weight_graph: 0.24
+  weight_recency_impact: 0.16
+  weight_challenge_fit: 0.2
+  weight_oa: 0.06
+  seed_bonus: 0.2
+  max_candidates_to_enrich: 280
+  shortlist_size: 28
+  global_positive_keywords:
+  - allostery
+  - allosteric
+  - ensemble
+  - thermodynamic
+  - kirchhoff
+  - spanning tree
+  - co-vibrational
+  - cryptic pocket
+  - frustration
+  - percolation
+  - bond-to-bond
+  - intrinsically disordered
+  - b-factor
+  - kras
+  global_negative_keywords:
+  - clinical trial
+  - phase iii
+  - case report
+  - patient survival

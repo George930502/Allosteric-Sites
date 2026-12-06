@@ -1,0 +1,207 @@
+name: Global Quantum + AI Challenge 2026 — Frontier Scientific-Discovery Workflow Review (D1-D2)
+description: Systematic review of how frontier scientific researchers conduct rigorous scientific discovery
+  workflows in quantum simulation verification, dequantization, and ENAQT (D1), and biophysical causality,
+  topological null models, multi-scale coarse-graining, and statistical power/ROPE protocols (D2).
+cache_db: data/cache/litpipe.sqlite
+rate_limit_lock: data/cache/.s2_rate.lock
+min_interval_sec: 1.65
+output_dir: data/corpus_discovery
+pillars:
+- id: D1
+  name: Quantum Simulation Verification, Dequantization & ENAQT Workflows
+  target_shortlist_count: 8
+  positive_keywords:
+  - quantum simulation
+  - quantum advantage
+  - dequantization
+  - benchmarking
+  - verification
+  - nisq
+  - error mitigation
+  - environment-assisted
+  - enaqt
+  - dephasing
+  - open quantum
+  - lindblad
+  - quantum walk
+  - classical simulation
+  - tensor network
+  negative_keywords:
+  - clinical trial
+  - phase iii
+  - case report
+- id: D2
+  name: Biophysical Causality, Topological Null Models, Coarse-Graining & Statistical Power/ROPE Protocols
+  target_shortlist_count: 8
+  positive_keywords:
+  - causality
+  - allosteric
+  - null model
+  - network communication
+  - coarse-graining
+  - multi-scale
+  - statistical power
+  - practical significance
+  - rope
+  - effect size
+  - bayesian
+  - method comparison
+  - energetic coupling
+  - perturbation
+  - protein network
+  negative_keywords:
+  - clinical trial
+  - phase iii
+  - case report
+seeds:
+- index: 1
+  title: Practical quantum advantage in quantum simulation
+  doi: 10.1038/s41586-022-04940-6
+  year: 2022
+  pillar: D1
+  snowball: true
+- index: 2
+  title: Benchmarking quantum computers
+  doi: 10.1038/s42254-024-00796-z
+  year: 2025
+  pillar: D1
+  snowball: true
+- index: 3
+  title: Noisy intermediate-scale quantum algorithms
+  doi: 10.1103/RevModPhys.94.015004
+  year: 2022
+  pillar: D1
+  snowball: false
+- index: 4
+  title: Environment-Assisted Quantum Walks in Photosynthetic Energy Transfer
+  doi: 10.1063/1.3002335
+  year: 2008
+  pillar: D1
+  snowball: true
+- index: 5
+  title: Structure-Based Statistical Mechanical Model Accounts for the Causality and Energetics of Allosteric
+    Communication
+  doi: 10.1371/journal.pcbi.1004678
+  year: 2016
+  pillar: D2
+  snowball: true
+- index: 6
+  title: Residues crucial for maintaining short paths in network communication mediate signaling in proteins
+  doi: 10.1038/msb4100063
+  year: 2006
+  pillar: D2
+  snowball: false
+- index: 7
+  title: Practically Significant Method Comparison Protocols for Machine Learning in Small Molecule Drug
+    Discovery
+  doi: 10.1021/acs.jcim.5c01609
+  year: 2025
+  pillar: D2
+  snowball: true
+s2_bulk_queries:
+- query: ("quantum simulation" | "quantum advantage") +(verification | benchmark | dequantization | "classical
+    simulation")
+  pillar: D1
+  sort: citationCount:desc
+  year: 2020-
+  max_results: 30
+- query: ("environment-assisted quantum" | "dephasing-assisted") +(transport | walk | network | photosynthetic)
+  pillar: D1
+  sort: citationCount:desc
+  year: 2008-
+  max_results: 25
+- query: ("allosteric communication" | "protein network") +(causality | "null model" | "coarse-graining"
+    | perturbation)
+  pillar: D2
+  sort: citationCount:desc
+  year: 2010-
+  max_results: 30
+- query: ("practical significance" | "effect size" | "statistical power") +("method comparison" | benchmark)
+    +("drug discovery" | "machine learning" | chemistry)
+  pillar: D2
+  sort: citationCount:desc
+  year: 2018-
+  max_results: 25
+s2_relevance_queries:
+- query: practical quantum advantage quantum simulation verification classical baseline
+  pillar: D1
+  year: 2021-
+  limit: 15
+- query: environment assisted quantum transport dephasing optimal noise network
+  pillar: D1
+  year: 2015-
+  limit: 15
+- query: allosteric communication causality perturbation statistical mechanical model protein
+  pillar: D2
+  year: 2015-
+  limit: 15
+- query: practically significant method comparison ROPE statistical power drug discovery ML
+  pillar: D2
+  year: 2020-
+  limit: 15
+s2_snippet_queries:
+- query: quantum simulation verification dequantization classical baseline NISQ
+  pillar: D1
+  limit: 10
+- query: allosteric causality statistical mechanical model topological null model
+  pillar: D2
+  limit: 10
+arxiv_queries: []
+europepmc_queries:
+- query: TITLE_ABS:("allosteric" AND ("causality" OR "null model" OR "coarse-graining") AND "protein")
+    AND OPEN_ACCESS:y
+  pillar: D2
+  max_results: 15
+  sort_by: CITED desc
+- query: TITLE_ABS:(("practical significance" OR "effect size" OR "statistical power") AND ("method comparison"
+    OR "benchmarking") AND ("drug discovery" OR "protein")) AND OPEN_ACCESS:y
+  pillar: D2
+  max_results: 15
+  sort_by: CITED desc
+openalex_queries:
+- query: practical quantum advantage quantum simulation verification benchmarking
+  pillar: D1
+  max_results: 15
+  sort_by: cited_by_count:desc
+- query: allosteric communication causality statistical mechanical coarse-graining protein network
+  pillar: D2
+  max_results: 15
+  sort_by: cited_by_count:desc
+- query: practically significant method comparison machine learning drug discovery statistical power
+  pillar: D2
+  max_results: 15
+  sort_by: cited_by_count:desc
+snowball:
+  max_citations_per_seed: 12
+  max_references_per_seed: 10
+  recommendations_per_pillar: 15
+  enable_recommendations: true
+scoring:
+  weight_specter: 0.34
+  weight_graph: 0.24
+  weight_recency_impact: 0.16
+  weight_challenge_fit: 0.2
+  weight_oa: 0.06
+  seed_bonus: 0.22
+  max_candidates_to_enrich: 200
+  shortlist_size: 16
+  global_positive_keywords:
+  - quantum simulation
+  - verification
+  - dequantization
+  - benchmarking
+  - enaqt
+  - dephasing
+  - causality
+  - allosteric
+  - null model
+  - coarse-graining
+  - statistical power
+  - practical significance
+  - rope
+  - effect size
+  global_negative_keywords:
+  - clinical trial
+  - phase iii
+  - case report
+  - patient survival

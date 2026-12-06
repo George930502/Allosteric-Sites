@@ -1,0 +1,654 @@
+"""Size-Invariant Standardized Projection Layer (docs/protocol/evaluation_protocol.md §5).
+
+Projects residue-, edge-, or pocket-level raw scores through an identical,
+percolation-proof, burial-safe pipeline into non-overlapping Top-5 distal
+allosteric site predictions.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
+
+import numpy as np
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import shortest_path
+from scipy.spatial import cKDTree
+from scipy.spatial.distance import cdist
+from scipy.stats import rankdata
+
+from evalpipe.models import ProjectedSite, ProjectionResult
+
+
+def _sanitize_finite(arr: np.ndarray) -> np.ndarray:
+    """Replace any NaN/Inf values with 0.0 and return float64 copy."""
+    return np.nan_to_num(
+        np.asarray(arr, dtype=np.float64),
+        nan=0.0,
+        posinf=0.0,
+        neginf=0.0,
+    )
+
+
+def _score_prioritized_cohesive_clusters(
+    cand_dmat: np.ndarray,
+    cand_scores: np.ndarray,
+    sigma_surf: float,
+    max_diameter_A: float,
+    *,
+    cand_keys: Sequence[str] | None = None,
+    ca_coords: np.ndarray | None = None,
+    top_m_score_mean: int = 5,
+    score_cohesion_sigma: float = 1.4,
+) -> list[list[int]]:
+    """Run Score-Prioritized Cohesive Core Clustering with hard diameter cap ``<= max_diameter_A``.
+
+    Candidates are processed in deterministic descending score order (tie-breaking by
+    canonical residue key, or Cα coordinates if keys are absent). Each candidate ``u``
+    is assigned to the qualifying existing cluster ``C`` satisfying BOTH:
+      (a) hard diameter cap: ``max_{v in C} d(u, v) <= max_diameter_A + 1e-12``, and
+      (b) score-cohesion guard: ``score(u) >= cluster_top5_mean(C) - score_cohesion_sigma * sigma_surf - 1e-12``.
+    Among qualifying clusters, ``u`` prefers the primary (largest) cohesive cluster,
+    breaking ties by minimum ``mean_{v in C} d(u, v)`` (within ``1e-12``) and then by
+    cluster seed canonical key. If no cluster qualifies, ``u`` opens a new cluster ``[u]``.
+
+    This eliminates unweighted background-noise bridging and fringe-satellite splitting
+    (Protocol v0.2.1 ``F-05``) while guaranteeing ``max_diameter_A`` strictly on every
+    emitted cluster and preserving exact SE(3) and residue-order permutation invariance.
+    """
+    m = cand_dmat.shape[0]
+    if m == 0:
+        return []
+    if m == 1:
+        return [[0]]
+
+    if cand_keys is not None:
+        key_strs: list[str] = [str(k) for k in cand_keys]
+        order = sorted(range(m), key=lambda i: (-float(cand_scores[i]), key_strs[i]))
+    elif ca_coords is not None:
+        ca = np.asarray(ca_coords, dtype=np.float64).reshape(m, 3)
+        key_strs = [f"{ca[i, 0]:.12g},{ca[i, 1]:.12g},{ca[i, 2]:.12g}" for i in range(m)]
+        order = sorted(
+            range(m),
+            key=lambda i: (-float(cand_scores[i]), (float(ca[i, 0]), float(ca[i, 1]), float(ca[i, 2]))),
+        )
+    else:
+        key_strs = [str(i) for i in range(m)]
+        order = sorted(range(m), key=lambda i: (-float(cand_scores[i]), i))
+
+    cohesion_margin = float(score_cohesion_sigma) * max(0.0, float(sigma_surf))
+    top_m = max(1, int(top_m_score_mean))
+
+    clusters: list[list[int]] = []
+    cluster_seed_keys: list[str] = []
+    cluster_top_sums: list[float] = []
+    cluster_top_counts: list[int] = []
+
+    for u in order:
+        s_u = float(cand_scores[u])
+        best_cid: int | None = None
+        best_size = -1
+        best_mean_d = math.inf
+        best_seed_key = ""
+
+        for cid, members in enumerate(clusters):
+            top_mean = cluster_top_sums[cid] / float(cluster_top_counts[cid])
+            if s_u < top_mean - cohesion_margin - 1e-12:
+                continue
+
+            dists_to_c = cand_dmat[u, members]
+            if float(dists_to_c.max()) > max_diameter_A + 1e-12:
+                continue
+
+            c_size = len(members)
+            mean_d = float(dists_to_c.mean())
+            seed_key = cluster_seed_keys[cid]
+            is_better = (
+                best_cid is None
+                or c_size > best_size
+                or (
+                    c_size == best_size
+                    and (
+                        mean_d < best_mean_d - 1e-12
+                        or (abs(mean_d - best_mean_d) <= 1e-12 and seed_key < best_seed_key)
+                    )
+                )
+            )
+
+            if is_better:
+                best_cid = cid
+                best_size = c_size
+                best_mean_d = mean_d
+                best_seed_key = seed_key
+
+        if best_cid is not None:
+            clusters[best_cid].append(u)
+            if cluster_top_counts[best_cid] < top_m:
+                cluster_top_sums[best_cid] += s_u
+                cluster_top_counts[best_cid] += 1
+        else:
+            clusters.append([u])
+            cluster_seed_keys.append(key_strs[u])
+            cluster_top_sums.append(s_u)
+            cluster_top_counts.append(1)
+
+    return clusters
+
+
+def project_raw_scores_to_residues(
+    raw: Any,
+    mode: Literal["residue", "edge", "pocket"] = "residue",
+    *,
+    n_residues: int | None = None,
+    normalize: Literal["minmax", "rank"] | None = None,
+    edge_agg: Literal["degree_mean", "max"] = "degree_mean",
+    adjacency: np.ndarray | None = None,
+) -> np.ndarray:
+    """Step P1: Project raw residue, edge/bond, or pocket scores onto per-residue scores.
+
+    Parameters
+    ----------
+    raw:
+        - ``mode="residue"``: 1D array-like of shape ``(N,)`` or ``dict[int, float]``
+          (requires ``n_residues`` when passing a dict).
+        - ``mode="edge"``: 2D array-like of shape ``(N, N)`` representing edge/bond
+          scores ``M_e``, or a sequence of ``(i, j, score)`` tuples (requires ``n_residues``).
+        - ``mode="pocket"``: sequence of ``(member_indices, score)`` tuples or dicts
+          with keys ``"indices"``/``"residue_indices"`` and ``"score"`` (requires ``n_residues``).
+    mode:
+        One of ``"residue"``, ``"edge"``, or ``"pocket"``.
+    n_residues:
+        Number of residues ``N`` (required for dict residue input, edge-list input,
+        and pocket mode).
+    normalize:
+        Optional per-protein normalization: ``"minmax"``, ``"rank"``, or ``None``.
+    edge_agg:
+        Edge aggregation rule for ``mode="edge"``:
+        - ``"degree_mean"`` (default): :math:`s_i = \\frac{1}{\\deg(i)} \\sum_{e \\ni i} M_e`
+          with ``0.0`` for zero-degree residues.
+        - ``"max"``: max incident edge score (ablation), ``0.0`` for zero-degree residues.
+    adjacency:
+        Optional ``(N, N)`` boolean/numeric adjacency matrix defining incident edges
+        for ``mode="edge"``. When omitted, non-zero off-diagonal entries of ``raw``
+        define incident edges.
+
+    Returns
+    -------
+    np.ndarray
+        Finite 1D ``float64`` array of shape ``(N,)``.
+    """
+    if mode == "residue":
+        if isinstance(raw, Mapping):
+            if n_residues is None:
+                raise ValueError("n_residues is required when raw is a mapping in residue mode.")
+            scores = np.zeros(n_residues, dtype=np.float64)
+            for idx, val in raw.items():
+                i = int(idx)
+                if 0 <= i < n_residues:
+                    scores[i] = float(val)
+        else:
+            scores = np.asarray(raw, dtype=np.float64).reshape(-1)
+            if n_residues is not None and scores.shape[0] != n_residues:
+                raise ValueError(
+                    f"Residue score length {scores.shape[0]} != n_residues {n_residues}."
+                )
+        scores = _sanitize_finite(scores)
+
+    elif mode == "edge":
+        arr = np.asarray(raw, dtype=object)
+        if arr.ndim == 2 and (arr.shape[0] == arr.shape[1] and (n_residues is None or arr.shape[0] == n_residues)):
+            mat = _sanitize_finite(np.asarray(raw, dtype=np.float64))
+            n = mat.shape[0]
+            np.fill_diagonal(mat, 0.0)
+            if adjacency is not None:
+                adj = np.asarray(adjacency, dtype=bool)
+                if adj.shape != (n, n):
+                    raise ValueError(f"adjacency shape {adj.shape} != {(n, n)}.")
+                adj = adj.copy()
+                np.fill_diagonal(adj, False)
+            else:
+                adj = mat != 0.0
+                np.fill_diagonal(adj, False)
+        else:
+            if n_residues is None:
+                raise ValueError("n_residues is required for edge-list input in edge mode.")
+            n = int(n_residues)
+            mat = np.zeros((n, n), dtype=np.float64)
+            adj = np.zeros((n, n), dtype=bool)
+            for item in raw:
+                i_raw, j_raw, val = item
+                i, j = int(i_raw), int(j_raw)
+                if i == j or not (0 <= i < n and 0 <= j < n):
+                    continue
+                v = float(val) if math.isfinite(float(val)) else 0.0
+                mat[i, j] = v
+                mat[j, i] = v
+                adj[i, j] = True
+                adj[j, i] = True
+            if adjacency is not None:
+                adj = np.asarray(adjacency, dtype=bool).copy()
+                np.fill_diagonal(adj, False)
+
+        scores = np.zeros(n, dtype=np.float64)
+        degrees = adj.sum(axis=1)
+        if edge_agg == "degree_mean":
+            incident_sum = np.where(adj, mat, 0.0).sum(axis=1)
+            nz = degrees > 0
+            scores[nz] = incident_sum[nz] / degrees[nz]
+        elif edge_agg == "max":
+            for i in range(n):
+                if degrees[i] > 0:
+                    scores[i] = float(mat[i, adj[i]].max())
+        else:
+            raise ValueError(f"Unsupported edge_agg: {edge_agg!r}")
+
+    elif mode == "pocket":
+        if n_residues is None:
+            raise ValueError("n_residues is required for mode='pocket'.")
+        n = int(n_residues)
+        scores = np.zeros(n, dtype=np.float64)
+        assigned = np.zeros(n, dtype=bool)
+        for pocket in raw:
+            if isinstance(pocket, Mapping):
+                indices = pocket.get("indices", pocket.get("residue_indices", ()))
+                p_score = float(pocket.get("score", 0.0))
+            else:
+                indices, p_score_raw = pocket
+                p_score = float(p_score_raw)
+            if not math.isfinite(p_score):
+                p_score = 0.0
+            for idx in indices:
+                i = int(idx)
+                if 0 <= i < n:
+                    if not assigned[i]:
+                        scores[i] = p_score
+                        assigned[i] = True
+                    else:
+                        scores[i] = max(scores[i], p_score)
+    else:
+        raise ValueError(f"Unsupported projection mode: {mode!r}")
+
+    scores = _sanitize_finite(scores)
+
+    if normalize is None:
+        return scores
+    if scores.size == 0:
+        return scores
+    if normalize == "minmax":
+        s_min = float(scores.min())
+        s_max = float(scores.max())
+        if s_max > s_min:
+            return (scores - s_min) / (s_max - s_min)
+        return np.zeros_like(scores)
+    if normalize == "rank":
+        if scores.size == 1:
+            return np.zeros_like(scores)
+        ranks = rankdata(scores, method="average")
+        return (ranks - 1.0) / float(scores.size - 1)
+    raise ValueError(f"Unsupported normalize mode: {normalize!r}")
+
+
+def build_surface_and_distal_mask(
+    ca_coords: np.ndarray,
+    heavy_atoms_by_idx: Sequence[Sequence[tuple[str, str, np.ndarray]]] | None,
+    rsasa: np.ndarray,
+    ca_neighbors_10a: np.ndarray,
+    ortho_indices: Sequence[int] | set[int],
+    ortho_partner_coords: np.ndarray | None = None,
+    ortho_buffer_A: float = 4.5,
+    rsasa_min: float = 0.05,
+    burial_pct: float = 90.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Step P2: Build orthosteric-excluded distal mask and burial-safe surface mask.
+
+    Masks out all ``ortho_indices`` directly, AND when ``ortho_partner_coords``
+    (orthosteric ligand/DNA heavy atoms) is supplied, masks any residue with any
+    heavy atom within ``ortho_buffer_A`` (default 4.5 Å) of ``ortho_partner_coords``.
+    Never double-buffers around ``ortho_indices`` residue atoms. Applies the
+    burial-safe surface filter:
+    ``(rsasa >= rsasa_min) | (ca_neighbors_10a <= np.percentile(ca_neighbors_10a, burial_pct))``.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray, np.ndarray]
+        ``(distal_mask, surface_mask, eligible_mask)`` as boolean arrays of shape ``(N,)``.
+    """
+    ca = np.asarray(ca_coords, dtype=np.float64).reshape(-1, 3)
+    n = ca.shape[0]
+    if n == 0:
+        empty = np.zeros(0, dtype=bool)
+        return empty, empty.copy(), empty.copy()
+
+    rsasa_arr = _sanitize_finite(np.asarray(rsasa, dtype=np.float64)).reshape(n)
+    neigh_arr = _sanitize_finite(np.asarray(ca_neighbors_10a, dtype=np.float64)).reshape(n)
+
+    ortho_set = {int(i) for i in ortho_indices if 0 <= int(i) < n}
+    is_ortho_or_buffer = np.zeros(n, dtype=bool)
+    for idx in ortho_set:
+        is_ortho_or_buffer[idx] = True
+
+    def _residue_atom_coords(idx: int) -> np.ndarray:
+        if heavy_atoms_by_idx is not None and idx < len(heavy_atoms_by_idx):
+            atoms = heavy_atoms_by_idx[idx]
+            if atoms:
+                return np.vstack([np.asarray(a[2], dtype=np.float64).reshape(1, 3) for a in atoms])
+        return ca[idx : idx + 1]
+
+    if ortho_partner_coords is not None and ortho_buffer_A > 0.0:
+        partner_arr = np.asarray(ortho_partner_coords, dtype=np.float64)
+        if partner_arr.size > 0:
+            tree = cKDTree(partner_arr.reshape(-1, 3))
+            for i in range(n):
+                if is_ortho_or_buffer[i]:
+                    continue
+                res_atoms = _residue_atom_coords(i)
+                dists, _ = tree.query(res_atoms, k=1)
+                if float(np.min(dists)) <= ortho_buffer_A:
+                    is_ortho_or_buffer[i] = True
+
+    distal_mask = ~is_ortho_or_buffer
+    burial_thresh = float(np.percentile(neigh_arr, burial_pct))
+    surface_mask = (rsasa_arr >= rsasa_min) | (neigh_arr <= burial_thresh)
+    eligible_mask = distal_mask & surface_mask
+    return distal_mask, surface_mask, eligible_mask
+
+
+def compute_k_cand(n_surf: int) -> int:
+    """Step P3a: Adaptive surface-area-scaled candidate pool size with small-protein <=25% cap (v0.3.0).
+
+    For ``n_surf < 15``, returns ``n_surf``. Otherwise:
+    :math:`k_{\\text{cand}}(N_{\\text{surf}}) = \\min(N_{\\text{surf}}, \\min(\\max(15, \\lfloor 0.25 N_{\\text{surf}} \\rfloor), \\max(30, \\lceil 1.3 \\cdot N_{\\text{surf}}^{2/3} \\rceil)))`.
+    """
+    if n_surf <= 0:
+        return 0
+    if n_surf < 15:
+        return int(n_surf)
+    raw_k = math.ceil(1.3 * (float(n_surf) ** (2.0 / 3.0)))
+    cap_k = max(15, math.floor(0.25 * n_surf))
+    return min(int(n_surf), min(cap_k, max(30, raw_k)))
+
+
+def detect_elongated_coiled_coil(
+    ca_coords: np.ndarray,
+    *,
+    aspect_ratio_threshold: float = 3.0,
+    max_n: int = 250,
+) -> bool:
+    """Auto-detect elongated coiled-coil structures (e.g., 1NKP) via principal-axis aspect ratio.
+
+    Returns True when ``N <= max_n`` and the ratio of the first to second principal
+    axis standard deviation (singular values of centered Cα coordinates) exceeds
+    ``aspect_ratio_threshold`` (default 3.0).
+    """
+    ca = np.asarray(ca_coords, dtype=np.float64).reshape(-1, 3)
+    n = ca.shape[0]
+    if n < 3 or n > max_n:
+        return False
+    centered = ca - ca.mean(axis=0, keepdims=True)
+    singular_vals = np.linalg.svd(centered, compute_uv=False)
+    if singular_vals.size < 2 or singular_vals[1] <= 1e-12:
+        return singular_vals[0] > 1e-12
+    aspect_ratio = float(singular_vals[0] / singular_vals[1])
+    return aspect_ratio > aspect_ratio_threshold
+
+
+def compute_geodesic_distance_matrix(
+    ca_coords: np.ndarray,
+    *,
+    contact_cutoff_A: float = 8.0,
+) -> np.ndarray:
+    """Compute Cα contact-graph geodesic shortest-path distance matrix.
+
+    Edges connect residue pairs with Euclidean Cα distance ``<= contact_cutoff_A``,
+    weighted by Euclidean Cα distance. Disconnected pairs fall back to Euclidean
+    Cα distance so every entry is finite.
+    """
+    ca = np.asarray(ca_coords, dtype=np.float64).reshape(-1, 3)
+    n = ca.shape[0]
+    if n == 0:
+        return np.zeros((0, 0), dtype=np.float64)
+    euclid = cdist(ca, ca)
+    mask = (euclid > 0.0) & (euclid <= contact_cutoff_A)
+    rows, cols = np.where(mask)
+    weights = euclid[rows, cols]
+    graph = csr_matrix((weights, (rows, cols)), shape=(n, n))
+    geo = shortest_path(graph, directed=False, unweighted=False)
+    disconnected = ~np.isfinite(geo)
+    geo[disconnected] = euclid[disconnected]
+    geo = 0.5 * (geo + geo.T)
+    np.fill_diagonal(geo, 0.0)
+    return geo
+
+
+def project_to_top5_sites(
+    scores: np.ndarray | Sequence[float],
+    ca_coords: np.ndarray,
+    residue_keys: Sequence[str],
+    *,
+    heavy_atoms_by_idx: Sequence[Sequence[tuple[str, str, np.ndarray]]] | None = None,
+    rsasa: np.ndarray | None = None,
+    ca_neighbors_10a: np.ndarray | None = None,
+    ortho_indices: Sequence[int] | set[int] = (),
+    ortho_partner_coords: np.ndarray | None = None,
+    ortho_buffer_A: float = 4.5,
+    rsasa_min: float = 0.05,
+    burial_pct: float = 90.0,
+    use_geodesic: bool | None = None,
+    geodesic_cutoff_A: float = 8.0,
+    max_diameter_A: float = 24.0,
+    linkage_method: Literal["average", "complete"] = "average",
+    min_cluster_size: int = 3,
+    min_centroid_sep_A: float = 8.0,
+    top_k_sites: int = 5,
+    top_m_score_mean: int = 5,
+) -> ProjectionResult:
+    """Steps P2 + P3: Size-Invariant Percolation-Proof Projection to Top-5 Sites.
+
+    Parameters
+    ----------
+    scores:
+        Continuous per-residue scores of length ``N``.
+    ca_coords:
+        ``(N, 3)`` Cα coordinates in Ångströms.
+    residue_keys:
+        Canonical residue keys ``"<auth_asym_id>:<auth_seq_id><ins_code>"`` of length ``N``.
+    heavy_atoms_by_idx:
+        Per-residue list of ``(atom_name, element, xyz)`` tuples for exact 4.5 Å
+        heavy-atom orthosteric ligand buffer masking. Falls back to Cα when ``None``.
+    rsasa:
+        Per-residue relative SASA ``(N,)``. Defaults to ``1.0`` if ``None``.
+    ca_neighbors_10a:
+        Per-residue 10 Å Cα neighbor counts ``(N,)``. Computed from ``ca_coords`` if ``None``.
+    ortho_indices:
+        Indices of orthosteric residues to mask directly.
+    ortho_partner_coords:
+        Optional ``(M, 3)`` heavy-atom coordinates of orthosteric ligand/DNA partner
+        (``ortho_buffer_A`` applies strictly around these partner atoms).
+    use_geodesic:
+        Force contact-graph geodesic clustering (``True``), Euclidean (``False``),
+        or auto-detect elongated coiled-coils (``None``, default).
+    max_diameter_A:
+        Hard cluster diameter cap in Ångströms (default ``24.0 Å``,
+        per Protocol v0.3.0 Score-Prioritized Cohesive Core Clustering).
+    linkage_method:
+        Retained for backward API compatibility (unused by v0.3.0 cohesive core clustering).
+    min_cluster_size:
+        Minimum residues required per emitted site (default ``3``).
+    min_centroid_sep_A:
+        Minimum Euclidean centroid separation between emitted sites (default ``8.0 Å``).
+    top_k_sites:
+        Maximum number of non-overlapping sites to emit (default ``5``).
+    top_m_score_mean:
+        Number of highest-scoring member residues averaged for size-normalized
+        cluster ranking (default ``5``).
+    """
+    ca = np.asarray(ca_coords, dtype=np.float64).reshape(-1, 3)
+    n = len(residue_keys)
+    if ca.shape[0] != n:
+        raise ValueError(f"ca_coords length {ca.shape[0]} != residue_keys length {n}.")
+
+    score_arr = _sanitize_finite(np.asarray(scores, dtype=np.float64).reshape(n))
+
+    if rsasa is None:
+        rsasa_arr = np.ones(n, dtype=np.float64)
+    else:
+        rsasa_arr = _sanitize_finite(np.asarray(rsasa, dtype=np.float64).reshape(n))
+
+    if ca_neighbors_10a is None:
+        if n > 0:
+            dmat_full = cdist(ca, ca)
+            neigh_arr = ((dmat_full > 0.0) & (dmat_full <= 10.0)).sum(axis=1).astype(np.float64)
+        else:
+            neigh_arr = np.zeros(0, dtype=np.float64)
+    else:
+        neigh_arr = _sanitize_finite(np.asarray(ca_neighbors_10a, dtype=np.float64).reshape(n))
+
+    distal_mask, surface_mask, eligible_mask = build_surface_and_distal_mask(
+        ca_coords=ca,
+        heavy_atoms_by_idx=heavy_atoms_by_idx,
+        rsasa=rsasa_arr,
+        ca_neighbors_10a=neigh_arr,
+        ortho_indices=ortho_indices,
+        ortho_partner_coords=ortho_partner_coords,
+        ortho_buffer_A=ortho_buffer_A,
+        rsasa_min=rsasa_min,
+        burial_pct=burial_pct,
+    )
+
+    n_ortho_masked = int((~distal_mask).sum())
+    eligible_idx = np.flatnonzero(eligible_mask)
+    n_surf = int(eligible_idx.size)
+    k_cand = compute_k_cand(n_surf)
+
+    used_geodesic = (
+        bool(use_geodesic)
+        if use_geodesic is not None
+        else detect_elongated_coiled_coil(ca)
+    )
+
+    sites: list[ProjectedSite] = []
+    if k_cand >= min_cluster_size:
+        # Canonical tie-breaking by (-score, residue_key) for strict permutation invariance.
+        elig_sorted = sorted(
+            (int(i) for i in eligible_idx),
+            key=lambda i: (-float(score_arr[i]), str(residue_keys[i])),
+        )
+        cand_idx = np.asarray(elig_sorted[:k_cand], dtype=np.int64)
+
+        if used_geodesic:
+            full_geo = compute_geodesic_distance_matrix(ca, contact_cutoff_A=geodesic_cutoff_A)
+            cand_dmat = full_geo[np.ix_(cand_idx, cand_idx)]
+        else:
+            cand_dmat = cdist(ca[cand_idx], ca[cand_idx])
+
+        cand_dmat = 0.5 * (cand_dmat + cand_dmat.T)
+        np.fill_diagonal(cand_dmat, 0.0)
+
+        elig_scores = score_arr[eligible_idx]
+        med_surf = float(np.median(elig_scores))
+        mad_scale = 1.4826 * float(np.median(np.abs(elig_scores - med_surf)))
+        sigma_surf = max(mad_scale, float(np.std(elig_scores)))
+
+        cand_scores = score_arr[cand_idx]
+        cand_keys = [str(residue_keys[i]) for i in cand_idx]
+
+        cluster_groups = _score_prioritized_cohesive_clusters(
+            cand_dmat,
+            cand_scores,
+            sigma_surf=sigma_surf,
+            max_diameter_A=max_diameter_A,
+            cand_keys=cand_keys,
+            ca_coords=ca[cand_idx],
+            top_m_score_mean=top_m_score_mean,
+            score_cohesion_sigma=1.4,
+        )
+
+        raw_clusters: list[tuple[float, int, str, np.ndarray, float, list[int]]] = []
+        for local_list in cluster_groups:
+            local_members = np.asarray(local_list, dtype=np.int64)
+            if local_members.size < min_cluster_size:
+                continue
+            global_members = [int(cand_idx[m]) for m in local_members]
+            sorted_members = sorted(
+                global_members,
+                key=lambda m: (-float(score_arr[m]), str(residue_keys[m])),
+            )
+
+            top_scores = [float(score_arr[m]) for m in sorted_members[:top_m_score_mean]]
+            cluster_score = float(np.mean(top_scores))
+            centroid = ca[sorted_members].mean(axis=0)
+            sub_dmat = cand_dmat[np.ix_(local_members, local_members)]
+            max_diam = float(sub_dmat.max()) if sub_dmat.size > 0 else 0.0
+            raw_clusters.append(
+                (
+                    cluster_score,
+                    len(sorted_members),
+                    str(residue_keys[sorted_members[0]]),
+                    centroid,
+                    max_diam,
+                    sorted_members,
+                )
+            )
+
+        # Deterministic ranking: highest size-normalized top-5 mean score, then larger cluster, then canonical key.
+        raw_clusters.sort(key=lambda item: (-item[0], -item[1], item[2]))
+
+        selected_centroids: list[np.ndarray] = []
+        for cluster_score, n_mem, _lead_key, centroid, max_diam, sorted_members in raw_clusters:
+            if len(sites) >= top_k_sites:
+                break
+            if any(
+                float(np.linalg.norm(centroid - prev)) < min_centroid_sep_A
+                for prev in selected_centroids
+            ):
+                continue
+            selected_centroids.append(centroid)
+            sites.append(
+                ProjectedSite(
+                    rank=len(sites) + 1,
+                    score=cluster_score,
+                    centroid_xyz=(float(centroid[0]), float(centroid[1]), float(centroid[2])),
+                    residue_keys=[str(residue_keys[m]) for m in sorted_members],
+                    n_residues=n_mem,
+                    max_diameter_A=max_diam,
+                )
+            )
+
+    return ProjectionResult(
+        n_total=n,
+        n_orthosteric_masked=n_ortho_masked,
+        n_surface_eligible=n_surf,
+        k_cand=k_cand,
+        used_geodesic=used_geodesic,
+        per_residue_scores=[float(x) for x in score_arr],
+        surface_mask=[bool(x) for x in surface_mask],
+        distal_mask=[bool(x) for x in distal_mask],
+        sites=sites,
+    )
+
+
+def project_cleaned_structure(
+    structure: Any,
+    scores: np.ndarray | Sequence[float],
+    ortho_keys: Sequence[str] | set[str] = (),
+    *,
+    ortho_partner_coords: np.ndarray | None = None,
+    **kwargs: Any,
+) -> ProjectionResult:
+    """Convenience wrapper accepting a ``CleanedStructure`` and canonical orthosteric keys."""
+    ortho_indices = [
+        structure.key_to_idx[k] for k in ortho_keys if k in structure.key_to_idx
+    ]
+    residue_keys = [r.key for r in structure.residues]
+    return project_to_top5_sites(
+        scores=scores,
+        ca_coords=structure.ca_coords,
+        residue_keys=residue_keys,
+        heavy_atoms_by_idx=structure.heavy_atoms_by_idx,
+        rsasa=structure.rsasa_array,
+        ca_neighbors_10a=structure.ca_neighbors_10a_array,
+        ortho_indices=ortho_indices,
+        ortho_partner_coords=ortho_partner_coords,
+        **kwargs,
+    )

@@ -1,0 +1,106 @@
+# Permanent Negative-Results & Falsification Ledger
+
+> **Policy:** Maintained under [evaluation_protocol.md](../docs/protocol/evaluation_protocol.md) (§4) and [discovery_workflow.md](../docs/protocol/discovery_workflow.md) (§4). Every falsified hypothesis, failed gate attempt, or invalidated methodological assumption is recorded permanently here—never deleted or buried—for transparent scientific reporting.
+
+---
+
+## Ledger Index
+
+| Entry ID | Stage | Version / Date | Summary of Falsified Assumption or Defect | Disposition |
+| :--- | :---: | :--- | :--- | :--- |
+| **NR-000** | Stage 0 | `v0.1 → v0.2.1` (2026-12) | `v0.1` CryptoBench active-site contamination (`81.5%`, `F-01`), sparse TM underestimation (`F-02`), disjoint patch null FPR inflation (`F-04`), and unweighted `18 Å` complete-linkage pocket fragmentation (`F-05`) | **Remediated & Certified (`v0.2.1` Gate `G0` PASS)** |
+| **NR-001** | Stage 0 | `v0.2.1 → v0.3.0` (2026-12) | Scientific-neutrality audit & clipped-`AUPRG` falsification: raw `PR-AUC` prevalence bias ($\rho = +0.986$), clipped `AUPRG` low-signal collapse (`mu=0.5`, $\rho = -0.875$), passive stratum cancellation, `17/19` Control 2A distance relaxation (`F-02`), and `4E43` `39%` `k_cand` inflation | **Remediated Natively in `evalpipe v0.3.0` (Protocol `v3.0`)** |
+
+---
+
+## Entry `NR-000` — Stage 0 `v0.1` Harness & Benchmark Falsification (`F-01`, `F-02`, `F-04`, `F-05`)
+
+- **Stage / Gate:** Foundation — Evaluation Harness & Benchmark Construction
+- **Trigger:** Independent multi-layer verification audit executed after initial `v0.1` harness development had already passed author-written unit tests.
+- **Verification Basis:** Verified against locked manifests (`data/benchmarks/*.json`), independent differential math/domain oracles, and permanent regression tests under `tests/evalpipe/`.
+
+### Falsified Assumptions & Quantitative Evidence
+
+1. **`F-01` (CRITICAL — Layer 2 Hard Veto): Heuristic CryptoBench Pairing Active-Site Contamination (`81.5%`)**
+   - *Initial Assumption (`v0.1`):* Heuristic apo–holo pairing from CryptoBench / PDB ligand lists with automated distance filtering would yield clean allosteric benchmarks.
+   - *Falsification Evidence:* Independent Layer 2 biological-lineage audit revealed **`44 / 54` (`81.5%`)** entries in `v0.1` Tiers 1/2A/2B were contaminated by orthosteric/active-site ligands, cofactors, crystallographic additives, or apo HETATM violations rather than verified distal allosteric modulators.
+   - *Remediation (`v0.2 → v0.2.1`):* Rebuilt all primary tiers from authoritative ASD v4.10 / ASBench annotations with strict apo-cleanliness and `>= 6.0 Å` heavy-atom separation rules, achieving **`42 / 42` (`100.0%`) `VERIFIED_ALLOSTERIC`** across `42` unique UniProt IDs (`19 / 11 / 12` + `7` Tier 3; `min_heavy = 6.675 Å`, `min_centroid = 13.111 Å`, `0` apo HETATM violations).
+
+2. **`F-02` (CRITICAL — Layer 1): Sparse TM-Score Alignment Underestimation & Cross-Tier Leakage**
+   - *Initial Assumption (`v0.1` / `v0.2`):* Single-seed / sparse Cα superposition in `compute_tm_score` was sufficient to detect structural homology (`TM >= 0.50`) across benchmark tiers.
+   - *Falsification Evidence:* Independent differential oracle exposed **`>= 9` missed cross-tier structural leakage pairs** in `v0.1` and persistent TM underestimation in `v0.2` on structural homologs (`TM(2QLL, 4OBE)` and `TM(1S1M, 4OBE)` underestimated below `0.50` when true structural similarity was `0.5789` and `0.5915`).
+   - *Remediation (`v0.2.1`):* Upgraded `src/evalpipe/manifests.py` (`compute_tm_score`) to multi-seed iterative Kabsch refinement; verified **`0 / 863`** cross-tier leakage pairs (`max_tm = 0.4965 < 0.50`, independent oracle `0.4953 < 0.50`, `max_seq_id = 0.2190 < 0.30`).
+
+3. **`F-04` (CRITICAL — Layer 3): Disjoint Patch Null Type-I Error (FPR) Inflation (`2.0×–4.3×`)**
+   - *Initial Assumption (`v0.1`):* Testing a target pocket against a disjoint bank of 20 matched decoy surface patches without pool-inclusive calibration preserves nominal `alpha = 0.05` Type-I error under pure noise.
+   - *Falsification Evidence:* Layer 3 Monte Carlo calibration demonstrated **`2.0×–4.3×` Type-I error inflation** under i.i.d. pure-noise null scores due to disjoint patch selection bias and correlated surface overlap.
+   - *Remediation (`v0.2 → v0.2.1`):* Adopted Lead-Scientist Decision `D1=A` — pool-inclusive Control 2A with 10,000-draw permutation null and calibrated `C2A_MWU_res` primary endpoint (`4OBE` FPR `0.055`/`0.040`, `1OPL` `0.070`/`0.075`, pooled 400-trial FPR `0.065`/`0.055 <= 0.07`; Axis 3 FPR `0.000`).
+
+4. **`F-05` (HIGH — Layer 3): Unweighted `18 Å` Complete-Linkage Pocket Fragmentation & Bridging**
+   - *Initial Assumption (`v0.1` / `v0.2`):* Unweighted `18 Å` complete-linkage clustering on top-scoring surface residues would cleanly recover contiguous allosteric pockets across both compact (`4OBE`) and large multi-domain (`1OPL`, `5TBY`) proteins.
+   - *Falsification Evidence:* Complete-linkage at `18 Å` fragmented distal allosteric pockets into low-Jaccard shards on `v0.1`, and naive widening in `v0.2` allowed planted-signal bridging on `4OBE`/`1OPL`.
+   - *Remediation (`v0.2.1`):* Implemented **Score-Prioritized Cohesive Core Clustering** (`D_max = 24.0 Å`, `sigma_surf = max(1.4826 * MAD, std)`, `score_cohesion_sigma = 1.4`) in `src/evalpipe/projection.py`, achieving **`30 / 30` (`100%`)** planted-signal recovery `Top-1 JI >= 0.70` across 10 seeds (`4OBE_distal` mean `0.9933`, `4OBE_full` `0.7584`, `1OPL` `0.9500`, `min PR-AUC = 1.0000`) and zero percolation on `5TBY` (`<= 23.991 Å`).
+
+### Scientific Lesson Retained
+Self-authored unit tests (`75/75 PASS`) and self-authored gate scripts (`7/7 PASS`) are **insufficient** to detect upstream biological contamination, subtle alignment underestimation, or null-distribution miscalibration. Independent, read-only **4-Layer Blind Verification** with a non-negotiable Layer 2 Domain Hard Veto is mandatory before every stage promotion (`G0`–`G6B`).
+
+---
+
+## Entry `NR-001` — `v0.2.1` Scientific-Neutrality Audit & Clipped-`AUPRG` Falsification
+
+- **Stage / Gate:** Foundation — Scientific-Neutrality Evaluation Protocol Upgrade
+- **Trigger:** Blind adversarial audit stress-testing evaluation metrics, aggregation, Control 2A matching, and preprocessing covariates strictly on `data/benchmarks/tier1_dev.json` (`n = 19`).
+- **Resolution:** Codified in [evaluation_protocol.md](../docs/protocol/evaluation_protocol.md) and [benchmark_design_sop.md](../docs/protocol/benchmark_design_sop.md), and implemented natively in `src/evalpipe/{stats,controls,projection,hygiene}.py`.
+
+### Falsified Assumptions & Quantitative Evidence
+
+1. **Raw `PR-AUC` Cross-Protein Prevalence Bias (`CRITICAL`):**
+   - *Initial Assumption (`v0.2.1`):* Averaging raw `PR-AUC` across benchmark proteins provides a prevalence-neutral cross-paradigm comparison.
+   - *Falsification Evidence:* Across `tier1_dev`, distal prevalence $\pi_p = |X_p|/N_{\text{dist}}$ spans **`10.18×`** (`1.21%–12.28%`) and protein size spans **`14.0×`** (`82–1,148` aa). For an *identical* detector ($\mu = 2.0$, true $\text{AUROC} = 0.9214$), raw `PR-AUC` correlated at **Spearman $\rho = +0.9860$ ($p < 10^{-14}$, `CV = 20.8%`)** with $\pi_p$ (`1.605×` Q75/Q25 inflation), reversing winners in favor of small/high-$\pi$ proteins. Linear `nAUPRC` ($\rho = +0.9807$), `log2(PR-AUC / pi)` ($\rho = -0.9965$), and `EF@5%` ($\rho = -0.9754$) all remained biased.
+2. **Clipped `AUPRG` Falsification at Realistic Low-Signal & Null Regimes (`HIGH`, `F-01`):**
+   - *Initial Proposal:* Replace or co-gate `PR-AUC` with clipped `AUPRG` (Flach & Kull 2015), which appeared near-neutral at saturation ($\mu = 2.0$: `CV = 0.75%`, `mean = 0.9809`).
+   - *Falsification Evidence:* Blind multi-regime stress-testing falsified clipped `AUPRG`: at realistic weak signal (**$\mu = 0.5$**), clipped `AUPRG` collapsed to **Spearman $\rho(\cdot, \pi) = -0.875$, `CV = 9.92%`**; at pure noise (**$\mu = 0.0$**), it was biased **`+0.269`** above zero (`CV = 28.7%`); and for inverted detectors (**$\mu = -1.0$**), clipping masked failure at **`+0.024`** while unclipped `AUPRG` exploded to `-2.409`.
+   - *Remediation (`v0.3.0`):* Adopted unconditionally neutral **`AUROC`** (`CV = 0.26%`, `ratio = 0.998`) + **prevalence-covariate-adjusted OLS (`~ log(pi_p) + log(N_dist)`)** as the mandatory blocking co-gate alongside `PR-AUC` (`stats.py`).
+3. **Passive Opposite-Sign Stratum Cancellation (`HIGH`):**
+   - *Initial Implementation (`v0.2.1`):* `stats.py:L652` logged `opposite_sign_cancellation` passively without blocking `passed`. On `tier1_dev` (`14` preformed vs. `5` cryptic), a `+0.1565` preformed gain paired with a `-0.2100` cryptic regression yielded a positive equal-weight mean (`+0.0601`) while flipping negative under **50/50 IPW (`-0.0267`)** and covariate-adjusted OLS (`-0.0269`, $p < 10^{-5}$).
+   - *Remediation (`v0.3.0`):* Made `opposite_sign_cancellation` and **50/50 IPW non-regression** hard blocking conditions in `stats.py`.
+4. **Control 2A Distance-Matching Collapse (`HIGH`, `F-02`):**
+   - *Falsification Evidence:* Frozen `v0.2.1` `evalpipe.controls` fell back to heavy relaxation (`11` `relaxed_3`, `5` `relaxed_4`, `1` `unconstrained_ji50`) on **`17/19` (`89.5%`)** `tier1_dev` targets (`1/19` `exact`), placing distal allosteric sites **`+5.61 Å` farther** from the orthosteric seed than "matched" decoys on `18/19` targets (up to `+15.13 Å` on `6CZL`).
+   - *Remediation (`v0.3.0`):* Upgraded `controls.py` to **distance-prioritized Control 2A** + a direct **`±3.0 Å` distance-shell residue null**.
+5. **Small-Protein `k_cand` Surface Inflation (`MEDIUM`):**
+   - *Falsification Evidence:* `projection.py`'s hard floor `k_cand >= 30` inflated `4E43` (`N_dist = 82`, `N_elig = 77`) to **`39.0%`** of its eligible surface (vs. `13%–21%` on all other targets).
+   - *Remediation (`v0.3.0`):* Applied the exact `<= 25%` small-protein cap `min(N_surf, min(max(15, floor(0.25 * N_surf)), max(30, ceil(1.3 * N_surf^(2/3)))))` in `projection.py` (`compute_k_cand(77) == 19`, `24.7% <= 25%` on `4E43`).
+
+### Scientific Lesson Retained
+Single-regime simulation checks ($\mu = 2.0$ only) mask severe metric breakdown at realistic signal-to-noise levels ($\mu \le 0.5$) and null regimes ($\mu = 0$). Every evaluation metric, null model, and aggregation rule MUST be stress-tested across null ($\mu = 0$), weak ($\mu = 0.5$), strong ($\mu = 2.0$), and inverted ($\mu = -1.0$) regimes before stage promotion.
+
+---
+
+## Template for Stages 1–6B Negative Results
+
+Copy the block below for every falsified hypothesis, pruned operator, failed rollback attempt, or negative scaling finding in Stages 1–6B:
+
+```markdown
+## Entry `NR-00X` — <Concise Title of Falsified Hypothesis / Failed Experiment>
+
+- **Stage / Gate:** Stage `<1..6B>` — Gate `G<k>` (`attempt_count: 1 | 2`)
+- **Hypothesis ID:** `H_<k>` (see [discovery_workflow.md](../docs/protocol/discovery_workflow.md))
+- **Solver / Family / Track:** `<solver_name>` (`<family>`, Track `A | B | C`)
+- **Provenance:** Commit `<git-sha>` | Config Hash `<sha256>` | Run Record `experiments/runs/<stage>_<run_id>.json`
+- **Dataset Tier:** `tier1_dev` (`n=19`) | `tier2a_checkpoint` (`n=11`) | `tier2b_holdout` (`n=12`) | `tier3_challenge` (`n=7`)
+
+### Hypothesis Tested
+<Exact falsifiable claim and pre-registered success threshold.>
+
+### Quantitative Falsification Evidence
+- **Primary Endpoints:** `PR-AUC`, `AUROC`, `max-JI@Top-5`, paired Wilcoxon `p_Holm`, rank-biserial `r_rb`, 95% BCa CI.
+- **Strata Breakdown:** Preformed vs. Cryptic performance (flag any opposite-sign cancellation).
+- **Controls & Nulls:** Control 1, Control 2A (`C2A_MWU_res`), Nulls `N1`–`N5`, $N \times N$ invariants / anti-proximity.
+
+### Root Cause Diagnosis
+<Physical, mathematical, representation, or hardware-noise mechanism explaining the failure.>
+
+### Disposition & Next Action
+- **Action Taken:** `Rollback to Stage <X>` | `Pruned Family` | `Honest Pivot (Axis B / Track B / Early-FTQC)`
+- **Disclosure Note:** <Exact sentence to preserve in the final Challenge Methodological Report.>
+```

@@ -1,0 +1,409 @@
+"""Typer CLI for the scientific-neutral evaluation and comparison harness (evalpipe)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated, Literal
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from evalpipe.compare import compare_runs, render_comparison_rich_table
+from evalpipe.hygiene import build_structural_graph, load_and_clean_structure
+from evalpipe.manifests import verify_manifest_hashes
+from evalpipe.runner import (
+    evaluate_predictions_file,
+    evaluate_solver,
+    export_tier_inputs,
+    load_solver,
+    scaffold_solver,
+)
+
+app = typer.Typer(
+    name="evalpipe",
+    help="Scientific-neutral evaluation harness and team comparison CLI for allosteric site discovery.",
+    add_completion=False,
+)
+console = Console()
+
+
+def default_repo_root() -> Path:
+    """Return the repository root directory."""
+    return Path(__file__).resolve().parent.parent.parent
+
+
+@app.command("verify-manifests")
+def verify_manifests(
+    hashes_path: Annotated[
+        Path,
+        typer.Option(
+            "--hashes-path",
+            help="Path to manifest_hashes.json.",
+        ),
+    ] = Path("data/benchmarks/manifest_hashes.json"),
+) -> None:
+    """Verify SHA-256 hashes of all locked benchmark tier manifests."""
+    root = default_repo_root()
+    hp = hashes_path if hashes_path.is_absolute() else (root / hashes_path)
+    if not hp.exists():
+        console.print(f"[red]Missing manifest hashes file:[/red] {hp}")
+        raise typer.Exit(code=1)
+
+    results = verify_manifest_hashes(hp, base_dir=root)
+    table = Table(title="Benchmark Manifest SHA-256 Verification")
+    table.add_column("Manifest")
+    table.add_column("Status")
+    for rel_path, ok in sorted(results.items()):
+        table.add_row(rel_path, "[green]OK[/green]" if ok else "[red]MISMATCH[/red]")
+    console.print(table)
+
+    if not results or not all(results.values()):
+        raise typer.Exit(code=1)
+
+
+@app.command("inspect-structure")
+def inspect_structure(
+    cif_path: Annotated[Path, typer.Argument(help="Path to an mmCIF structure file.")],
+    chains: Annotated[
+        str | None,
+        typer.Option(
+            "--chains",
+            "-c",
+            help="Comma-separated chain IDs to retain (e.g. 'A,B').",
+        ),
+    ] = None,
+    min_seq: Annotated[
+        int | None,
+        typer.Option("--min-seq", help="Optional minimum auth_seq_id."),
+    ] = None,
+    max_seq: Annotated[
+        int | None,
+        typer.Option("--max-seq", help="Optional maximum auth_seq_id."),
+    ] = None,
+) -> None:
+    """Inspect a cleaned apo mmCIF structure, its R1/R2/R3 tier, B-factor validity, and graph stats."""
+    root = default_repo_root()
+    resolved = cif_path if cif_path.is_absolute() else (root / cif_path)
+    if not resolved.exists():
+        console.print(f"[red]Structure not found:[/red] {resolved}")
+        raise typer.Exit(code=1)
+
+    chain_list = [c.strip() for c in chains.split(",") if c.strip()] if chains else None
+    struct = load_and_clean_structure(
+        resolved,
+        chains=chain_list,
+        min_seq=min_seq,
+        max_seq=max_seq,
+    )
+    graph = build_structural_graph(struct, beta=1.0)
+
+    table = Table(title=f"Structure Inspection: {struct.pdb_id}")
+    table.add_column("Property", style="bold")
+    table.add_column("Value")
+    table.add_row("CIF Path", str(resolved))
+    table.add_row("Chains", ", ".join(struct.chains))
+    table.add_row("Method", struct.method)
+    table.add_row("Resolution (Å)", str(struct.resolution_A))
+    table.add_row("Resolution Tier", struct.resolution_tier.value)
+    table.add_row("B-Factor Valid", f"{struct.b_factor_valid} ({struct.b_factor_reason})")
+    table.add_row("Polymer Residues", str(len(struct.residues)))
+    table.add_row("Stripped HET", str(struct.stripped_het_counts))
+    table.add_row("Heavy-Atom Edges", str(graph.heavy_atom_edge_count))
+    table.add_row("Edge Classes", str(graph.edge_class_counts))
+    console.print(table)
+
+
+@app.command("evaluate")
+def evaluate_cmd(
+    solver: Annotated[
+        str,
+        typer.Option(
+            "--solver",
+            "-s",
+            help="Solver spec: 'path/to/file.py:ClassName' or 'pkg.module:ClassName'.",
+        ),
+    ],
+    tier: Annotated[
+        Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"],
+        typer.Option("--tier", "-t", help="Locked benchmark tier to evaluate."),
+    ] = "tier1_dev",
+    mode: Annotated[
+        Literal["fast", "full"],
+        typer.Option("--mode", "-m", help="Evaluation mode: 'fast' (200 draws) or 'full' (10k draws + Nulls)."),
+    ] = "fast",
+    beta: Annotated[
+        float,
+        typer.Option("--beta", help="Inverse temperature beta for canonical GraphBundle."),
+    ] = 1.0,
+    seed: Annotated[
+        int,
+        typer.Option("--seed", help="Deterministic random seed."),
+    ] = 42,
+    verify_invariance: Annotated[
+        bool,
+        typer.Option("--verify-invariance", help="Run SE(3) + permutation invariance spot-check."),
+    ] = False,
+    unlock_tier2a: Annotated[
+        bool,
+        typer.Option("--unlock-tier2a", help="Explicitly unlock tier2a_checkpoint."),
+    ] = False,
+    confirm_one_shot_holdout: Annotated[
+        bool,
+        typer.Option(
+            "--confirm-one-shot-holdout",
+            help="Explicitly confirm one-shot blind evaluation on tier2b_holdout.",
+        ),
+    ] = False,
+    unlock_tier3: Annotated[
+        bool,
+        typer.Option("--unlock-tier3", help="Explicitly unlock tier3_challenge."),
+    ] = False,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Optional JSON path to save EvaluationRunReport."),
+    ] = None,
+) -> None:
+    """Evaluate an AllostericSolver blindly on a locked benchmark tier."""
+    root = default_repo_root()
+    try:
+        solver_obj, solver_sha = load_solver(solver, base_dir=root)
+        report = evaluate_solver(
+            solver_obj,
+            tier=tier,
+            mode=mode,
+            beta=beta,
+            seed=seed,
+            verify_invariance=verify_invariance,
+            unlock_tier2a=unlock_tier2a,
+            confirm_one_shot_holdout=confirm_one_shot_holdout,
+            unlock_tier3=unlock_tier3,
+            base_dir=root,
+            solver_spec=solver,
+            solver_sha256=solver_sha,
+            output_path=output,
+        )
+    except (
+        ImportError,
+        AttributeError,
+        PermissionError,
+        ValueError,
+        TypeError,
+        FileNotFoundError,
+        RuntimeError,
+    ) as exc:
+        console.print(f"[red]Evaluation blocked/failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    overall = report.aggregate_summary.get("overall", {})
+    table = Table(
+        title=(
+            f"Evaluation Summary: {report.solver_metadata.solver_name} "
+            f"(Track {report.solver_metadata.track}, tier={report.tier}, mode={report.eval_mode})"
+        )
+    )
+    table.add_column("Metric", style="bold")
+    table.add_column("Value")
+    table.add_row("Targets (ok / blind / failed / total)", f"{report.n_evaluated} / {report.n_blind} / {report.n_failed} / {report.n_targets_total}")
+    table.add_row("Mean PR-AUC", f"{overall.get('mean_pr_auc'):.4f}" if overall.get("mean_pr_auc") is not None else "N/A")
+    table.add_row("Mean AUROC", f"{overall.get('mean_auroc'):.4f}" if overall.get("mean_auroc") is not None else "N/A")
+    table.add_row("Mean max-JI@Top-5", f"{overall.get('mean_max_ji_top5'):.4f}" if overall.get("mean_max_ji_top5") is not None else "N/A")
+    table.add_row("Top-5 Hit Rate", f"{overall.get('top5_hit_rate'):.2%}" if overall.get("top5_hit_rate") is not None else "N/A")
+    table.add_row("Mean Runtime (s)", f"{report.aggregate_summary.get('mean_runtime_sec', 0.0):.4f}")
+    if report.invariance_check is not None:
+        table.add_row(
+            "SE(3)+Perm Invariance",
+            f"passed={report.invariance_check.get('passed')} (max_drift={report.invariance_check.get('max_abs_score_drift')})",
+        )
+    console.print(table)
+    if output is not None:
+        out_resolved = output if output.is_absolute() else (root / output)
+        console.print(f"Report written to: {out_resolved}")
+
+
+@app.command("compare")
+def compare_cmd(
+    candidates: Annotated[
+        list[Path],
+        typer.Argument(help="One or more candidate EvaluationRunReport JSON files."),
+    ],
+    baseline: Annotated[
+        Path,
+        typer.Option("--baseline", "-b", help="Baseline EvaluationRunReport JSON file."),
+    ],
+    out_md: Annotated[
+        Path | None,
+        typer.Option("--out-md", help="Optional Markdown leaderboard output path."),
+    ] = None,
+    out_json: Annotated[
+        Path | None,
+        typer.Option("--out-json", help="Optional JSON ComparisonReport output path."),
+    ] = None,
+    seed: Annotated[
+        int,
+        typer.Option("--seed", help="Bootstrap random seed."),
+    ] = 42,
+) -> None:
+    """Compare one or more candidate evaluation runs against a baseline with fairness & track-parity guards."""
+    try:
+        report = compare_runs(
+            baseline_path=baseline,
+            candidate_paths=candidates,
+            out_md=out_md,
+            out_json=out_json,
+            seed=seed,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        console.print(f"[red]Comparison failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    console.print(render_comparison_rich_table(report))
+    if out_md is not None:
+        console.print(f"Markdown leaderboard written to: {out_md}")
+    if out_json is not None:
+        console.print(f"JSON comparison report written to: {out_json}")
+
+
+@app.command("init-solver")
+def init_solver_cmd(
+    name: Annotated[str, typer.Argument(help="Slug name for the new solver (e.g. 'my_method').")],
+    track: Annotated[
+        Literal["A", "B"],
+        typer.Option("--track", help="Benchmark track: 'A' (Fixed-Graph) or 'B' (Custom Representation)."),
+    ] = "A",
+    output_dir: Annotated[
+        Path,
+        typer.Option("--output-dir", "-o", help="Parent directory for scaffolded submission."),
+    ] = Path("submissions"),
+) -> None:
+    """Scaffold a ruff-clean starter solver and unit test under submissions/<name>/."""
+    try:
+        solver_path, test_path = scaffold_solver(name, track=track, output_dir=output_dir)
+    except ValueError as exc:
+        console.print(f"[red]Scaffolding failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    console.print(f"[green]Scaffolded Track {track} solver:[/green]")
+    console.print(f"  Solver: {solver_path}")
+    console.print(f"  Test:   {test_path}")
+
+
+@app.command("export-inputs")
+def export_inputs_cmd(
+    tier: Annotated[
+        Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"],
+        typer.Option("--tier", "-t", help="Locked benchmark tier to export."),
+    ] = "tier1_dev",
+    output_dir: Annotated[
+        Path,
+        typer.Option("--output-dir", "-o", help="Directory for exported ground-truth-free JSON bundles."),
+    ] = Path("outputs/exported_inputs"),
+    beta: Annotated[
+        float,
+        typer.Option("--beta", help="Inverse temperature beta for canonical GraphBundle."),
+    ] = 1.0,
+    unlock_tier2a: Annotated[
+        bool,
+        typer.Option("--unlock-tier2a", help="Explicitly unlock tier2a_checkpoint."),
+    ] = False,
+    confirm_one_shot_holdout: Annotated[
+        bool,
+        typer.Option("--confirm-one-shot-holdout", help="Explicitly confirm one-shot export on tier2b_holdout."),
+    ] = False,
+    unlock_tier3: Annotated[
+        bool,
+        typer.Option("--unlock-tier3", help="Explicitly unlock tier3_challenge."),
+    ] = False,
+) -> None:
+    """Export ground-truth-free JSON inputs for external/GPU/non-Python solvers."""
+    root = default_repo_root()
+    try:
+        tier_dir = export_tier_inputs(
+            tier=tier,
+            output_dir=output_dir,
+            beta=beta,
+            unlock_tier2a=unlock_tier2a,
+            confirm_one_shot_holdout=confirm_one_shot_holdout,
+            unlock_tier3=unlock_tier3,
+            base_dir=root,
+        )
+    except (PermissionError, ValueError, FileNotFoundError, RuntimeError) as exc:
+        console.print(f"[red]Export blocked/failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    console.print(f"[green]Exported ground-truth-free inputs for {tier}:[/green] {tier_dir}")
+
+
+@app.command("evaluate-predictions")
+def evaluate_predictions_cmd(
+    predictions_path: Annotated[
+        Path,
+        typer.Argument(help="Path to standardized predictions JSON file."),
+    ],
+    tier: Annotated[
+        Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"],
+        typer.Option("--tier", "-t", help="Locked benchmark tier to evaluate against."),
+    ] = "tier1_dev",
+    mode: Annotated[
+        Literal["fast", "full"],
+        typer.Option("--mode", "-m", help="Evaluation mode: 'fast' or 'full'."),
+    ] = "fast",
+    beta: Annotated[
+        float,
+        typer.Option("--beta", help="Inverse temperature beta for canonical GraphBundle."),
+    ] = 1.0,
+    seed: Annotated[
+        int,
+        typer.Option("--seed", help="Deterministic random seed."),
+    ] = 42,
+    unlock_tier2a: Annotated[
+        bool,
+        typer.Option("--unlock-tier2a", help="Explicitly unlock tier2a_checkpoint."),
+    ] = False,
+    confirm_one_shot_holdout: Annotated[
+        bool,
+        typer.Option("--confirm-one-shot-holdout", help="Explicitly confirm one-shot evaluation on tier2b_holdout."),
+    ] = False,
+    unlock_tier3: Annotated[
+        bool,
+        typer.Option("--unlock-tier3", help="Explicitly unlock tier3_challenge."),
+    ] = False,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Optional JSON path to save EvaluationRunReport."),
+    ] = None,
+) -> None:
+    """Evaluate a standardized predictions JSON file with exact parity to `evalpipe evaluate`."""
+    root = default_repo_root()
+    try:
+        report = evaluate_predictions_file(
+            predictions_path,
+            tier=tier,
+            mode=mode,
+            beta=beta,
+            seed=seed,
+            unlock_tier2a=unlock_tier2a,
+            confirm_one_shot_holdout=confirm_one_shot_holdout,
+            unlock_tier3=unlock_tier3,
+            base_dir=root,
+            output_path=output,
+        )
+    except (PermissionError, ValueError, FileNotFoundError, RuntimeError) as exc:
+        console.print(f"[red]Prediction evaluation failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    overall = report.aggregate_summary.get("overall", {})
+    console.print(
+        f"[green]Evaluated predictions[/green] ({report.solver_metadata.solver_name}, Track {report.solver_metadata.track}): "
+        f"ok={report.n_evaluated}, failed={report.n_failed}, "
+        f"PR-AUC={overall.get('mean_pr_auc'):.4f}, AUROC={overall.get('mean_auroc'):.4f}"
+        if overall.get("mean_pr_auc") is not None
+        else f"[green]Evaluated predictions[/green]: ok={report.n_evaluated}, failed={report.n_failed}"
+    )
+    if output is not None:
+        out_resolved = output if output.is_absolute() else (root / output)
+        console.print(f"Report written to: {out_resolved}")
+
+
+if __name__ == "__main__":
+    app()
