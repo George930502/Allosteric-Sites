@@ -1,4 +1,4 @@
-"""Stage 0 contract tests for src/allostery/interface.py and evalpipe import isolation."""
+"""Contract tests for src/allostery/interface.py and evalpipe import isolation."""
 
 from __future__ import annotations
 
@@ -176,13 +176,13 @@ def test_dummy_allosteric_solver_protocol_compliance() -> None:
     assert result.residue_keys == ["A:10", "A:11"]
 
 
-def test_evalpipe_has_zero_imports_from_allostery_or_litpipe() -> None:
-    """Architectural boundary lock: src/evalpipe/ must never import allostery or litpipe."""
+def test_evalpipe_has_zero_imports_from_allostery_or_submissions() -> None:
+    """Architectural boundary lock: src/evalpipe/ must never import allostery or submissions."""
     evalpipe_dir = REPO_ROOT / "src" / "evalpipe"
     py_files = sorted(evalpipe_dir.rglob("*.py"))
     assert py_files, f"No Python files found in {evalpipe_dir}"
 
-    forbidden = {"allostery", "litpipe"}
+    forbidden = {"allostery", "submissions"}
     violations: list[str] = []
 
     for py_file in py_files:
