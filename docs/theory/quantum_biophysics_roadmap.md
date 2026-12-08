@@ -7,7 +7,7 @@
 
 ## 1. The Grand Mathematical Unification: From Statistical Thermodynamics to Quantum Incidence Circuits
 
-Across the `47`-paper physics/biochemistry core slice (`P1–P4`: `29` + `B1–B4`: `18`) of our **`129`-paper consolidated curated corpus** (`0` duplicates; [curated_literature_dataset.json](../../curation_outputs/curated_literature_dataset.json)), a remarkable **exact mathematical identity** unites the strongest MD-free bio-chemical allostery theories with the strongest proven quantum simulation speedups:
+Across the `47`-paper physics/biochemistry core slice (`P1–P4`: `29` + `B1–B4`: `18`) of our **`129`-paper consolidated curated literature foundation** (`0` duplicates; [references.bib](../references.bib)), a remarkable **exact mathematical identity** unites the strongest MD-free bio-chemical allostery theories with the strongest proven quantum simulation speedups:
 
 1. **Exact Kirchhoff Spanning-Tree Thermostatistics (Ciftci & Erman 2026):**
    Given a protein graph $G=(V,E)$ with Boltzmann physicochemical edge weights $w_e(\beta) = e^{-\beta \varepsilon_e}$ and oriented vertex-edge incidence matrix $B \in \mathbb{R}^{|V|\times |E|}$ (scaled as $B_w(\beta) = B\, W(\beta)^{1/2}$):
@@ -29,23 +29,23 @@ Therefore, a winning allosteric scanner MUST compute **both** (1) **2-body direc
 
 ---
 
-## 2. Bio-Chemical Upgrades to Existing Phase 2 Candidates (A+ through D+)
+## 2. Bio-Chemical Upgrades to Baseline Cα Quantum Candidates (A+ through D+)
 
 ### Candidate A+ (`Q-AlloWalk-Chem`): Chemically Weighted Orthosteric-Seeded CTQW
-- **Upgrade over Phase 2 Candidate A:**
+- **Upgrade over Baseline Cα Candidate A:**
   - Replace uniform bare Cα weights ($1/d_{ij}^2$ at $8\text{ Å}$) with a **physicochemical interaction Hamiltonian** $H_{\text{chem}}(\beta)$ built from static apo heavy-atom contacts on **Tier `R1` atomic structures** (H-bonds, salt bridges, hydrophobic contacts, aromatic $\pi$-stacks, covalent backbone; `405–982` non-covalent edges across `4OBE`, `1OPL`, `1NKP`, plus atomic `2G1T` and `9I8P`) weighted by $w_{ij}(\beta) = e^{-\beta \varepsilon_{ij}}$ (inspired by Amor 2016, Wang/Ohm 2020, and Ciftci 2026). For **Tier `R3` low-resolution EM structures (`5TBY`)**, Protocol `v3.0` enforces a hard ban on heavy-atom edges (`heavy_atom_edge_count = 0`; the earlier `1,368` count was a pre-guardrail diagnostic) and uses Cα-only Boltzmann weights (`w = exp(-beta*eps)`, `eps_bb = -1.5, eps_nc = +d/3.8`).
   - Seed $|\psi_0\rangle = |\psi_{\text{active}}\rangle$ uniformly over orthosteric residues (plus optional single-node cofactor anchor if permitted) and compute the **degree- and distance-normalized Cesàro-averaged quantum connectivity matrix** $C_{ij}^{(Q)}(\beta) = \frac{1}{L}\sum_{\ell=1}^L |\langle j | e^{-i H_{\text{chem}}(\beta) t_\ell} | i \rangle|^2$ in **$8\text{–}10$ log-qubits (Tier 5B Early-FTQC)** or **$K \le 16$ coarse-grained blocks (Tier 5A NISQ)**.
 - **Physical Advantage:** Preserves directional H-bond/salt-bridge/hydrophobic relay specificity (missing from bare Cα graphs) while retaining the shallowest near-term circuit path (Mohtashim et al. 2026 *JACS* validated on `ibm_kingston`).
 
 ### Candidate B+ (`Q-ENAQT-Thermo`): Physically Grounded Open-System Lindblad / ENAQT Propagator
-- **Upgrade over Phase 2 Candidate B:**
+- **Upgrade over Baseline Cα Candidate B:**
   - Instead of an arbitrary uniform dephasing rate $\gamma$ or unscalable $M = N$ individual jump operators, assign **site-specific physical dephasing rates $\gamma_i$** directly from static-apo observables (with B-factors gated by `b_factor_valid`; `z_b = 0.0` for Tier `R2`/`R3` Cryo-EM/EM):
     $$\gamma_i = \gamma_0 \left( 1 + \alpha_s \cdot \text{SASA\_proxy}_i + \alpha_B \cdot \mathbb{I}[\text{b\_factor\_valid}] \cdot \max(0, z(B_i)) + \alpha_d \cdot (1 - \text{pLDDT}_i/100) \right)$$
   - **First-Principles Justification:** Buried, minimally frustrated hydrophobic cores (high neighbor count, low $B_i$, high pLDDT) experience low solvent dephasing and support coherent wave-like propagation; solvent-exposed loops and disordered flanks (e.g., c-Myc/Max) experience stronger thermal bath coupling!
   - **Circuit Path (Protocol `v3.0` Locked):** Implement dephasing strictly via **zero-ancilla stochastic phase kicks** (diagonal $R_Z(\phi_i^{(r)})$ averaged over trajectory draws) or **$M_{\text{eff}} \le 4$ tiered bath channels** (grouping residues into $\le 4$ exposure/flexibility tiers; **NOT** $M = N$ jump operators!) on **Tier 5A NISQ ($K \le 16$)** or **Tier 5B Early-FTQC (full-$N$ log-encoded)** — turning NISQ hardware decoherence into a physically meaningful ENAQT bath!
 
 ### Candidate C+ (`Q-CoarseChem-Cut`): Domain-, Frustration- & Chemistry-Preserving Coarse-Graining + Gate Cutting
-- **Upgrade over Phase 2 Candidate C:**
+- **Upgrade over Baseline Cα Candidate C:**
   - Replace naive geometric k-means/spectral Cα clustering with **bio-chemically constrained hierarchical coarse-graining** into **$K \le 16$ dynamic blocks (Tier 5A NISQ)** (with $K \in \{24, 32\}$ as classical/Early-FTQC scaling ablations) that:
     1. Respect **InterPro domain boundaries** (e.g., KRAS effector lobe `1–58` vs allosteric lobe `59–166`; BCR-ABL1 SH3, SH2, N-lobe, C-lobe; Myosin motor subdomains),
     2. Never split dense minimally frustrated hydrophobic cores, and
@@ -53,7 +53,7 @@ Therefore, a winning allosteric scanner MUST compute **both** (1) **2-body direc
   - Compute 1-to-1 XY/Heisenberg **Quantum Mutual Information** $I(a:b) = S(\rho_a) + S(\rho_b) - S(\rho_{ab})$ and quantitatively verify compression fidelity ($\text{Spearman } \rho$ & Top-5 recall retention as $K$ varies down to $K \le 16$).
 
 ### Candidate D+ (`Q-Hybrid-Prior`): Quantum Allosteric Coupling × MD-Free Cryptic Druggability Prior
-- **Upgrade over Phase 2 Candidate D:**
+- **Upgrade over Baseline Cα Candidate D:**
   - Multiply/fuse the **non-local quantum coupling score** $S_j^{(Q)}$ (from A+, B+, or E) with a strictly **MD-free bio-chemical surface druggability & cryptic-plasticity prior**:
     $$\Phi_j = \sigma\left( w_1 \cdot \text{SurfaceExposure}_j + w_2 \cdot \text{LocalHydrophobicEnrichment}_j + w_3 \cdot \text{LocalCompliance}_j(L_{jj}^+) + w_4 \cdot \text{GlyProFrustration}_j \right)$$
   - Directly encodes Faure & Lehner (2022) (`40–55%` surface allosteric sites, secondary-structure Glycine `OR=20`), Ferreiro & Wolynes (2014) (frustrated hinges), and our Step 4B finding that cryptic pockets (KRAS Switch-II) are **2.37× enriched in local hydrophobic packing** relative to random surface!
@@ -99,7 +99,10 @@ Therefore, a winning allosteric scanner MUST compute **both** (1) **2-body direc
 
 ## 5. Stage 1–6B Prototyping & Execution Sequence
 
-**Current Status:** The locked evaluation & Dual-Track comparison harness (`evalpipe`) is ready and **Stage 1 (Classical Physics & Bio-Chemical Baselines) is next**. Every propagator below implements `evalpipe.contract.AllostericSolver`, applies **mandatory distance-conditioned residualization** ([allostery_first_principles_atlas.md](allostery_first_principles_atlas.md) Rule 1), and is benchmarked via `uv run evalpipe evaluate` & `evalpipe compare` under [evaluation_protocol.md](../protocol/evaluation_protocol.md) across our locked **`49`-target benchmark** (`42` primary `VERIFIED_ALLOSTERIC` from ASD v4.10 / ASBench [`tier1_dev = 19` (`14` pre / `5` cry), `tier2a_checkpoint = 11` (`7`/`4`), `tier2b_holdout = 12` (`8`/`4`)] + `7` `tier3_challenge` entries; `0/863` leakage):
+**Current Status:** Both Stage 1 benchmark suites are **completed and red-team certified** under `evalpipe v0.2.1` (`Protocol v3.1`, `beta = 0.5`, `40/40` `SE(3)+Permutation` invariant) across our locked `tier1_dev` (`n = 19`) benchmark:
+- **Classical Physics (`17` papers / `29` zero-ML solvers; [classical_physics.md](../../experiments/benchmarks/classical_physics.md)):** Track A fixed-graph ceiling = `essa_track_a` (`PR-AUC 0.1074`, `AUROC 0.5949`, `R3` native `0.1044`); Track B-Physics ceiling = `pykvfinder` (`PR-AUC 0.1304`, `Top-5 21.1%`, `100%` `R3` failure) and `sbsmma` (`AUROC 0.6717`, `R3` native).
+- **Supervised ML/DL (`11` papers across `M1`–`M4`; [ml_dl.md](../../experiments/benchmarks/ml_dl.md)):** `0/11` `SUPERIOR` vs `pykvfinder`; top all-atom ML (`deepallo 0.2763` / `N_clean=6: 0.2556`, `grasp 0.2064` / `N_clean=9: 0.2560`) collapse `100%` (`0/19`) on Cα-only `Tier R3`, while all `5` `R3`-compatible ML/DL models (`cryptobench 0.0905`, `bindembed21 0.0836`, `pocketminer 0.0823`, `ifsite 0.0645`, `vn_egnn 0.0585`) trail pure-classical `essa_track_a` (`0.1044`) and `sbsmma` (`AUROC 0.6717`).
+- **Stage 2 (Quantum Operator & Coherent Propagation) is now UNLOCKED.** Every propagator below implements `evalpipe.contract.AllostericSolver` and is benchmarked head-to-head against these certified classical and ML/DL ceilings via `uv run evalpipe evaluate` & `evalpipe compare`:
 
 1. **Flagship Core Engine — `Candidate E + B+ + D+` Unified Architecture (`Q-Kirchhoff-ENAQT`):**
    - Build the **physicochemical weighted incidence operator $B_w(\beta)$** (Tier `R1` atomic H-bond/salt-bridge/hydrophobic/aromatic/backbone energies; Tier `R3` Cα-only fallback for `5TBY`) from static apo PDBs.

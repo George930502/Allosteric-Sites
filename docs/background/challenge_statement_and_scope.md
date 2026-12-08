@@ -104,4 +104,4 @@ Participants must take the **unbound (apo)** PDB structure as input and **blind-
 | 24 | Dang CV, Reddy EP, Shokat KM, Soucek L (2017) | Drugging the "undruggable" cancer targets | Nat Rev Cancer 17:502–508 | `10.1038/nrc.2017.36` | P3 |
 | 25 | Shen Q et al. (2016) | ASD v3.0: unraveling allosteric regulation with structural mechanisms and biological networks | Nucleic Acids Res 44:D527–D535 | `10.1093/nar/gkv902` | P3 |
 
-*(From these 25 seed references, our consolidated literature corpus expands to **`129` unique curated papers** — `0` duplicates — archived in [curated_literature_dataset.json](../../curation_outputs/curated_literature_dataset.json) and [references.bib](../../curation_outputs/references.bib).)*
+*(From these 25 seed references, our consolidated literature foundation expands to **`129` unique curated papers** — `0` duplicates — cataloged in [references.bib](../references.bib).)*

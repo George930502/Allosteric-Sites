@@ -6,11 +6,11 @@ Thank you for contributing! This repository separates the **locked blind evaluat
 
 ## 5-Minute Onboarding (After `git clone`)
 
-Run these commands from the repository root:
+Run these commands from the repository root (requires **Python 3.11+** and [`uv`](https://docs.astral.sh/uv/)):
 
 ```bash
-# 1. Install Python dependencies and dev tools (requires Python 3.11+ and uv)
-uv sync --dev
+# 1. Install Python dependencies and dev tools
+make sync
 
 # 2. Fetch local mmCIF benchmark structures (gitignored; idempotent)
 make fetch-structures
@@ -38,37 +38,56 @@ uv run evalpipe compare \
 make check-ci
 ```
 
-Once `make check-ci` passes with zero errors, commit your files under `submissions/<your_method>/` and open a Pull Request using [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md).
+Once `make check-ci` passes with zero errors, open a Pull Request using [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md).
 
 > **Using GPU, Google Colab, AWS Braket, or non-Python languages?** See the cross-environment JSON workflow (`evalpipe export-inputs` -> `evalpipe evaluate-predictions`) in [submissions/README.md](submissions/README.md).
 
 ---
 
-## Repository Rules
+## Team Pull Request Workflow
 
-### 1. Benchmark Freeze & Harness Isolation
-- **Never modify `data/benchmarks/*.json`** in a solver PR. All 4 tier manifests are SHA-256 locked (`uv run evalpipe verify-manifests` must remain `4/4 OK`).
-- **Never modify `src/evalpipe/`** in a solver PR. Changes to the evaluation harness require a separate, explicitly reviewed infrastructure PR with full `make check-ci` and `make test` passing.
-- **One-Way Dependency Rule:** `submissions/` and `src/allostery/` may import from `evalpipe.contract` and `evalpipe.hygiene`, but `src/evalpipe/` **never** statically imports `allostery`, `litpipe`, or `submissions` (solvers are loaded dynamically via `importlib`).
+1. **Branch from `main`** with a descriptive semantic name (e.g., `feat/ctqw-propagator`, `fix/proflex-wrapper`, `docs/update-protocol`).
+2. **Prototype in `submissions/<your_method>/`** until your method is reproducible, passes the Day-1 fidelity gate, and has full structure-free unit tests. Promoted core solvers move into the appropriate semantic domain under `src/allostery/` (`classical/`, `ml/`, `quantum/`, `coarsening/`, `hardware/`, `hybrid/`, `interpret/`).
+3. **Never mix solver PRs with harness edits.** Changes to `src/evalpipe/` or `data/benchmarks/*.json` require a dedicated infrastructure PR with full `make check-ci` and `make test` passing.
+4. **Run `make check-ci` locally** before pushing. Every PR must pass GitHub Actions CI with zero warnings or hygiene violations.
 
-### 2. Holdout Anti-Peeking Discipline
+---
+
+## Core Engineering & Scientific Standards
+
+### 1. Semantic Naming & 1-to-1 Test Mirroring
+- **Permanent Scientific Names Only:** Name modules, scripts, tests, and benchmark reports by permanent biophysical/methodological domain (e.g., `graph_diffusion.py`, `elastic_networks.py`, `cavity_geometry.py`, `classical_physics.md`). Never use temporal, phase, or scratch prefixes (`temp_`, `new_`, `final_`, `v2_`, `expansion`).
+- **1-to-1 Test Mirroring:** Every module under `src/` must have a matching test file under `tests/`:
+  - `src/allostery/classical/<domain>.py` <-> `tests/allostery/test_classical_<domain>.py`
+  - `src/allostery/ml/<domain>.py` <-> `tests/allostery/test_ml_<domain>.py`
+  - `src/allostery/interface.py` <-> `tests/allostery/test_interface.py`
+  - `submissions/<method>/solver.py` <-> `submissions/<method>/test_<method>.py`
+- **Fast CI Compatibility:** Keep unit tests structure-free by default so `make check-ci` runs without downloaded mmCIF files. Mark tests requiring local structures with `@pytest.mark.requires_structures`.
+
+### 2. Day-1 Fidelity Gate (Mandatory for Literature & Physics Solvers)
+Before claiming any benchmark result for a published or first-principles method, verify fidelity on Day 1:
+1. **Upstream Verification:** Cross-check equations, signs, graph weights, and default parameters directly against the primary paper and/or upstream reference implementation.
+2. **Invariance Proof:** Verify `SE(3)` rigid-body invariance (rotation/translation) and residue-order permutation invariance (`max |delta| < 1e-6`) on synthetic and real structures.
+3. **Physics Guardrails & ML Leakage Co-Reporting:** Respect `structure.resolution_tier` (`R1`/`R2`/`R3`) and check `structure.b_factor_valid` before consuming B-factor features. Never silently drop failed targets (failures score `PR-AUC = 0.0`, `AUROC = 0.5`, `max-JI@Top-5 = 0.0`). For ML/DL solvers (`uses_external_ml=True`), declare `training_source` & `leakage_clean_targets` and co-report Full `tier1_dev` and Zero-Leakage (`evalpipe compare --target-ids`) subsets side by side.
+
+### 3. Single-Living-Document Rule & Compact Ledgers
+- **One Living Report per Paradigm:** Maintain a single authoritative benchmark report under `experiments/benchmarks/<paradigm>.md` (e.g., [experiments/benchmarks/classical_physics.md](experiments/benchmarks/classical_physics.md), [experiments/benchmarks/ml_dl.md](experiments/benchmarks/ml_dl.md)) rather than spawning dated or incremental note files.
+- **Compact Machine-Verifiable JSONs (`< 250 KB`):** Store full raw `evalpipe` JSON outputs in gitignored `outputs/benchmarks/<paradigm>/`. Commit only distilled, machine-verifiable summary JSONs (`< 250 KB` each) under `experiments/results/`, and cross-check every reported table number against those JSONs.
+- **Permanent Negative Results:** Never delete or hide falsified hypotheses, dead ends, or fidelity bug lessons—record them permanently in [experiments/negative_results.md](experiments/negative_results.md).
+
+### 4. Benchmark Freeze & Holdout Anti-Peeking Discipline
+- **Never modify `data/benchmarks/*.json`** in a solver PR. All 4 tier manifests are SHA-256 locked (`make verify-manifests` must remain `4/4 OK`).
 - Develop and tune **only** on `tier1_dev` (the default tier).
 - **Never** tune hyperparameters, architectures, or post-processing on `tier2a_checkpoint`, `tier2b_holdout`, or `tier3_challenge`.
 - `tier2b_holdout` is strictly **one-shot** (requires `--confirm-one-shot-holdout` and records git commit SHA, working-tree cleanliness, and solver SHA-256).
 
-### 3. Automated Repository Hygiene
-Every PR must pass `uv run python scripts/repo_hygiene_check.py` (included in `make check-ci`) with **0 violations**. It enforces five invariants:
-1. **AST One-Way Import Isolation:** `src/evalpipe` never imports `allostery`, `litpipe`, or `submissions`; `src/litpipe` never imports `evalpipe` or `allostery`; `src/*` never imports `scripts` or `tests`.
-2. **Git Tracking Boundary:** No tracked `.cif`, `.pdb`, `.sqlite`, `.db`, `.pdf`, `.env`, `docs_zh/`, `.internal/`, `data/corpus*/`, `data/cache/*`, `data/downloads/*`, or `outputs/*` artifacts.
-3. **Portable Markdown Links:** All local links in `.md` files must be repo-relative and resolve to existing paths on disk (zero `file:///Users/...` or `file:///home/...` URIs).
-4. **Zero Stale Paths or Removed Commands:** No broken legacy paths or removed CLI invocations.
-5. **Canonical Curation JSON Integrity:** `curation_outputs/curated_literature_dataset.json` has zero duplicate `paper_id`s or DOIs and non-empty titles/pillars.
-
-### 4. Scientific Integrity & Fairness Standards
-- **Fixed Full Denominator:** Crashes or missing targets are scored as failures (`PR-AUC = 0.0`, `AUROC = 0.5`, `max-JI@Top-5 = 0.0`), never silently dropped.
-- **Resolution-Aware Physics (`R1`/`R2`/`R3`) & `b_factor_valid`:** Solvers must respect `structure.resolution_tier` and check `structure.b_factor_valid` before consuming B-factor features.
-- **Track Parity:** Track A (`uses_custom_graph=False`, `uses_external_ml=False`) and Track B (`uses_custom_graph=True` or `uses_external_ml=True`) are tracked explicitly; `evalpipe compare` flags cross-track comparisons and blocks parity superiority claims across tracks.
-- **Deterministic & Structure-Free Unit Tests:** Every submitted solver should include a fast, structure-free pytest test verifying `isinstance(solver, AllostericSolver)`, finite `SolverOutput`, and seed determinism.
+### 5. Automated Repository Hygiene (`make check-ci`)
+Every PR must pass `make check-ci`, which runs `ruff check .`, `evalpipe verify-manifests`, `scripts/repo_hygiene_check.py`, and structure-free `pytest`. Automated hygiene enforces:
+1. **AST One-Way Import Isolation:** `src/evalpipe` never statically imports `allostery` or `submissions`; `src/*` never imports `scripts` or `tests`.
+2. **Git Tracking Boundary:** No tracked `.cif`, `.pdb`, `.sqlite`, `.db`, `.pdf`, `.env`, `.tools/`, `.local/`, `.agents/`, `src/*/AGENTS.md`, `.internal/`, `docs_zh/`, `data/corpus*/`, `data/cache/*`, `data/downloads/*`, or `outputs/*` artifacts.
+3. **Compact JSON Cap:** Committed result JSONs under `experiments/results/` stay strictly `< 250 KB`.
+4. **Portable Markdown Links:** All local links in `.md` files must be repo-relative and resolve to existing paths on disk (zero absolute local filesystem URIs).
+5. **Zero Stale Paths or Forbidden Identifiers:** No broken legacy paths or removed commands.
 
 ---
 
@@ -76,18 +95,21 @@ Every PR must pass `uv run python scripts/repo_hygiene_check.py` (included in `m
 
 | Command | Purpose |
 | :--- | :--- |
+| `make sync` | Sync Python dependencies and dev tools via `uv sync --dev` |
 | `make check-ci` | Exact mirror of GitHub Actions CI (`lint`, `verify-manifests`, `hygiene`, structure-free `pytest`) |
 | `make demo-eval` | Runs `RandomNoiseSolver` & `NaiveProximitySolver` on `tier1_dev` (`fast`) and builds `outputs/demo/leaderboard.md` |
 | `make test` | Full pytest suite including structure-backed tests (requires `make fetch-structures`) |
+| `make test-unit` | Fast unit tests for `tests/evalpipe` and `tests/allostery` |
 | `make verify-manifests` | Verifies SHA-256 digests of all 4 locked benchmark manifests |
 | `make hygiene` | Runs `scripts/repo_hygiene_check.py` |
 | `make lint` | Runs `uv run ruff check .` |
+| `make check-all` | Full local verification (`lint`, `hygiene`, `check-structures`, `verify-manifests`, `test`) |
 
 ---
 
 ## Key Documentation
 
 - [submissions/README.md](submissions/README.md) — Dual-track sandbox guide, Python plug-in workflow, and cross-environment JSON workflow.
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Package architecture, dependency graph, and design decisions.
-- [docs/protocol/evaluation_protocol.md](docs/protocol/evaluation_protocol.md) — Locked evaluation protocol and statistical superiority criteria.
-- [experiments/README.md](experiments/README.md) — Recording milestone runs, research notes, and negative results.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Package architecture, AST dependency graph, and `.tools/` / `.local/` workspace boundaries.
+- [docs/protocol/evaluation_protocol.md](docs/protocol/evaluation_protocol.md) — Locked `evalpipe` Protocol v3.1 specification and statistical superiority criteria.
+- [experiments/README.md](experiments/README.md) — Live benchmark ceilings, paradigm roadmap, and negative-results ledger.

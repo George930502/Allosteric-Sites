@@ -39,6 +39,10 @@ class TemplateSolver:
         self.metadata = SolverMetadata(
             solver_name="template_solver",
             family="template_reference",
+            # Valid paradigms: "classical_physics", "ml_dl", "quantum_propagator",
+            # "coarse_grained", "hardware_nisq", "hybrid_prior", "sanity_control".
+            # For ML/DL solvers (track="B", uses_external_ml=True), also populate
+            # training_source="..." and leakage_clean_targets=[...].
             paradigm="classical_physics",
             # Track A locks the canonical GraphBundle (uses_custom_graph=False, uses_external_ml=False).
             # For Track B, change track="B" and set uses_custom_graph=True and/or uses_external_ml=True.

@@ -8,12 +8,15 @@
 
 | Entry ID | Stage | Version / Date | Summary of Falsified Assumption or Defect | Disposition |
 | :--- | :---: | :--- | :--- | :--- |
-| **NR-000** | Stage 0 | `v0.1 → v0.2.1` (2026-12) | `v0.1` CryptoBench active-site contamination (`81.5%`, `F-01`), sparse TM underestimation (`F-02`), disjoint patch null FPR inflation (`F-04`), and unweighted `18 Å` complete-linkage pocket fragmentation (`F-05`) | **Remediated & Certified (`v0.2.1` Gate `G0` PASS)** |
-| **NR-001** | Stage 0 | `v0.2.1 → v0.3.0` (2026-12) | Scientific-neutrality audit & clipped-`AUPRG` falsification: raw `PR-AUC` prevalence bias ($\rho = +0.986$), clipped `AUPRG` low-signal collapse (`mu=0.5`, $\rho = -0.875$), passive stratum cancellation, `17/19` Control 2A distance relaxation (`F-02`), and `4E43` `39%` `k_cand` inflation | **Remediated Natively in `evalpipe v0.3.0` (Protocol `v3.0`)** |
+| **NR-000** | Foundation | `v0.1 -> v0.2.1` (2026-12) | `v0.1` CryptoBench active-site contamination (`81.5%`, `F-01`), sparse TM underestimation (`F-02`), disjoint patch null FPR inflation (`F-04`), and unweighted `18 Å` complete-linkage pocket fragmentation (`F-05`) | **Remediated & Certified (`v0.2.1` Gate `G0` PASS)** |
+| **NR-001** | Foundation | `v0.2.1 -> v0.3.0` (2026-12) | Scientific-neutrality audit & clipped-`AUPRG` falsification: raw `PR-AUC` prevalence bias ($\rho = +0.986$), clipped `AUPRG` low-signal collapse ($\mu=0.5$, $\rho = -0.875$), passive stratum cancellation, `17/19` Control 2A distance relaxation (`F-02`), and `4E43` `39%` `k_cand` inflation | **Remediated Natively in `evalpipe` (Protocol `v3.0`)** |
+| **NR-002** | Classical Baselines | `v3.0` (2026-12) | Raw orthosteric-seeded classical diffusive/elastic propagators (`stt_kirchhoff`, `gnm_markov`, `bond_to_bond_track_a`, `enm_prs_track_a`) suffer severe proximity anti-bias (`AUROC = 0.28–0.40`, worse than `random_noise`) on distal allosteric sites; `0/10` Track A classical baselines achieve `SUPERIOR` vs `random_noise` even after isotonic detrending | **Recorded (`v3.0`; Re-verified in `NR-003`)** |
+| **NR-003** | Classical Baselines | `v3.1` (2026-12) | Certified `evalpipe v3.1` (`HARNESS_VERSION = 0.2.0`, `beta = 0.5`, `17` papers / `29` zero-ML solvers): after fixing all `6 CRITICAL / 5 MAJOR` Day-1 fidelity bugs across the 5 classical physics modules and removing FPocket ML `Drug Score`, `0/11` Track A baselines achieve `SUPERIOR` (`0.0%` `Top-5 JI>=0.25`), pure-physics Track B ceiling drops from `0.2030` (ML-inflated) to `0.1304` (`pykvfinder`) / `0.0938` (`covib`), and all `6` all-atom cavity/rigidity/frustration leaders fail `100%` on Cα-only `Tier R3` | **Locked (`v3.1` Certified Ceiling; Guides ML/DL & Stage 2 Quantum)** |
+| **NR-004** | ML / DL Baselines | `v3.1` (2026-12) | Certified 11-model Track B-ML benchmark (`HARNESS_VERSION = 0.2.1`, `8` core + `3` secondary across `M1`–`M4`): `0/11` ML/DL solvers achieve `SUPERIOR` vs pure-classical `pykvfinder` (`0.1304`) and `0/10` auditable models achieve `SUPERIOR` on Zero-Leakage subsets; `cryptobench` suffers `+0.1819` leakage inflation (`0.2437` leaked vs `0.0618` clean); `6/11` all-atom ML leaders fail `100%` (`0/19`) on Cα-only `Tier R3`, and all `5` `R3`-compatible ML/DL models (`0.0585–0.0905`) trail pure-classical fixed-graph `essa_track_a` (`R3 = 0.1044`, `R1 = 0.1074`) | **Locked (`v3.1` Certified ML/DL Ceiling; Guides Stage 2 Quantum)** |
 
 ---
 
-## Entry `NR-000` — Stage 0 `v0.1` Harness & Benchmark Falsification (`F-01`, `F-02`, `F-04`, `F-05`)
+## Entry `NR-000` — Foundation `v0.1` Harness & Benchmark Falsification (`F-01`, `F-02`, `F-04`, `F-05`)
 
 - **Stage / Gate:** Foundation — Evaluation Harness & Benchmark Construction
 - **Trigger:** Independent multi-layer verification audit executed after initial `v0.1` harness development had already passed author-written unit tests.
@@ -24,7 +27,7 @@
 1. **`F-01` (CRITICAL — Layer 2 Hard Veto): Heuristic CryptoBench Pairing Active-Site Contamination (`81.5%`)**
    - *Initial Assumption (`v0.1`):* Heuristic apo–holo pairing from CryptoBench / PDB ligand lists with automated distance filtering would yield clean allosteric benchmarks.
    - *Falsification Evidence:* Independent Layer 2 biological-lineage audit revealed **`44 / 54` (`81.5%`)** entries in `v0.1` Tiers 1/2A/2B were contaminated by orthosteric/active-site ligands, cofactors, crystallographic additives, or apo HETATM violations rather than verified distal allosteric modulators.
-   - *Remediation (`v0.2 → v0.2.1`):* Rebuilt all primary tiers from authoritative ASD v4.10 / ASBench annotations with strict apo-cleanliness and `>= 6.0 Å` heavy-atom separation rules, achieving **`42 / 42` (`100.0%`) `VERIFIED_ALLOSTERIC`** across `42` unique UniProt IDs (`19 / 11 / 12` + `7` Tier 3; `min_heavy = 6.675 Å`, `min_centroid = 13.111 Å`, `0` apo HETATM violations).
+   - *Remediation (`v0.2 -> v0.2.1`):* Rebuilt all primary tiers from authoritative ASD v4.10 / ASBench annotations with strict apo-cleanliness and `>= 6.0 Å` heavy-atom separation rules, achieving **`42 / 42` (`100.0%`) `VERIFIED_ALLOSTERIC`** across `42` unique UniProt IDs (`19 / 11 / 12` + `7` Tier 3; `min_heavy = 6.675 Å`, `min_centroid = 13.111 Å`, `0` apo HETATM violations).
 
 2. **`F-02` (CRITICAL — Layer 1): Sparse TM-Score Alignment Underestimation & Cross-Tier Leakage**
    - *Initial Assumption (`v0.1` / `v0.2`):* Single-seed / sparse Cα superposition in `compute_tm_score` was sufficient to detect structural homology (`TM >= 0.50`) across benchmark tiers.
@@ -34,7 +37,7 @@
 3. **`F-04` (CRITICAL — Layer 3): Disjoint Patch Null Type-I Error (FPR) Inflation (`2.0×–4.3×`)**
    - *Initial Assumption (`v0.1`):* Testing a target pocket against a disjoint bank of 20 matched decoy surface patches without pool-inclusive calibration preserves nominal `alpha = 0.05` Type-I error under pure noise.
    - *Falsification Evidence:* Layer 3 Monte Carlo calibration demonstrated **`2.0×–4.3×` Type-I error inflation** under i.i.d. pure-noise null scores due to disjoint patch selection bias and correlated surface overlap.
-   - *Remediation (`v0.2 → v0.2.1`):* Adopted Lead-Scientist Decision `D1=A` — pool-inclusive Control 2A with 10,000-draw permutation null and calibrated `C2A_MWU_res` primary endpoint (`4OBE` FPR `0.055`/`0.040`, `1OPL` `0.070`/`0.075`, pooled 400-trial FPR `0.065`/`0.055 <= 0.07`; Axis 3 FPR `0.000`).
+   - *Remediation (`v0.2 -> v0.2.1`):* Adopted pool-inclusive Control 2A with 10,000-draw permutation null and calibrated `C2A_MWU_res` primary endpoint (`4OBE` FPR `0.055`/`0.040`, `1OPL` `0.070`/`0.075`, pooled 400-trial FPR `0.065`/`0.055 <= 0.07`; Axis 3 FPR `0.000`).
 
 4. **`F-05` (HIGH — Layer 3): Unweighted `18 Å` Complete-Linkage Pocket Fragmentation & Bridging**
    - *Initial Assumption (`v0.1` / `v0.2`):* Unweighted `18 Å` complete-linkage clustering on top-scoring surface residues would cleanly recover contiguous allosteric pockets across both compact (`4OBE`) and large multi-domain (`1OPL`, `5TBY`) proteins.
@@ -62,7 +65,7 @@ Self-authored unit tests (`75/75 PASS`) and self-authored gate scripts (`7/7 PAS
    - *Falsification Evidence:* Blind multi-regime stress-testing falsified clipped `AUPRG`: at realistic weak signal (**$\mu = 0.5$**), clipped `AUPRG` collapsed to **Spearman $\rho(\cdot, \pi) = -0.875$, `CV = 9.92%`**; at pure noise (**$\mu = 0.0$**), it was biased **`+0.269`** above zero (`CV = 28.7%`); and for inverted detectors (**$\mu = -1.0$**), clipping masked failure at **`+0.024`** while unclipped `AUPRG` exploded to `-2.409`.
    - *Remediation (`v0.3.0`):* Adopted unconditionally neutral **`AUROC`** (`CV = 0.26%`, `ratio = 0.998`) + **prevalence-covariate-adjusted OLS (`~ log(pi_p) + log(N_dist)`)** as the mandatory blocking co-gate alongside `PR-AUC` (`stats.py`).
 3. **Passive Opposite-Sign Stratum Cancellation (`HIGH`):**
-   - *Initial Implementation (`v0.2.1`):* `stats.py:L652` logged `opposite_sign_cancellation` passively without blocking `passed`. On `tier1_dev` (`14` preformed vs. `5` cryptic), a `+0.1565` preformed gain paired with a `-0.2100` cryptic regression yielded a positive equal-weight mean (`+0.0601`) while flipping negative under **50/50 IPW (`-0.0267`)** and covariate-adjusted OLS (`-0.0269`, $p < 10^{-5}$).
+   - *Initial Implementation (`v0.2.1`):* `stats.py` logged `opposite_sign_cancellation` passively without blocking `passed`. On `tier1_dev` (`14` preformed vs. `5` cryptic), a `+0.1565` preformed gain paired with a `-0.2100` cryptic regression yielded a positive equal-weight mean (`+0.0601`) while flipping negative under **50/50 IPW (`-0.0267`)** and covariate-adjusted OLS (`-0.0269`, $p < 10^{-5}$).
    - *Remediation (`v0.3.0`):* Made `opposite_sign_cancellation` and **50/50 IPW non-regression** hard blocking conditions in `stats.py`.
 4. **Control 2A Distance-Matching Collapse (`HIGH`, `F-02`):**
    - *Falsification Evidence:* Frozen `v0.2.1` `evalpipe.controls` fell back to heavy relaxation (`11` `relaxed_3`, `5` `relaxed_4`, `1` `unconstrained_ji50`) on **`17/19` (`89.5%`)** `tier1_dev` targets (`1/19` `exact`), placing distal allosteric sites **`+5.61 Å` farther** from the orthosteric seed than "matched" decoys on `18/19` targets (up to `+15.13 Å` on `6CZL`).
@@ -76,17 +79,103 @@ Single-regime simulation checks ($\mu = 2.0$ only) mask severe metric breakdown 
 
 ---
 
-## Template for Stages 1–6B Negative Results
+## Entry `NR-002` — Raw Seeded Classical Diffusive/Elastic Propagation Proximity Anti-Bias on Distal Allosteric Sites
 
-Copy the block below for every falsified hypothesis, pruned operator, failed rollback attempt, or negative scaling finding in Stages 1–6B:
+- **Stage / Gate:** Classical Baselines (`v3.0`, `tier1_dev`)
+- **Solver / Module / Track:** `stt_kirchhoff`, `gnm_markov`, `bond_to_bond_track_a` ([graph_diffusion.py](../src/allostery/classical/graph_diffusion.py)) and `enm_prs_track_a`, `enm_prs_anm` ([elastic_networks.py](../src/allostery/classical/elastic_networks.py))
+- **Provenance:** Manifest `cd9ecc7c4af07108...` | Living Benchmark Report: [classical_physics.md](benchmarks/classical_physics.md)
+- **Dataset Tier:** `tier1_dev` (`n = 19`: `14` preformed, `5` cryptic; `eval_mode = full`, `seed = 42`)
+
+### Hypothesis Tested
+Classical equilibrium graph diffusion, Kirchhoff effective resistance (`stt_kirchhoff`), Markov hitting/commute times (`gnm_markov`), bond-to-bond propensities (`bond_to_bond_track_a` / `bond_to_bond_bagpype`), and elastic-network perturbation response (`enm_prs_track_a` / `enm_prs_anm`) seeded at the orthosteric site will localize distal allosteric sites (`>= 6.0 Å` heavy-atom separation) above `random_noise` (`PR-AUC = 0.0466`, `AUROC = 0.5036`) and pass the Protocol `SUPERIOR` gate on Track A.
+
+### Quantitative Falsification Evidence
+- **Primary Endpoints (Raw Seeded Track A vs. `random_noise`):** Every raw seeded Track A classical solver scored **significantly below `random_noise`** (`v3.0`, `beta = 1.0`):
+  - `stt_kirchhoff`: `PR-AUC = 0.0338` (`Δ = -0.0128`, `p_Holm = 0.0020`, `r_rb = -0.768`), `AUROC = 0.3616`, `max-JI@Top-5 = 0.0171`.
+  - `gnm_markov`: `PR-AUC = 0.0396` (`Δ = -0.0070`, `p_Holm = 0.0361`, `r_rb = -0.547`), `AUROC = 0.4024`, `max-JI@Top-5 = 0.0251`.
+  - `enm_prs_track_a`: `PR-AUC = 0.0375` (`Δ = -0.0091`, `p_Holm = 0.0361`, `r_rb = -0.547`), `AUROC = 0.3709`, `max-JI@Top-5 = 0.0234`.
+  - `bond_to_bond_track_a`: `PR-AUC = 0.0281` (`Δ = -0.0185`, `p_Holm < 0.0001`, `r_rb = -1.000`), `AUROC = 0.2816`, `max-JI@Top-5 = 0.0068`.
+- **Controls, Nulls & Connectivity:** Strongly negative Control 2A z-scores (`-2.14` to `-0.92`), `N4_random_seed_patches` (`0.0554–0.0647`) exceeding true orthosteric-seeded `PR-AUC`, and heavy matrix proximity correlation (`mean ρ(-dist) = +0.711` to `+0.883`).
+- **Post-Detrending Ceiling:** Monotone PAVA isotonic distance detrending rescued all four Track A solvers (`ΔAUROC = +0.1097` to `+0.2510`, `p_Holm <= 7.25e-5`, `r_rb >= +0.926`), yet **`0 / 10`** Track A classical baselines achieved `SUPERIOR` against `random_noise`.
+
+### Root Cause Diagnosis
+Equilibrium diffusive and harmonic Green's functions ($L_w^+$, $H^{-1}$) decay monotonically with Euclidean/graph distance from the orthosteric source, concentrating probability mass on proximal orthosteric-adjacent shells rather than distal allosteric pockets.
+
+### Disposition & Next Action
+- **Action Taken:** Confirmed and re-verified under certified `evalpipe Protocol v3.1` (`NR-003`).
+- **Disclosure Note:** Raw orthosteric-seeded classical diffusive/elastic propagators exhibit strong proximity anti-bias on distal allosteric sites (`AUROC 0.28–0.40 < 0.50`), motivating Stage 2 coherent/ENAQT quantum propagation (`H_chem`) engineered for non-monotonic long-range constructive interference.
+
+---
+
+## Entry `NR-003` — Certified `evalpipe v3.1` Classical Ceiling, Zero-ML Track B Recalibration, Day-1 Fidelity Lessons & `Tier R3` Collapse
+
+- **Stage / Gate:** Classical Baselines — Certified `evalpipe Protocol v3.1` (`HARNESS_VERSION = 0.2.0`, `beta = 0.5`, `tier1_dev`)
+- **Solver / Modules / Track:** All `29` certified classical solvers (`17` papers: `11` Track A + `2` Track A controls + `16` Track B-Physics; `29/29` `uses_external_ml = False`, `29/29` `SE(3)+Permutation` invariant) across [graph_diffusion.py](../src/allostery/classical/graph_diffusion.py), [elastic_networks.py](../src/allostery/classical/elastic_networks.py), [percolation_rigidity.py](../src/allostery/classical/percolation_rigidity.py), [cavity_geometry.py](../src/allostery/classical/cavity_geometry.py), and [conformational_modes.py](../src/allostery/classical/conformational_modes.py)
+- **Provenance:** Manifest `cd9ecc7c4af07108...` | Compact Results: [classical_tier1_summary.json](results/classical_tier1_summary.json), [classical_tier1_comparisons.json](results/classical_tier1_comparisons.json), [classical_tier1_ablations.json](results/classical_tier1_ablations.json) | Living Report: [classical_physics.md](benchmarks/classical_physics.md)
+- **Dataset Tier:** `tier1_dev` (`n = 19`: `14` non-cryptic, `5` cryptic; `8` oligomeric, `11` monomeric; `N_eff = 16` FBPase-collapsed; `eval_mode = full`, `beta = 0.5`, `seed = 42`)
+
+### Hypotheses Tested & Falsified
+1. **Track A Bug-Fix Sufficiency Hypothesis:** Fixing all `6 CRITICAL / 5 MAJOR` Day-1 fidelity defects (native Amor & Barahona conditional QR in `graph_diffusion.py`, effector direction `source_is_row=False` in `elastic_networks.py`, unconditioned `stt_kirchhoff_compliance`, and balanced `GraphBundle beta = 0.5`) would enable classical Track A solvers to achieve `SUPERIOR` against `random_noise` and achieve non-zero `Top-5 (JI >= 0.25)` pocket localization.
+2. **Track B Pure-Physics `0.20+` PR-AUC Ceiling Hypothesis (`v0.1`):** The `v0.1` `covib` (`PR-AUC = 0.2030`, `AUROC = 0.7202`) and `fpocket` (`0.1444 / 0.6448`) scores represented a pure classical-physics/geometry ceiling (`uses_external_ml = False`).
+3. **All-Atom Track B Generalization to `Tier R3`:** Leading Track B-Physics cavity/rigidity/frustration baselines would gracefully degrade on low-resolution Cα-only `Tier R3` structures.
+
+### Quantitative Falsification Evidence
+- **Track A Ceiling Persists (`0 / 11` `SUPERIOR`, `0.0%` `Top-5 JI >= 0.25`):** Even after bug remediation and `beta = 0.5`, **`0 / 11`** Track A classical baselines pass `SUPERIOR` against `random_noise` (`0.0466 / 0.5036`) or `naive_proximity` (`0.0361 / 0.3593`). Best Track A solver `essa_track_a` reaches `PR-AUC = 0.1074`, `AUROC = 0.5949` (`p_Holm = 0.0258`, `r_rb = +0.579`; passing all 7 criteria of `pr_auc_gate`, blocked by `auroc_gate` BCa LCL `-0.0059` and `prevalence_ols p = 0.0977`). Every Track A solver scores **`0.0%`** on `Top-5 (JI >= 0.25)`.
+- **Universal Proximity Anti-Bias Across Expanded Propagators:** All 5 un-detrended orthosteric propagators (`stt_kirchhoff` `0.3669`, `gnm_markov` `0.3985`, `enm_prs_track_a` `0.3901`, `enm_prs_anm` `0.3757`, `ohm` `0.3519`) plus `encom_nrgten` (`0.3745`) and `bio3d_nma_cna` (`0.3578`, `4/19` large-dimer 180 s timeouts) score well below `0.50` AUROC; PAVA detrending rescues all 5 un-detrended pairs (`ΔAUROC = +0.1055` to `+0.1608`, `p_Holm <= 3.34e-3`), whereas double-detrending natively QR-normalized `bond_to_bond_track_a` degrades PR-AUC (`0.0541 -> 0.0428`, `Δ = -0.0113`).
+- **Zero-ML Recalibration of Track B Ceiling:** Removing Schmidtke & Barril (2010)'s supervised NRDLD logistic-regression `HEADER 1 Drug Score` in `cavity_geometry.py` and `conformational_modes.py` in favor of Le Guilloux (2009)'s pure geometric `HEADER 0 Pocket Score` dropped `fpocket` from `0.1444 / 0.6448` to **`0.1106 / 0.6090`** and `covib_allatom_zigzag_fpocket` (true OpenMM all-atom Lanczos HVP + 100 ZIG-ZAG conformers) from `0.2030 / 0.7202` to **`0.0938 / 0.6132`** (`19/19` ok; **#1 median PR-AUC `0.0742`**, **#1 monomeric PR-AUC `0.0909`**). The certified pure-physics Track B leaders are `pykvfinder` (`0.1304 / 0.6104`, `Top-5 = 21.1%`), `autosite` (`0.1107 / 0.6485`, `max-JI@5 = 0.1206`), `fpocket` (`0.1106 / 0.6090`), and `sbsmma` (highest AUROC across all 29 solvers at **`0.6717`**, `N_eff = 16: 0.6868`).
+- **100% `Tier R3` Collapse of All-Atom Track B Leaders:** In the synthetic `R1 -> R3` ablation ([classical_tier1_ablations.json](results/classical_tier1_ablations.json)), all **6** all-atom cavity/rigidity/frustration solvers (`pykvfinder`, `autosite`, `fpocket`, `ghecom`, `proflex_rigidity`, `frustratometer_awsem`) fail `100.0%` (`PR-AUC = 0.0000`), whereas graph-native `essa_track_a` (`0.1044 / 0.6077`) and Cα-native `sbsmma` (`0.0791 / 0.6717`) maintain `0.0%` failure.
+
+### Distilled Permanent Day-1 Fidelity Lessons (Mandatory for All Future Solvers)
+1. **Verify Directionality, Sign Polarity & Cutoff Separation Against Reference Proteins Before Full Runs:** In `elastic_networks.py`, slicing `prs_mat[ortho, j]` instead of `prs_mat[j, ortho]` inverted effectors into floppy sensors (`1BE9` AUROC `0.2414 -> 0.8138`), and merging SBSMMA's `25 Å` Hinsen Hessian with its `11 Å` local potential + applying `np.abs(delta_h)` lost `+0.2573` AUROC on `1BTL` and `+0.1433` on `tier1_dev`.
+2. **Never Double-Filter External Tool Inputs or Silently Substitute Proxies:** In `percolation_rigidity.py`, redundantly zeroing `|i-j|=1` contacts after `ohm-contacts` already excluded backbone–backbone contacts wiped `54.3%` of valid sidechain contacts (`2HBQ` AUROC `0.4526 -> 0.7553`); in `conformational_modes.py`, Cα-ANM flexing must never be labeled as all-atom LMOD.
+3. **Audit Hidden ML Dependencies Inside "Geometric" Tools:** In `cavity_geometry.py`, FPocket's `HEADER 1 Drug Score` is a supervised NRDLD logistic-regression model, not a pure geometric score (`HEADER 0 Pocket Score`); every external tool header/score must be audited for hidden supervised weights.
+4. **Canonicalize Coordinates (`canonicalize_se3_structure`) & Atom Names (`MSE SE -> SD`) Before External Serialization:** In `graph_diffusion.py` (`BagPype`) and `_shared.py`, `%8.3f` PDB coordinate quantization caused `6.71e-2` SE(3) drift and `'SE'` atom names caused `2/19` crashes until PCA-frame canonicalization and `SE -> SD` normalization were enforced.
+
+### Disposition & Next Action
+- **Action Taken:** Certified `v3.1` classical ceiling locked (`HARNESS_VERSION = 0.2.0`, compact verified summaries in `experiments/results/`); upcoming ML/DL baselines (`src/allostery/ml/`) and Stage 2 quantum propagation (`H_chem`, CTQW / ENAQT-Thermo) now have an uncontaminated, zero-ML, invariance-verified benchmark target (`essa_track_a = 0.1074 / 0.5949` on Track A; `pykvfinder = 0.1304` & `sbsmma = 0.6717 AUROC` on Track B-Physics).
+- **Disclosure Note:** Under certified `evalpipe Protocol v3.1` with strict zero-ML purity (`29/29 uses_external_ml = False`), `0/11` Track A classical baselines achieve `SUPERIOR` or non-zero `Top-5 (JI >= 0.25)` pocket localization, and all `6` all-atom Track B cavity/rigidity/frustration leaders fail `100%` on Cα-only `Tier R3` structures.
+
+---
+
+## Entry `NR-004` — Certified Track B-ML Ceiling (`0/11` `SUPERIOR` vs `pykvfinder`), Training-Corpus Leakage Inflation & `Tier R3` Collapse
+
+- **Stage / Gate:** ML / DL Baselines — Certified `evalpipe Protocol v3.1` (`HARNESS_VERSION = 0.2.1`, `beta = 0.5`, `tier1_dev`)
+- **Solver / Modules / Track:** All `11` certified Track B-ML solvers (`8` core + `3` secondary across `M1`–`M4`; `11/11` `uses_external_ml = True`, `11/11` canonicalized `SE(3)+Permutation` invariant `0.00e+00`) in [pocket_ml.py](../src/allostery/ml/pocket_ml.py), [geometric_dl.py](../src/allostery/ml/geometric_dl.py), and [plm_foundation.py](../src/allostery/ml/plm_foundation.py)
+- **Provenance:** Manifest `cd9ecc7c4af07108...` | Compact Results: [ml_tier1_summary.json](results/ml_tier1_summary.json), [ml_tier1_comparisons.json](results/ml_tier1_comparisons.json), [ml_tier1_ablations.json](results/ml_tier1_ablations.json) | Living Report: [ml_dl.md](benchmarks/ml_dl.md)
+- **Dataset Tier:** `tier1_dev` (`n = 19`: `14` non-cryptic, `5` cryptic; `8` oligomeric, `11` monomeric; `N_eff = 16`; per-model Zero-Leakage `N_clean` subsets; `eval_mode = full`, `beta = 0.5`, `seed = 42`)
+
+### Hypotheses Tested & Falsified
+1. **ML/DL Out-of-the-Box Dominance Hypothesis:** Modern pre-trained pocket-ML (`M1`), 3D equivariant GNN (`M2`), PLM (`M3`), and inverse-folding/cryptic foundation models (`M4`) would broadly achieve `SUPERIOR` over pure-classical `pykvfinder` (`0.1304`) and geometric `fpocket` (`0.1106`) on `tier1_dev`—especially on Zero-Leakage targets.
+2. **Negligible Benchmark Leakage Hypothesis:** Pre-trained cryptic/allosteric ML models evaluated on `tier1_dev` would perform comparably on overlapped vs. zero-leakage proteins.
+3. **Foundation-Model Resolution-Robustness Hypothesis:** Pre-trained protein language and Cα-equivariant models would outperform pure-classical physics on low-resolution Cα-only `Tier R3` structures (`5TBY` cryo-EM regime).
+
+### Quantitative Falsification Evidence
+- **`0 / 11` `SUPERIOR` vs Pure-Classical `pykvfinder` & `0 / 10` on Zero-Leakage Subsets:** Across Full `tier1_dev` (`n = 19`), only ASD-trained secondary control `deepallo` (`PR-AUC = 0.2763`, `6/19` clean / `13/19` leaked) passes `SUPERIOR` against geometric `fpocket` (`Δ = +0.1657`, `p_Holm = 0.0046`, `OLS p = 0.0350`), while **`0 / 11`** ML/DL models achieve `SUPERIOR` against `pykvfinder` (`deepallo`: `Δ = +0.1460`, `p_Holm = 0.0728`). On Zero-Leakage subsets (`n = N_clean`), **`0 / 10`** auditable ML/DL models achieve `SUPERIOR` against *either* `fpocket` or `pykvfinder`. The two strictly zero-leakage (`19/19` clean) core models—`pocketminer` (`0.0861 / 0.5924`) and `bindembed21` (`0.0836 / 0.5878`)—both trail `pykvfinder` (`0.1304`), `fpocket` (`0.1106`), and fixed-graph Track A `essa_track_a` (`0.1074`).
+- **Severe Training-Corpus Leakage Inflation (`cryptobench +0.1819`, `deepallo +0.0303`):** On `tier1_dev`, `cryptobench` scores **`0.2437` `PR-AUC` (`0.7353` `AUROC`)** on its `3` overlapped targets versus **`0.0618` `PR-AUC` (`0.5739` `AUROC`)** on its `16` clean targets (**`+0.1819` `PR-AUC` / `+0.1614` `AUROC` inflation**, `3.9×` ratio). `deepallo` scores **`0.2859`** on `13` ASD-overlapped targets vs **`0.2556`** on `6` clean targets (`+0.0303` inflation), losing statistical superiority on its clean subset (`p_Holm = 0.5625` vs `fpocket`, `1.0000` vs `pykvfinder`).
+- **100% `Tier R3` Collapse of All `6` All-Atom ML Leaders (`0/19`):** In the synthetic `R1 -> R3` ablation ([ml_tier1_ablations.json](results/ml_tier1_ablations.json)), all `6` all-atom/surface ML leaders (`deepallo` `0.2763 -> 0.0000`, `grasp` `0.2064 -> 0.0000`, `fpocket_drug_score` `0.1431 -> 0.0000`, `p2rank` `0.1151 -> 0.0000`, `pesto` `0.0918 -> 0.0000`, `allopred` `0.0892 -> 0.0000`) fail **`100.0%` (`0/19`)**.
+- **All `5` `R3`-Compatible ML/DL Models Trail Pure-Classical Cα Physics:** While all `5` Cα/sequence-compatible ML/DL models survive `19/19` on `Tier R3`, every single one—`cryptobench` (`0.0905`, inflated; `0.0618` clean), `bindembed21` (`0.0836`), `pocketminer` (`0.0823`), `ifsite` (`0.0645`, requiring virtual `N`/`C` reconstruction), and `vn_egnn` (`0.0585`)—trails pure-classical fixed-graph **`essa_track_a`** (`R3 PR-AUC = 0.1044`, `R1 = 0.1074`) and pure-classical Cα-native **`sbsmma`** (`R3 AUROC = 0.6717`).
+- **Day-1 ML Fidelity & Native Invariance Pitfalls:** Independent auditing caught `DEF-GRASP-001` (OpenBabel `mol2 -> mol2` roundtrip corrupting `C.ar -> C.3`, shifting `1BTL` probabilities by `0.339`; fixed via in-place coordinate-only H patching to `r = 0.999946`) and exposed large raw native `SE(3) + Permutation` drift in upstream checkpoints (`vn_egnn 1.0000`, `grasp 0.8646`, `pocketminer 0.7144`, `p2rank 0.4106`) requiring deterministic canonicalization.
+
+### Root Cause Diagnosis
+General holo pocket predictors (`P2Rank`, `PeSTo`, `GrASP`, `VN-EGNN`, `IF-SitePred`) are supervised primarily on orthosteric active sites rather than distal allosteric pockets (and collapse without heavy-atom surfaces), while sequence/cryptic foundation models (`CryptoBench`, `bindEmbed21`, `PocketMiner`) lack explicit long-range orthosteric-to-allosteric physical propagation and rely heavily on local sequence/cryptic-opening priors that overfit overlapped corpora.
+
+### Disposition & Next Action
+- **Action Taken:** Certified Track B-ML ceiling locked (`HARNESS_VERSION = 0.2.1`, compact verified summaries in `experiments/results/ml_tier1_*.json`); mandatory Full + Zero-Leakage co-reporting validated empirically.
+- **Disclosure Note:** Across `11` certified ML/DL baselines on `tier1_dev`, `0/11` achieve `SUPERIOR` against pure-classical `pykvfinder` (`0.1304`), `0/10` auditable models achieve `SUPERIOR` on Zero-Leakage subsets, `cryptobench` exhibits `+0.1819` leakage inflation, `6/11` all-atom ML leaders fail `100%` on Cα-only `Tier R3`, and all `5` `R3`-compatible ML/DL models trail pure-classical fixed-graph `essa_track_a` (`R3 = 0.1044`, `R1 = 0.1074`).
+
+---
+
+## Template for Future Negative Results
+
+Copy the block below for every falsified hypothesis, pruned operator, failed rollback attempt, or negative scaling finding:
 
 ```markdown
 ## Entry `NR-00X` — <Concise Title of Falsified Hypothesis / Failed Experiment>
 
-- **Stage / Gate:** Stage `<1..6B>` — Gate `G<k>` (`attempt_count: 1 | 2`)
+- **Stage / Gate:** Stage `<2..6B>` — Gate `G<k>` (`attempt_count: 1 | 2`)
 - **Hypothesis ID:** `H_<k>` (see [discovery_workflow.md](../docs/protocol/discovery_workflow.md))
-- **Solver / Family / Track:** `<solver_name>` (`<family>`, Track `A | B | C`)
-- **Provenance:** Commit `<git-sha>` | Config Hash `<sha256>` | Run Record `experiments/runs/<stage>_<run_id>.json`
+- **Solver / Module / Track:** `<solver_name>` (`<module>`, Track `A | B | C`)
+- **Provenance:** Commit `<git-sha>` | Compact Summary `experiments/results/<summary>.json`
 - **Dataset Tier:** `tier1_dev` (`n=19`) | `tier2a_checkpoint` (`n=11`) | `tier2b_holdout` (`n=12`) | `tier3_challenge` (`n=7`)
 
 ### Hypothesis Tested
@@ -94,8 +183,8 @@ Copy the block below for every falsified hypothesis, pruned operator, failed rol
 
 ### Quantitative Falsification Evidence
 - **Primary Endpoints:** `PR-AUC`, `AUROC`, `max-JI@Top-5`, paired Wilcoxon `p_Holm`, rank-biserial `r_rb`, 95% BCa CI.
-- **Strata Breakdown:** Preformed vs. Cryptic performance (flag any opposite-sign cancellation).
-- **Controls & Nulls:** Control 1, Control 2A (`C2A_MWU_res`), Nulls `N1`–`N5`, $N \times N$ invariants / anti-proximity.
+- **Strata Breakdown:** Preformed vs. Cryptic & Oligomeric vs. Monomeric performance (flag any opposite-sign cancellation).
+- **Controls & Nulls:** Control 2A contiguous-patch null, Nulls `N1`–`N4`, $N \times N$ invariants / anti-proximity.
 
 ### Root Cause Diagnosis
 <Physical, mathematical, representation, or hardware-noise mechanism explaining the failure.>

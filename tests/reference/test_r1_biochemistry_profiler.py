@@ -1,8 +1,7 @@
-"""Unit and integration tests for scripts/reference_biochemistry_r1.py and scripts/litpipe_merge_curation.py."""
+"""Unit and integration tests for scripts/reference_biochemistry_r1.py."""
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -14,7 +13,6 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
-import litpipe_merge_curation as mc
 import reference_biochemistry_r1 as ab
 
 # ---------------------------------------------------------------------------
@@ -344,160 +342,3 @@ def test_real_mmcif_5tby_and_6c1h_bfactors_finite() -> None:
             for k, v in ch_stats.items():
                 if isinstance(v, float):
                     assert math.isfinite(v), f"Non-finite B-factor stat {pid}.{k}={v}"
-
-
-# ---------------------------------------------------------------------------
-# 6. Upgraded merge_curation.py tests
-# ---------------------------------------------------------------------------
-
-
-def test_merge_curation_validation_dedup_and_biophysics_slice(tmp_path: Path) -> None:
-    # Create a mock workspace with one real file on disk
-    dl = tmp_path / "data/downloads/paper1"
-    dl.mkdir(parents=True)
-    real_pdf = dl / "main.pdf"
-    real_pdf.write_text("dummy pdf content", encoding="utf-8")
-
-    out_dir = tmp_path / "curation_outputs"
-    out_dir.mkdir()
-
-    # Valid Phase 2 record
-    p2_rec = {
-        "paper_id": "doi:10.1000/shared",
-        "title": "Phase 2 Paper",
-        "year": 2024,
-        "pillar": "P1_Allostery_ENM",
-        "paradigm": "classical_physics_enm",
-        "provenance": {
-            "paper_id": "doi:10.1000/shared",
-            "file_path": "data/downloads/paper1/main.pdf",
-            "target_text": "Valid quote from Phase 2.",
-        },
-    }
-    # Duplicate paper_id (different case) in Wave 2 -> primary Wave 1 record must be preserved
-    dup_b1_rec = {
-        "paper_id": "DOI:10.1000/SHARED",
-        "title": "Duplicate in B1",
-        "year": 2024,
-        "pillar": "B1_Ensemble_Thermodynamics",
-        "paradigm": "statistical_thermodynamics_ensemble",
-        "provenance": {
-            "paper_id": "DOI:10.1000/SHARED",
-            "file_path": "data/downloads/paper1/main.pdf",
-            "target_text": "Duplicate quote.",
-        },
-    }
-    # Valid distinct biophysics record
-    b2_rec = {
-        "paper_id": "doi:10.1000/kirchhoff",
-        "title": "Kirchhoff Spanning-Tree Paper",
-        "year": 2025,
-        "pillar": "B2_Topology_Kirchhoff_Modes",
-        "paradigm": "graph_thermostatistics_kirchhoff",
-        "provenance": {
-            "paper_id": "doi:10.1000/kirchhoff",
-            "file_path": "data/downloads/paper1/main.pdf",
-            "target_text": "Spanning-tree partition function.",
-        },
-    }
-    # Invalid records: traversal path, missing file (when verify_local_files=True), empty target_text
-    bad_traversal = {
-        "paper_id": "doi:10.1000/bad1",
-        "pillar": "B3_Physicochemical_Networks_Frustration",
-        "provenance": {"file_path": "../escape.pdf", "target_text": "x"},
-    }
-    bad_missing = {
-        "paper_id": "doi:10.1000/bad2",
-        "pillar": "B3_Physicochemical_Networks_Frustration",
-        "provenance": {"file_path": "data/downloads/nonexistent.pdf", "target_text": "x"},
-    }
-    bad_empty_quote = {
-        "paper_id": "doi:10.1000/bad3",
-        "pillar": "B4_Disorder_Evolution_Target_Biochemistry",
-        "provenance": {"file_path": "data/downloads/paper1/main.pdf", "target_text": "   "},
-    }
-
-    (out_dir / "a_dup.json").write_text(json.dumps([dup_b1_rec]), encoding="utf-8")
-    (out_dir / "b_p2.json").write_text(json.dumps([p2_rec]), encoding="utf-8")
-    (out_dir / "c_b2.json").write_text(json.dumps([b2_rec]), encoding="utf-8")
-    (out_dir / "d_bad.json").write_text(json.dumps([bad_traversal, bad_missing, bad_empty_quote]), encoding="utf-8")
-
-    # With verify_local_files=True, missing file is rejected alongside traversal and empty quote
-    summary = mc.merge_curation_outputs(out_dir=out_dir, root=tmp_path, verify_local_files=True)
-    assert summary["total_curated_records"] == 2
-    assert summary["by_wave"]["wave2_biophysics"] == 1
-    assert summary["duplicate_paper_ids"] == ["doi:10.1000/shared"]
-    assert len(summary["invalid_files"]) == 3
-
-    unified = json.loads((out_dir / "curated_literature_dataset.json").read_text(encoding="utf-8"))
-    assert [r["pillar"] for r in unified] == ["P1_Allostery_ENM", "B2_Topology_Kirchhoff_Modes"]
-    assert unified[0]["secondary_pillars"] == ["B1_Ensemble_Thermodynamics"]
-
-    # Default mode (verify_local_files=False) passes without local PDFs on disk,
-    # and preserves existing canonical records even after shard files are removed.
-    for shard in ("a_dup.json", "b_p2.json", "c_b2.json", "d_bad.json"):
-        (out_dir / shard).unlink()
-    real_pdf.unlink()
-    summary_ci = mc.merge_curation_outputs(out_dir=out_dir, root=tmp_path, verify_local_files=False)
-    assert summary_ci["total_curated_records"] == 2
-    assert summary_ci["invalid_files"] == []
-
-    # Custom output path inside out_dir must also be idempotent across repeated runs
-    custom_final = out_dir / "custom_unified.json"
-    s1 = mc.merge_curation_outputs(out_dir=out_dir, root=tmp_path, final_path=custom_final)
-    s2 = mc.merge_curation_outputs(out_dir=out_dir, root=tmp_path, final_path=custom_final)
-    assert s1["total_curated_records"] == 2
-    assert s2["total_curated_records"] == 2
-
-
-def test_merge_curation_methodology_and_discovery_waves(tmp_path: Path) -> None:
-    out_dir = tmp_path / "curation_outputs"
-    out_dir.mkdir()
-
-    m1_rec = {
-        "paper_id": "doi:10.1093/bioinformatics/btae745",
-        "title": "CryptoBench",
-        "year": 2025,
-        "pillar": "M1_Benchmark_Datasets_Deleaking",
-        "provenance": {
-            "paper_id": "doi:10.1093/bioinformatics/btae745",
-            "source_api": "OpenAlex",
-            "doi_url": "https://doi.org/10.1093/bioinformatics/btae745",
-        },
-    }
-    d1_rec = {
-        "paper_id": "doi:10.1038/s41586-022-04940-6",
-        "title": "Practical Quantum Advantage in Quantum Simulation",
-        "year": 2022,
-        "pillar": "D1_Quantum_Verification_Dequantization",
-        "provenance": {
-            "paper_id": "doi:10.1038/s41586-022-04940-6",
-            "source": "Europe PMC REST API (live verified)",
-        },
-    }
-    e1_rec = {
-        "paper_id": "doi:10.1038/s41592-023-02151-z",
-        "doi": "10.1038/s41592-023-02151-z",
-        "title": "Metrics reloaded",
-        "year": 2024,
-        "pillar": "E1",
-        "source": "openalex_api_live",
-    }
-    (out_dir / "dropin.json").write_text(
-        json.dumps({"papers": [d1_rec, m1_rec, e1_rec]}),
-        encoding="utf-8",
-    )
-
-    summary = mc.merge_curation_outputs(out_dir=out_dir, root=tmp_path)
-    assert summary["total_curated_records"] == 3
-    assert summary["invalid_files"] == []
-    assert summary["by_wave"]["wave2_methodology"] == 1
-    assert summary["by_wave"]["wave2_discovery"] == 1
-    assert summary["by_wave"]["wave4_evaluation_neutrality"] == 1
-
-    unified = json.loads((out_dir / "curated_literature_dataset.json").read_text(encoding="utf-8"))
-    assert [r["pillar"] for r in unified] == [
-        "M1_Benchmark_Datasets_Deleaking",
-        "D1_Quantum_Verification_Dequantization",
-        "E1_Metric_Neutrality_Prevalence_Bias",
-    ]

@@ -1,0 +1,715 @@
+{
+  "schema_version": "1.0.0",
+  "harness_version": "0.2.1",
+  "protocol_version": "3.1",
+  "git_commit_sha": "01a71d1af8f7a46fb78c068543252ef96acf5028",
+  "tier": "tier1_dev",
+  "mode": "full",
+  "n_targets": 19,
+  "beta": 0.5,
+  "seed": 42,
+  "manifest_sha256": "cd9ecc7c4af0710871b8996f871026f1cfb4d008ff2726077177e6d5ac24c48b",
+  "synthetic_r1_to_r3": {
+    "protocol_section": "Section 3.6",
+    "n_solvers": 11,
+    "all_atom_incompatible_solvers": [
+      "fpocket_drug_score",
+      "p2rank",
+      "allopred",
+      "pesto",
+      "grasp",
+      "deepallo"
+    ],
+    "ca_native_zero_fail_solvers": [
+      "pocketminer",
+      "vn_egnn",
+      "bindembed21",
+      "cryptobench",
+      "ifsite"
+    ],
+    "solvers": [
+      {
+        "solver_name": "fpocket_drug_score",
+        "group": "core",
+        "family": "pocket_ml",
+        "r3_compatibility": "incompatible",
+        "r1_n_failed": 0,
+        "r3_n_ok": 0,
+        "r3_n_failed": 19,
+        "r3_failure_rate": 1.0,
+        "r1_mean_pr_auc": 0.143141,
+        "r3_mean_pr_auc": 0.0,
+        "delta_pr_auc": -0.143141,
+        "r1_mean_auroc": 0.644767,
+        "r3_mean_auroc": 0.5,
+        "delta_auroc": -0.144767,
+        "r1_mean_max_ji_top5": 0.130886,
+        "r3_mean_max_ji_top5": 0.0,
+        "delta_max_ji_top5": -0.130886,
+        "r1_top5_hit_rate": 0.210526,
+        "r3_top5_hit_rate": 0.0,
+        "r3_preformed_pr_auc": 0.0,
+        "r3_cryptic_pr_auc": 0.0
+      },
+      {
+        "solver_name": "p2rank",
+        "group": "core",
+        "family": "pocket_ml",
+        "r3_compatibility": "incompatible",
+        "r1_n_failed": 0,
+        "r3_n_ok": 0,
+        "r3_n_failed": 19,
+        "r3_failure_rate": 1.0,
+        "r1_mean_pr_auc": 0.11514,
+        "r3_mean_pr_auc": 0.0,
+        "delta_pr_auc": -0.11514,
+        "r1_mean_auroc": 0.653593,
+        "r3_mean_auroc": 0.5,
+        "delta_auroc": -0.153593,
+        "r1_mean_max_ji_top5": 0.075288,
+        "r3_mean_max_ji_top5": 0.0,
+        "delta_max_ji_top5": -0.075288,
+        "r1_top5_hit_rate": 0.0,
+        "r3_top5_hit_rate": 0.0,
+        "r3_preformed_pr_auc": 0.0,
+        "r3_cryptic_pr_auc": 0.0
+      },
+      {
+        "solver_name": "allopred",
+        "group": "secondary",
+        "family": "pocket_ml",
+        "r3_compatibility": "incompatible",
+        "r1_n_failed": 2,
+        "r3_n_ok": 0,
+        "r3_n_failed": 19,
+        "r3_failure_rate": 1.0,
+        "r1_mean_pr_auc": 0.089228,
+        "r3_mean_pr_auc": 0.0,
+        "delta_pr_auc": -0.089228,
+        "r1_mean_auroc": 0.612739,
+        "r3_mean_auroc": 0.5,
+        "delta_auroc": -0.112739,
+        "r1_mean_max_ji_top5": 0.102288,
+        "r3_mean_max_ji_top5": 0.0,
+        "delta_max_ji_top5": -0.102288,
+        "r1_top5_hit_rate": 0.157895,
+        "r3_top5_hit_rate": 0.0,
+        "r3_preformed_pr_auc": 0.0,
+        "r3_cryptic_pr_auc": 0.0
+      },
+      {
+        "solver_name": "pocketminer",
+        "group": "core",
+        "family": "gvp_cryptic_pocket",
+        "r3_compatibility": "native",
+        "r1_n_failed": 0,
+        "r3_n_ok": 19,
+        "r3_n_failed": 0,
+        "r3_failure_rate": 0.0,
+        "r1_mean_pr_auc": 0.086116,
+        "r3_mean_pr_auc": 0.082301,
+        "delta_pr_auc": -0.003815,
+        "r1_mean_auroc": 0.592377,
+        "r3_mean_auroc": 0.591384,
+        "delta_auroc": -0.000993,
+        "r1_mean_max_ji_top5": 0.086847,
+        "r3_mean_max_ji_top5": 0.095625,
+        "delta_max_ji_top5": 0.008778,
+        "r1_top5_hit_rate": 0.052632,
+        "r3_top5_hit_rate": 0.052632,
+        "r3_preformed_pr_auc": 0.067814,
+        "r3_cryptic_pr_auc": 0.122863
+      },
+      {
+        "solver_name": "pesto",
+        "group": "core",
+        "family": "geometric_transformer_interface",
+        "r3_compatibility": "incompatible",
+        "r1_n_failed": 0,
+        "r3_n_ok": 0,
+        "r3_n_failed": 19,
+        "r3_failure_rate": 1.0,
+        "r1_mean_pr_auc": 0.091775,
+        "r3_mean_pr_auc": 0.0,
+        "delta_pr_auc": -0.091775,
+        "r1_mean_auroc": 0.665126,
+        "r3_mean_auroc": 0.5,
+        "delta_auroc": -0.165126,
+        "r1_mean_max_ji_top5": 0.089796,
+        "r3_mean_max_ji_top5": 0.0,
+        "delta_max_ji_top5": -0.089796,
+        "r1_top5_hit_rate": 0.105263,
+        "r3_top5_hit_rate": 0.0,
+        "r3_preformed_pr_auc": 0.0,
+        "r3_cryptic_pr_auc": 0.0
+      },
+      {
+        "solver_name": "grasp",
+        "group": "core",
+        "family": "gatv2_surface_graph",
+        "r3_compatibility": "incompatible",
+        "r1_n_failed": 0,
+        "r3_n_ok": 0,
+        "r3_n_failed": 19,
+        "r3_failure_rate": 1.0,
+        "r1_mean_pr_auc": 0.206419,
+        "r3_mean_pr_auc": 0.0,
+        "delta_pr_auc": -0.206419,
+        "r1_mean_auroc": 0.694797,
+        "r3_mean_auroc": 0.5,
+        "delta_auroc": -0.194797,
+        "r1_mean_max_ji_top5": 0.101965,
+        "r3_mean_max_ji_top5": 0.0,
+        "delta_max_ji_top5": -0.101965,
+        "r1_top5_hit_rate": 0.157895,
+        "r3_top5_hit_rate": 0.0,
+        "r3_preformed_pr_auc": 0.0,
+        "r3_cryptic_pr_auc": 0.0
+      },
+      {
+        "solver_name": "vn_egnn",
+        "group": "core",
+        "family": "virtual_node_egnn",
+        "r3_compatibility": "native",
+        "r1_n_failed": 0,
+        "r3_n_ok": 19,
+        "r3_n_failed": 0,
+        "r3_failure_rate": 0.0,
+        "r1_mean_pr_auc": 0.058481,
+        "r3_mean_pr_auc": 0.058481,
+        "delta_pr_auc": 0.0,
+        "r1_mean_auroc": 0.500216,
+        "r3_mean_auroc": 0.500216,
+        "delta_auroc": 0.0,
+        "r1_mean_max_ji_top5": 0.023589,
+        "r3_mean_max_ji_top5": 0.022272,
+        "delta_max_ji_top5": -0.001318,
+        "r1_top5_hit_rate": 0.052632,
+        "r3_top5_hit_rate": 0.0,
+        "r3_preformed_pr_auc": 0.03803,
+        "r3_cryptic_pr_auc": 0.115743
+      },
+      {
+        "solver_name": "bindembed21",
+        "group": "core",
+        "family": "plm_foundation",
+        "r3_compatibility": "native",
+        "r1_n_failed": 0,
+        "r3_n_ok": 19,
+        "r3_n_failed": 0,
+        "r3_failure_rate": 0.0,
+        "r1_mean_pr_auc": 0.0836,
+        "r3_mean_pr_auc": 0.0836,
+        "delta_pr_auc": 0.0,
+        "r1_mean_auroc": 0.587768,
+        "r3_mean_auroc": 0.587768,
+        "delta_auroc": 0.0,
+        "r1_mean_max_ji_top5": 0.076722,
+        "r3_mean_max_ji_top5": 0.073334,
+        "delta_max_ji_top5": -0.003388,
+        "r1_top5_hit_rate": 0.105263,
+        "r3_top5_hit_rate": 0.105263,
+        "r3_preformed_pr_auc": 0.049237,
+        "r3_cryptic_pr_auc": 0.179819
+      },
+      {
+        "solver_name": "deepallo",
+        "group": "secondary",
+        "family": "plm_foundation",
+        "r3_compatibility": "incompatible",
+        "r1_n_failed": 0,
+        "r3_n_ok": 0,
+        "r3_n_failed": 19,
+        "r3_failure_rate": 1.0,
+        "r1_mean_pr_auc": 0.276325,
+        "r3_mean_pr_auc": 0.0,
+        "delta_pr_auc": -0.276325,
+        "r1_mean_auroc": 0.711258,
+        "r3_mean_auroc": 0.5,
+        "delta_auroc": -0.211258,
+        "r1_mean_max_ji_top5": 0.25691,
+        "r3_mean_max_ji_top5": 0.0,
+        "delta_max_ji_top5": -0.25691,
+        "r1_top5_hit_rate": 0.421053,
+        "r3_top5_hit_rate": 0.0,
+        "r3_preformed_pr_auc": 0.0,
+        "r3_cryptic_pr_auc": 0.0
+      },
+      {
+        "solver_name": "cryptobench",
+        "group": "core",
+        "family": "plm_foundation",
+        "r3_compatibility": "native",
+        "r1_n_failed": 0,
+        "r3_n_ok": 19,
+        "r3_n_failed": 0,
+        "r3_failure_rate": 0.0,
+        "r1_mean_pr_auc": 0.090511,
+        "r3_mean_pr_auc": 0.090511,
+        "delta_pr_auc": 0.0,
+        "r1_mean_auroc": 0.599367,
+        "r3_mean_auroc": 0.599367,
+        "delta_auroc": 0.0,
+        "r1_mean_max_ji_top5": 0.084756,
+        "r3_mean_max_ji_top5": 0.081452,
+        "delta_max_ji_top5": -0.003304,
+        "r1_top5_hit_rate": 0.052632,
+        "r3_top5_hit_rate": 0.052632,
+        "r3_preformed_pr_auc": 0.052883,
+        "r3_cryptic_pr_auc": 0.195868
+      },
+      {
+        "solver_name": "ifsite",
+        "group": "secondary",
+        "family": "plm_foundation",
+        "r3_compatibility": "native",
+        "r1_n_failed": 0,
+        "r3_n_ok": 19,
+        "r3_n_failed": 0,
+        "r3_failure_rate": 0.0,
+        "r1_mean_pr_auc": 0.068382,
+        "r3_mean_pr_auc": 0.064466,
+        "delta_pr_auc": -0.003916,
+        "r1_mean_auroc": 0.580458,
+        "r3_mean_auroc": 0.553694,
+        "delta_auroc": -0.026764,
+        "r1_mean_max_ji_top5": 0.067929,
+        "r3_mean_max_ji_top5": 0.046327,
+        "delta_max_ji_top5": -0.021602,
+        "r1_top5_hit_rate": 0.105263,
+        "r3_top5_hit_rate": 0.052632,
+        "r3_preformed_pr_auc": 0.044187,
+        "r3_cryptic_pr_auc": 0.121248
+      }
+    ]
+  },
+  "leakage_inflation": {
+    "n_solvers": 11,
+    "models": [
+      {
+        "solver_name": "fpocket_drug_score",
+        "group": "core",
+        "leakage_status": "undisclosed_split",
+        "n_total": 19,
+        "n_clean": null,
+        "n_leaked": null,
+        "full": {
+          "mean_pr_auc": 0.143141,
+          "mean_auroc": 0.644767,
+          "mean_max_ji_top5": 0.130886,
+          "top5_hit_rate": 0.210526
+        },
+        "clean": null,
+        "leaked": null,
+        "inflation_leaked_minus_clean": null,
+        "full_minus_clean": null
+      },
+      {
+        "solver_name": "p2rank",
+        "group": "core",
+        "leakage_status": "partial_overlap",
+        "n_total": 19,
+        "n_clean": 18,
+        "n_leaked": 1,
+        "full": {
+          "mean_pr_auc": 0.11514,
+          "mean_auroc": 0.653593,
+          "mean_max_ji_top5": 0.075288,
+          "top5_hit_rate": 0.0,
+          "top5_any_overlap_rate": 0.684211
+        },
+        "clean": {
+          "mean_pr_auc": 0.118426,
+          "mean_auroc": 0.654691,
+          "mean_max_ji_top5": 0.077334,
+          "top5_hit_rate": 0.0,
+          "top5_any_overlap_rate": 0.666667
+        },
+        "leaked": {
+          "mean_pr_auc": 0.055984,
+          "mean_auroc": 0.633834,
+          "mean_max_ji_top5": 0.038462,
+          "top5_hit_rate": 0.0,
+          "top5_any_overlap_rate": 1.0
+        },
+        "inflation_leaked_minus_clean": {
+          "mean_pr_auc": -0.062443,
+          "mean_auroc": -0.020857,
+          "mean_max_ji_top5": -0.038872,
+          "top5_hit_rate": 0.0,
+          "top5_any_overlap_rate": 0.333333
+        },
+        "full_minus_clean": {
+          "mean_pr_auc": -0.003286,
+          "mean_auroc": -0.001098,
+          "mean_max_ji_top5": -0.002046,
+          "top5_hit_rate": 0.0,
+          "top5_any_overlap_rate": 0.017544
+        }
+      },
+      {
+        "solver_name": "allopred",
+        "group": "secondary",
+        "leakage_status": "partial_overlap",
+        "n_total": 19,
+        "n_clean": 14,
+        "n_leaked": 5,
+        "full": {
+          "mean_pr_auc": 0.089228,
+          "mean_auroc": 0.612739,
+          "mean_max_ji_top5": 0.102288,
+          "top5_hit_rate": 0.157895,
+          "top5_any_overlap_rate": 0.526316
+        },
+        "clean": {
+          "mean_pr_auc": 0.106139,
+          "mean_auroc": 0.665412,
+          "mean_max_ji_top5": 0.133325,
+          "top5_hit_rate": 0.214286,
+          "top5_any_overlap_rate": 0.642857
+        },
+        "leaked": {
+          "mean_pr_auc": 0.04188,
+          "mean_auroc": 0.465253,
+          "mean_max_ji_top5": 0.015385,
+          "top5_hit_rate": 0.0,
+          "top5_any_overlap_rate": 0.2
+        },
+        "inflation_leaked_minus_clean": {
+          "mean_pr_auc": -0.064259,
+          "mean_auroc": -0.200159,
+          "mean_max_ji_top5": -0.11794,
+          "top5_hit_rate": -0.214286,
+          "top5_any_overlap_rate": -0.442857
+        },
+        "full_minus_clean": {
+          "mean_pr_auc": -0.01691,
+          "mean_auroc": -0.052673,
+          "mean_max_ji_top5": -0.031037,
+          "top5_hit_rate": -0.056391,
+          "top5_any_overlap_rate": -0.116541
+        }
+      },
+      {
+        "solver_name": "pocketminer",
+        "group": "core",
+        "leakage_status": "zero_leakage",
+        "n_total": 19,
+        "n_clean": 19,
+        "n_leaked": 0,
+        "full": {
+          "mean_pr_auc": 0.086116,
+          "mean_auroc": 0.592377,
+          "mean_max_ji_top5": 0.086847,
+          "top5_hit_rate": 0.052632,
+          "top5_any_overlap_rate": 0.789474
+        },
+        "clean": {
+          "mean_pr_auc": 0.086116,
+          "mean_auroc": 0.592377,
+          "mean_max_ji_top5": 0.086847,
+          "top5_hit_rate": 0.052632,
+          "top5_any_overlap_rate": 0.789474
+        },
+        "leaked": null,
+        "inflation_leaked_minus_clean": null,
+        "full_minus_clean": {
+          "mean_pr_auc": 0.0,
+          "mean_auroc": 0.0,
+          "mean_max_ji_top5": 0.0,
+          "top5_hit_rate": 0.0,
+          "top5_any_overlap_rate": 0.0
+        }
+      },
+      {
+        "solver_name": "pesto",
+        "group": "core",
+        "leakage_status": "partial_overlap",
+        "n_total": 19,
+        "n_clean": 9,
+        "n_leaked": 10,
+        "full": {
+          "mean_pr_auc": 0.091775,
+          "mean_auroc": 0.665126,
+          "mean_max_ji_top5": 0.089796,
+          "top5_hit_rate": 0.105263,
+          "top5_any_overlap_rate": 0.578947
+        },
+        "clean": {
+          "mean_pr_auc": 0.091831,
+          "mean_auroc": 0.650685,
+          "mean_max_ji_top5": 0.089893,
+          "top5_hit_rate": 0.111111,
+          "top5_any_overlap_rate": 0.555556
+        },
+        "leaked": {
+          "mean_pr_auc": 0.091724,
+          "mean_auroc": 0.678124,
+          "mean_max_ji_top5": 0.089709,
+          "top5_hit_rate": 0.1,
+          "top5_any_overlap_rate": 0.6
+        },
+        "inflation_leaked_minus_clean": {
+          "mean_pr_auc": -0.000107,
+          "mean_auroc": 0.027439,
+          "mean_max_ji_top5": -0.000184,
+          "top5_hit_rate": -0.011111,
+          "top5_any_overlap_rate": 0.044444
+        },
+        "full_minus_clean": {
+          "mean_pr_auc": -5.6e-05,
+          "mean_auroc": 0.014441,
+          "mean_max_ji_top5": -9.7e-05,
+          "top5_hit_rate": -0.005848,
+          "top5_any_overlap_rate": 0.023392
+        }
+      },
+      {
+        "solver_name": "grasp",
+        "group": "core",
+        "leakage_status": "partial_overlap",
+        "n_total": 19,
+        "n_clean": 9,
+        "n_leaked": 10,
+        "full": {
+          "mean_pr_auc": 0.206419,
+          "mean_auroc": 0.694797,
+          "mean_max_ji_top5": 0.101965,
+          "top5_hit_rate": 0.157895,
+          "top5_any_overlap_rate": 0.526316
+        },
+        "clean": {
+          "mean_pr_auc": 0.255963,
+          "mean_auroc": 0.681291,
+          "mean_max_ji_top5": 0.122743,
+          "top5_hit_rate": 0.222222,
+          "top5_any_overlap_rate": 0.666667
+        },
+        "leaked": {
+          "mean_pr_auc": 0.161829,
+          "mean_auroc": 0.706953,
+          "mean_max_ji_top5": 0.083264,
+          "top5_hit_rate": 0.1,
+          "top5_any_overlap_rate": 0.4
+        },
+        "inflation_leaked_minus_clean": {
+          "mean_pr_auc": -0.094134,
+          "mean_auroc": 0.025663,
+          "mean_max_ji_top5": -0.039479,
+          "top5_hit_rate": -0.122222,
+          "top5_any_overlap_rate": -0.266667
+        },
+        "full_minus_clean": {
+          "mean_pr_auc": -0.049544,
+          "mean_auroc": 0.013507,
+          "mean_max_ji_top5": -0.020778,
+          "top5_hit_rate": -0.064327,
+          "top5_any_overlap_rate": -0.140351
+        }
+      },
+      {
+        "solver_name": "vn_egnn",
+        "group": "core",
+        "leakage_status": "partial_overlap",
+        "n_total": 19,
+        "n_clean": 9,
+        "n_leaked": 10,
+        "full": {
+          "mean_pr_auc": 0.058481,
+          "mean_auroc": 0.500216,
+          "mean_max_ji_top5": 0.023589,
+          "top5_hit_rate": 0.052632,
+          "top5_any_overlap_rate": 0.210526
+        },
+        "clean": {
+          "mean_pr_auc": 0.057099,
+          "mean_auroc": 0.488625,
+          "mean_max_ji_top5": 0.013072,
+          "top5_hit_rate": 0.0,
+          "top5_any_overlap_rate": 0.111111
+        },
+        "leaked": {
+          "mean_pr_auc": 0.059725,
+          "mean_auroc": 0.510648,
+          "mean_max_ji_top5": 0.033055,
+          "top5_hit_rate": 0.1,
+          "top5_any_overlap_rate": 0.3
+        },
+        "inflation_leaked_minus_clean": {
+          "mean_pr_auc": 0.002626,
+          "mean_auroc": 0.022023,
+          "mean_max_ji_top5": 0.019983,
+          "top5_hit_rate": 0.1,
+          "top5_any_overlap_rate": 0.188889
+        },
+        "full_minus_clean": {
+          "mean_pr_auc": 0.001382,
+          "mean_auroc": 0.011591,
+          "mean_max_ji_top5": 0.010517,
+          "top5_hit_rate": 0.052632,
+          "top5_any_overlap_rate": 0.099415
+        }
+      },
+      {
+        "solver_name": "bindembed21",
+        "group": "core",
+        "leakage_status": "zero_leakage",
+        "n_total": 19,
+        "n_clean": 19,
+        "n_leaked": 0,
+        "full": {
+          "mean_pr_auc": 0.0836,
+          "mean_auroc": 0.587768,
+          "mean_max_ji_top5": 0.076722,
+          "top5_hit_rate": 0.105263,
+          "top5_any_overlap_rate": 0.421053
+        },
+        "clean": {
+          "mean_pr_auc": 0.0836,
+          "mean_auroc": 0.587768,
+          "mean_max_ji_top5": 0.076722,
+          "top5_hit_rate": 0.105263,
+          "top5_any_overlap_rate": 0.421053
+        },
+        "leaked": null,
+        "inflation_leaked_minus_clean": null,
+        "full_minus_clean": {
+          "mean_pr_auc": 0.0,
+          "mean_auroc": 0.0,
+          "mean_max_ji_top5": 0.0,
+          "top5_hit_rate": 0.0,
+          "top5_any_overlap_rate": 0.0
+        }
+      },
+      {
+        "solver_name": "deepallo",
+        "group": "secondary",
+        "leakage_status": "partial_overlap",
+        "n_total": 19,
+        "n_clean": 6,
+        "n_leaked": 13,
+        "full": {
+          "mean_pr_auc": 0.276325,
+          "mean_auroc": 0.711258,
+          "mean_max_ji_top5": 0.25691,
+          "top5_hit_rate": 0.421053,
+          "top5_any_overlap_rate": 0.842105
+        },
+        "clean": {
+          "mean_pr_auc": 0.255598,
+          "mean_auroc": 0.796444,
+          "mean_max_ji_top5": 0.239571,
+          "top5_hit_rate": 0.5,
+          "top5_any_overlap_rate": 1.0
+        },
+        "leaked": {
+          "mean_pr_auc": 0.285891,
+          "mean_auroc": 0.671942,
+          "mean_max_ji_top5": 0.264912,
+          "top5_hit_rate": 0.384615,
+          "top5_any_overlap_rate": 0.769231
+        },
+        "inflation_leaked_minus_clean": {
+          "mean_pr_auc": 0.030293,
+          "mean_auroc": -0.124502,
+          "mean_max_ji_top5": 0.025341,
+          "top5_hit_rate": -0.115385,
+          "top5_any_overlap_rate": -0.230769
+        },
+        "full_minus_clean": {
+          "mean_pr_auc": 0.020727,
+          "mean_auroc": -0.085186,
+          "mean_max_ji_top5": 0.017339,
+          "top5_hit_rate": -0.078947,
+          "top5_any_overlap_rate": -0.157895
+        }
+      },
+      {
+        "solver_name": "cryptobench",
+        "group": "core",
+        "leakage_status": "partial_overlap",
+        "n_total": 19,
+        "n_clean": 16,
+        "n_leaked": 3,
+        "full": {
+          "mean_pr_auc": 0.090511,
+          "mean_auroc": 0.599367,
+          "mean_max_ji_top5": 0.084756,
+          "top5_hit_rate": 0.052632,
+          "top5_any_overlap_rate": 0.684211
+        },
+        "clean": {
+          "mean_pr_auc": 0.061789,
+          "mean_auroc": 0.573889,
+          "mean_max_ji_top5": 0.083854,
+          "top5_hit_rate": 0.0625,
+          "top5_any_overlap_rate": 0.6875
+        },
+        "leaked": {
+          "mean_pr_auc": 0.243694,
+          "mean_auroc": 0.735251,
+          "mean_max_ji_top5": 0.089565,
+          "top5_hit_rate": 0.0,
+          "top5_any_overlap_rate": 0.666667
+        },
+        "inflation_leaked_minus_clean": {
+          "mean_pr_auc": 0.181905,
+          "mean_auroc": 0.161363,
+          "mean_max_ji_top5": 0.005711,
+          "top5_hit_rate": -0.0625,
+          "top5_any_overlap_rate": -0.020833
+        },
+        "full_minus_clean": {
+          "mean_pr_auc": 0.028722,
+          "mean_auroc": 0.025478,
+          "mean_max_ji_top5": 0.000902,
+          "top5_hit_rate": -0.009868,
+          "top5_any_overlap_rate": -0.003289
+        }
+      },
+      {
+        "solver_name": "ifsite",
+        "group": "secondary",
+        "leakage_status": "partial_overlap",
+        "n_total": 19,
+        "n_clean": 10,
+        "n_leaked": 9,
+        "full": {
+          "mean_pr_auc": 0.068382,
+          "mean_auroc": 0.580458,
+          "mean_max_ji_top5": 0.067929,
+          "top5_hit_rate": 0.105263,
+          "top5_any_overlap_rate": 0.421053
+        },
+        "clean": {
+          "mean_pr_auc": 0.096995,
+          "mean_auroc": 0.581093,
+          "mean_max_ji_top5": 0.082615,
+          "top5_hit_rate": 0.1,
+          "top5_any_overlap_rate": 0.5
+        },
+        "leaked": {
+          "mean_pr_auc": 0.03659,
+          "mean_auroc": 0.579752,
+          "mean_max_ji_top5": 0.051611,
+          "top5_hit_rate": 0.111111,
+          "top5_any_overlap_rate": 0.333333
+        },
+        "inflation_leaked_minus_clean": {
+          "mean_pr_auc": -0.060405,
+          "mean_auroc": -0.001341,
+          "mean_max_ji_top5": -0.031004,
+          "top5_hit_rate": 0.011111,
+          "top5_any_overlap_rate": -0.166667
+        },
+        "full_minus_clean": {
+          "mean_pr_auc": -0.028613,
+          "mean_auroc": -0.000635,
+          "mean_max_ji_top5": -0.014686,
+          "top5_hit_rate": 0.005263,
+          "top5_any_overlap_rate": -0.078947
+        }
+      }
+    ]
+  }
+}

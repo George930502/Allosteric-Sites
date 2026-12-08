@@ -2,7 +2,7 @@
 ## Iterative Hypothesis, Falsification & Bounded Rollback Workflow
 
 > **Design Philosophy:** Every subcomponent below is governed by an explicit **falsifiable hypothesis ($H_k$)**, **controlled inputs** ([evaluation_protocol.md](evaluation_protocol.md)), a **power-grounded quantitative Go/No-Go gate ($G_k$)**, independent verification, and a **bounded max-2-iteration rollback loop** back to the exact upstream stage whose assumption was falsified.  
-> **Evidence & Status:** Grounded in **`129` unique curated papers** (`0` duplicates; [curated_literature_dataset.json](../../curation_outputs/curated_literature_dataset.json) & [references.bib](../../curation_outputs/references.bib); config [litpipe_discovery_workflow.yaml](../../configs/litpipe_discovery_workflow.yaml)). The foundation evaluation & Dual-Track comparison harness (`evalpipe`) is complete and locked; **Stage 1 (Classical Physics & Bio-Chemical Baselines) is next**.
+> **Evidence & Status:** Grounded in our canonical curated bibliography ([references.bib](../references.bib)). The foundation evaluation harness (`evalpipe v0.2.1` / Protocol v3.1), **Stage 1A Classical Physics Baselines** (`17` papers / `29` zero-ML solvers; [classical_physics.md](../../experiments/benchmarks/classical_physics.md)), and **Stage 1B Supervised ML/DL Baselines** (`11` papers across `M1`–`M4`, Full + Zero-Leakage dual reporting; [ml_dl.md](../../experiments/benchmarks/ml_dl.md)) are complete and red-team certified; **Stage 2–3 Quantum Operator & Coherent Propagation is now UNLOCKED**.
 
 ---
 
@@ -11,12 +11,12 @@
 ```mermaid
 flowchart TD
     S0["Foundation: Hygiene, Covariates, R1/R2/R3, Plug-in Harness & Locked 19/11/12/7 Suite"] --> G0{"Foundation Gate: Zero Leakage, Physical B-Factor, Control 2A & Clean Hygiene?"}
-    G0 -- "PASS" --> S1["Stage 1 (NEXT / UNLOCKED): Classical Physics & Bio-Chem Baselines (Tier 1, n=19)"]
+    G0 -- "PASS" --> S1["Stage 1 (COMPLETED / CERTIFIED): Classical Physics (17 papers) + Track B-ML (11 papers) Baselines (Tier 1, n=19)"]
     G0 -- "FAIL (attempt 1)" --> S0
     G0 -- "FAIL (attempt 2: CAP)" --> ESC0["STOP: Escalate Data Hygiene & PDB/SIFTS Audit"]
 
-    S1 --> G1{"Gate G1: Chem Graph Beats Bare C-alpha (AND + AUROC/OLS + 50/50 IPW + N1/N2)?"}
-    G1 -- "PASS" --> S2["Stage 2: Quantum Operator, NxN Invariants & Damping Verification"]
+    S1 --> G1{"Gate G1 (PASSED): Classical + ML/DL Ceilings Certified (beta=0.5, SE(3)<=1e-6, Zero-Leakage & R1->R3)?"}
+    G1 -- "PASS" --> S2["Stage 2 (NEXT / UNLOCKED): Quantum Operator, NxN Invariants & Damping Verification"]
     G1 -- "FAIL: Projection Defect (attempt 1)" --> S0
     G1 -- "FAIL: Graph Weights (attempt 1)" --> S1
     G1 -- "FAIL (attempt 2: CAP)" --> PIV1["Lock Best Classical Reference & Proceed"]
@@ -78,7 +78,8 @@ flowchart TD
 
 ---
 
-### Stage 1 — Classical Physics & Bio-Chemical Representation Baselines *(Tier 1 Dev, $n = 19$ — STATUS: `NEXT / UNLOCKED`)*
+### Stage 1 — Classical Physics & ML/DL Baselines *(Tier 1 Dev, $n = 19$ — STATUS: `COMPLETED / CERTIFIED`)*
+- **Completed Deliverables:** Full zero-ML classical physics benchmark (`17` papers / `29` solvers in `src/allostery/classical/`; [classical_physics.md](../../experiments/benchmarks/classical_physics.md)) and Track B-ML benchmark (`11` papers across `M1`–`M4` in `src/allostery/ml/`; [ml_dl.md](../../experiments/benchmarks/ml_dl.md)), with `40/40` `SE(3)+Permutation` invariance (`<= 1e-6`), dual Full + Zero-Leakage comparisons, and synthetic `R1 -> R3` degradation ablations (`NR-003`, `NR-004`).
 - **Core Falsifiable Hypothesis ($H_1$):** Replacing bare Cα $1/d^2$ springs with **physicochemical energy-weighted heavy-atom edges** ($w_e(\beta) = e^{-\beta \varepsilon_e}$ on Tier `R1` structures) AND **decoupling distance-residualized 2-body edge-to-edge transfer current** ($M = \frac{1}{2}W B^T L_w^+ B$) from **1-body local thermal compliance** ($L_{jj}^+$) significantly improves distal allosteric prediction across BOTH preformed ($n=14$) and cryptic ($n=5$) strata on Tier 1 Dev (`n=19`).
 - **Controlled Procedure:** Benchmark on **Track A (Tier 1 Dev, 100% ligand-stripped apo)**: bare Cα GNM/Markov, CTRW, ENM PRS, Ohm heavy-atom percolation, Kirchhoff 1-body $R_{ij}$ & $L_{jj}^+$, and distance-residualized Bond-to-Bond $M(\beta)$ across $\beta \in \{0.2, 0.5, 0.8, 1.0, 1.5\}$ (monitoring $p_e^{\max} < 0.95$). Run pre-registered OAT + 16-pt Latin-Hypercube sweeps AND the mandatory **synthetic `R1 → R3` degraded-physics ablation**.
 - **Gate `G1` Pass Criteria *(Protocol `v3.0` 5-Condition Neutrality Contract)*:**
@@ -88,7 +89,7 @@ flowchart TD
 
 ---
 
-### Stage 2 — Quantum Hamiltonian, $N \times N$ Matrix Invariants & Resource Audit
+### Stage 2 — Quantum Hamiltonian, $N \times N$ Matrix Invariants & Resource Audit *(STATUS: `NEXT / UNLOCKED`)*
 - **Core Falsifiable Hypothesis ($H_2$):** The winning Stage 1 physicochemical network $W(\beta)$ maps **bit-for-bit** into bounded, numerically stable quantum operators — $H_{\text{chem}}(\beta)$ (`A+`), physically grounded `Q-ENAQT-Thermo` (`B+`, using zero-ancilla stochastic phase kicks for pure dephasing or $M_{\text{eff}} \le 4$ tiered bath channels), bipartite incidence $H_{\text{osc}}(\beta)$ (`E`), and MD-free pure Cα/CG-ANM `Q-CoVib-Ensemble` (`F`, Boltzmann-weighted shallow-circuit frame averaging; zero QITE, zero force-field minimization) — satisfying exact mathematical and $N \times N$ matrix invariants.
 - **Gate `G2` Pass Criteria:**
   - `100%` of operator unit tests pass: Hermiticity $\|H - H^\dagger\| < 10^{-12}$, trace preservation $|\text{Tr}(\rho)-1| < 10^{-10}$, $\|H\|_2 \le 10$, zero-mode projection ($|\langle\mathbf{1}|\psi_{\text{active}}\rangle|^2 = 0$ if using $L_w$, or use $A_w$/$H_{\text{osc}}$), Trotter error $\|e^{-iHT} - U_{\text{Trotter}}\|_2 \le 0.05$, Cesàro convergence (`Spearman ρ ≥ 0.98` between $L=20$ and $L=40$), and **`Schade 2026` weak-core damping bound** ($\gamma_{\text{core}} / \|H\|_2 \le 0.05$, $M_{\text{eff}} \le 4$ or zero-ancilla stochastic dephasing).
@@ -158,7 +159,7 @@ flowchart TD
 
 ## 3. Bounded Max-2-Iteration Rollback Policy & Diagnostic Decision Matrix
 
-Every stage tracks `attempt_count ∈ {1, 2}` in `experiments/runs/<stage>_<run_id>.json`. **No stage may exceed 2 attempts** (1 initial run + at most 1 rollback retry):
+Every stage tracks `attempt_count ∈ {1, 2}` in gitignored `outputs/benchmarks/<paradigm>/<run_id>.json` (distilled into compact `< 250 KB` summary JSONs under `experiments/results/`). **No stage may exceed 2 attempts** (1 initial run + at most 1 rollback retry):
 
 | Observed Failure Signature | Most Likely Scientific Root Cause | Attempt 1 Rollback Target | Attempt 2 (Hard Cap) Terminal Action |
 | :--- | :--- | :---: | :--- |
@@ -174,7 +175,7 @@ Every stage tracks `attempt_count ∈ {1, 2}` in `experiments/runs/<stage>_<run_
 
 ## 4. Experiment Pre-Registration, Reproducibility & Negative-Result Governance
 
-Every stage execution MUST emit `experiments/runs/<stage>_<run_id>.json` recording:
+Every stage execution MUST emit a raw run ledger in `outputs/benchmarks/<paradigm>/<run_id>.json` and distill committed milestone summaries (`< 250 KB`) into `experiments/results/`, recording:
 1. **Git commit SHA, frozen YAML config hash, and `attempt_count ∈ {1, 2}`** (`r_c, β, ε_ij, γ_i, K`, projection thresholds).
 2. **Exact Tier manifest SHA-256** (Tier 1, 2A, 2B, 3) and `5` fixed seeds (`42, 137, 256, 512, 1024`; `seed=42` deterministic primary).
 3. **Full denominator accounting** (`0.0` for failed/zero-pocket proteins + explicit `n_failed` and `fpocket_insufficient` counts).

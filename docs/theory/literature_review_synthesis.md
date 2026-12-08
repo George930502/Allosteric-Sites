@@ -1,7 +1,7 @@
 # Domain Knowledge Synthesis & Quantum-Allostery Foundations
 ## Quantum Simulation of Allosteric Signal Propagation
 
-**Evidence Base:** Synthesizes the **`P1–P4` quantum-allostery core slice (`29` full-text papers)** of our **`129`-paper consolidated curated literature corpus** (`0` duplicates; [curated_literature_dataset.json](../../curation_outputs/curated_literature_dataset.json), [references.bib](../../curation_outputs/references.bib), config [litpipe_quantum_allostery.yaml](../../configs/litpipe_quantum_allostery.yaml)), paired with our locked **`49`-target benchmark suite** (`42` primary `VERIFIED_ALLOSTERIC` from ASD v4.10 / ASBench + `7` `tier3_challenge` entries; `0/863` leakage; [target_structural_dossier.md](../background/target_structural_dossier.md), [evaluation_protocol.md](../protocol/evaluation_protocol.md)) and official specification ([challenge_statement_and_scope.md](../background/challenge_statement_and_scope.md)).
+**Evidence Base:** Synthesizes the **`P1–P4` quantum-allostery core slice (`29` full-text papers)** of our **`129`-paper consolidated curated literature foundation** (`0` duplicates; [references.bib](../references.bib)), paired with our locked **`49`-target benchmark suite** (`42` primary `VERIFIED_ALLOSTERIC` from ASD v4.10 / ASBench + `7` `tier3_challenge` entries; `0/863` leakage; [target_structural_dossier.md](../background/target_structural_dossier.md), [evaluation_protocol.md](../protocol/evaluation_protocol.md)) and official specification ([challenge_statement_and_scope.md](../background/challenge_statement_and_scope.md)).
 
 ---
 
@@ -12,7 +12,7 @@ The Cleveland Clinic enterprise challenge asks for a quantum-enabled **"alloster
 2. a top-5 ranked hit list of distal allosteric sites, and
 3. an interpretable physical/3D report demonstrating **noise resilience**, **scalable coarse-graining**, and rigorous comparison to **classical analogs**.
 
-Across our Phase 2 core slice (`P1–P4`: 29 full-text papers) and the Tier 3 challenge structures, **five decisive domain insights** emerge:
+Across our core biophysical literature slice (`P1–P4`: 29 full-text papers) and the Tier 3 challenge structures, **five decisive domain insights** emerge:
 
 1. **Static ML Predictors Fail Out-of-Distribution Because They Ignore Long-Range Coupling:** On the UniRef50-de-leaked 100-protein `AlloBench` benchmark (Maity et al. 2025), **all 10 existing allosteric site predictors** (including PASSer, AlloSitePro, AlloPred, STRESS, and Ohm) scored **<60% accuracy at Jaccard Index > 0** and **≤18% at JI > 0.5**. Pocket-based ML methods (`PASSer`, `DeepAllo`, `MEF-AlloSite`) rely on `FPocket` (missing closed/cryptic pockets like KRAS Switch-II), while single-structure GNNs (`PocketMiner`, `SIMORGH`) detect local pocket-opening propensity without modeling **long-range allosteric coupling to the active site**.
 2. **Orthosteric Conditioning Is a Game-Changer:** Conditioning residue-level predictions on the known active/orthosteric site boosts pLM AUC-ROC from `0.82–0.88` to **`0.932–0.948`** and recall to **`78.8–83.6%`** (Eccleston et al. 2025), directly confirming Tsai & Nussinov (2014): a **pre-existing correlated communication channel to the functional site** is the necessary physical signature of an allosteric site.
@@ -36,7 +36,7 @@ Across our Phase 2 core slice (`P1–P4`: 29 full-text papers) and the Tier 3 ch
 | **Das et al. (2014)** | Two-State ANM (`ANMPathway`) | No | Cα harmonic springs ($R_c = 15\text{ Å}$, $k=0.1$) with min-mixing $U = \min(U_A, U_B)$ | Cusp-surface minimum-energy path & mode correlation cosine | Shows Cα topology recovers intermediates (~1.0 Å RMSD in LeuT), **but** subtle rearrangements need hundreds of modes (not just lowest modes) and requires 2 endpoint structures. |
 | **Koseki et al. (2025)** | `CrypToth` (MSMD + Persistent Homology) | **Yes** | All-atom MSMD (6 probes × 20 × 40 ns) + Cα DAIS persistent homology | Feature-Point Frequency (FF) score | Ranks cryptic pockets #1 in `7/9` SiteMap-invisible targets (beating PocketMiner `2/9`), proving **perturbation frequency > amplitude**; **violates No-MD constraint** (heavy HPC cost). |
 
-### Mandatory Classical Analog Baselines for Phase 3 Benchmarking
+### Mandatory Classical Analog Baselines for Quantum Benchmarking
 To satisfy Secondary Objective 4.2 rigorously, our quantum algorithm must be benchmarked head-to-head on all 4 challenge targets against:
 1. **GNM / Markov Hitting & Commute Time** (Chennubhotla & Bahar 2007) — classical diffusive walk analog on the exact same Cα contact graph.
 2. **Distance-Weighted ENM Perturbation Response Scanning (PRS)** (Gerek & Ozkan 2011) — classical linear-response Hessian analog seeded at the orthosteric site.
@@ -91,13 +91,13 @@ Combining our curated target papers (`Ostrem 2013`, `Wylie 2017 SI`, `Anderson 2
 
 ---
 
-## 6. Cross-Pillar Gap Analysis & Phase 3 Quantum Algorithm Roadmap
+## 6. Cross-Pillar Gap Analysis & Stage 2 Quantum Algorithm Roadmap
 
-### Key Scientific Gaps Identified Across the Phase 2 Core Slice (`P1–P4`: 29 Papers)
+### Key Scientific Gaps Identified Across the Core Literature Slice (`P1–P4`: 29 Papers)
 1. **Unidirectional / Global-Only Quantum Walks:** Mohtashim et al. (2026) only evaluated uniform initial states $|\psi_0\rangle$ (global centrality), NOT **orthosteric-seeded $N \times N$ allosteric connectivity** $C_{ij}$ between active-site residues and distal surface pockets.
 2. **Unitary vs. Dissipative Gap:** Unitary CTQWs (`Mohtashim 2026`, `Zschetzsche 2025`, `Babbush 2023`) oscillate indefinitely without physical dephasing/damping, whereas real proteins exhibit **Environment-Assisted Quantum Transport (ENAQT)** where moderate dephasing suppresses destructive Anderson localization and enhances directional signal arrival!
 3. **Coarse-Graining Provenance Gap:** No existing study simultaneously proves **topological signal preservation under coarse-graining** (reducing 167–954 residues to NISQ-friendly 16–32 domains or 4–5 log-qubits) AND benchmarks against classical ENM/PRS/Markov analogs on KRAS G12C, BCR-ABL1, Cardiac Myosin, and c-Myc.
-4. **Disconnected ML & Physics:** Static ML/GNNs (`PocketMiner`, `PASSer`, `DeepAllo`) excel at local surface druggability/pocketability, while quantum propagation excels at **non-local dynamical coupling** — combining them addresses both halves of the *Global Quantum + AI Challenge*.
+4. **Disconnected ML & Physics (Empirically Confirmed in Stage 1):** Our certified `tier1_dev` Track B-ML benchmark ([ml_dl.md](../../experiments/benchmarks/ml_dl.md)) confirms that strictly zero-leakage ML/DL predictors (`pocketminer 0.0861`, `bindembed21 0.0836`) trail pure-classical `pykvfinder` (`0.1304`), all `6` all-atom ML leaders (`deepallo`, `grasp`, `fpocket_drug_score`, `p2rank`, `pesto`, `allopred`) fail `100%` (`0/19`) on Cα-only `Tier R3`, and all `5` `R3`-compatible ML models trail pure-classical `essa_track_a` (`0.1044`) — highlighting a major opening for non-local quantum propagation.
 
 ---
 
@@ -127,10 +127,10 @@ Combining our curated target papers (`Ostrem 2013`, `Wylie 2017 SI`, `Anderson 2
 
 ---
 
-## 7. Methodological Transparency & Excluded Non-OA Papers (Phase 2 `P1–P4` Shortlist)
+## 7. Methodological Transparency & Excluded Non-OA Papers (`P1–P4` Shortlist)
 In strict adherence to the Zero-Mock and Open-Access policies, **11 of the 40 initial (`P1–P4`) shortlisted papers** could not be retrieved in open-access full text during initial curation and were NOT extracted from memory or abstracts *(note: `Motlagh et al. 2014` and `Green et al. 2016` were subsequently recovered in full text via PMC Open Access during `B1–B4` biophysics curation)*:
 - **P1 (6):** Zheng (2023, `10.1063/5.0141630`), Motlagh et al. (2014, `10.1038/nature13001` — *later recovered in `B1–B4`*), Nussinov & Tsai (2013, `10.1016/j.cell.2013.03.034`), Gunasekaran et al. (2004, `10.1002/prot.20232`), Stock & Hamm (2018, `10.1098/rstb.2017.0187`), Ensemble NMA (2016, `10.1021/acs.jpcb.6b01991`).
 - **P3 (4):** Schoepfer et al. (2018, `10.1021/acs.jmedchem.8b01040`), Canon et al. (2019, `10.1038/s41586-019-1694-1`), Dang et al. (2017, `10.1038/nrc.2017.36`), Green et al. (2016, `10.1126/science.aad3456` — *later recovered in `B1–B4`*).
 - **P4 (1):** Nerín-Fonz et al. (2024, `10.1016/j.sbi.2024.102774`).
 
-*(These `29` `P1–P4` records form the quantum-allostery core of our **`129`-paper consolidated curated corpus** — `0` duplicates — in [curated_literature_dataset.json](../../curation_outputs/curated_literature_dataset.json).)*
+*(These `29` `P1–P4` records form the quantum-allostery core of our **`129`-paper consolidated curated literature foundation** — `0` duplicates — cataloged in [references.bib](../references.bib).)*

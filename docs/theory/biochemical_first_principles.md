@@ -1,7 +1,7 @@
 # First-Principles Bio-Chemical & Ensemble Framework for Protein Allostery
 ## Global Quantum + AI Challenge 2026 — Domain Foundation for Non-Biology Researchers
 
-> **Evidence Base:** Grounded in the `47`-paper physics/biochemistry core slice (`P1–P4`: `29` + `B1–B4`: `18`) of our **`129`-paper consolidated curated corpus** (`0` duplicates; [curated_literature_dataset.json](../../curation_outputs/curated_literature_dataset.json), config [litpipe_biophysics.yaml](../../configs/litpipe_biophysics.yaml)), live multi-database profiling across **UniProt, InterPro, AlphaFold v6, STRING, Reactome, and RCSB PDB** ([biochemical_profiles.json](../../data/structures/biochemical_profiles.json)), and local atomic-chemistry & exact Kirchhoff thermostatistics computations ([biochemical_analysis.json](../../data/structures/biochemical_analysis.json), zero classical MD inputs). For `Q1–Q4` mechanistic determinants, the zero-leakage `tier1_dev` (`n=19`) 4-way empirical atlas, and the 6 Stage 1–3 modeling design rules, see the companion dossier [allostery_first_principles_atlas.md](allostery_first_principles_atlas.md).
+> **Evidence Base:** Grounded in the `47`-paper physics/biochemistry core slice (`P1–P4`: `29` + `B1–B4`: `18`) of our **`129`-paper consolidated curated literature foundation** (`0` duplicates; [references.bib](../references.bib)), live multi-database profiling across **UniProt, InterPro, AlphaFold v6, STRING, Reactome, and RCSB PDB** ([biochemical_profiles.json](../../data/structures/biochemical_profiles.json)), and local atomic-chemistry & exact Kirchhoff thermostatistics computations ([biochemical_analysis.json](../../data/structures/biochemical_analysis.json), zero classical MD inputs). For `Q1–Q4` mechanistic determinants, the zero-leakage `tier1_dev` (`n=19`) 4-way empirical atlas, and the 6 Stage 1–3 modeling design rules, see the companion dossier [allostery_first_principles_atlas.md](allostery_first_principles_atlas.md).
 
 ---
 
@@ -84,7 +84,7 @@ A core question from your team was: ***"How does static protein topology connect
 
 ## 4. Beyond Bare Cα Springs: Quantitative Structural Chemistry & Empirical Kirchhoff Benchmark
 
-In Phase 2, our protein graphs used uniform Cα springs ($w_{ij} = 1/d_{ij}^2$ at $8\text{ Å}$). That treats a **strong electrostatic salt bridge ($\sim 3\text{–}5\text{ kcal/mol}$)**, a **directional hydrogen bond ($\sim 1.5\text{–}3\text{ kcal/mol}$)**, a **nonpolar hydrophobic contact ($\sim 0.3\text{–}1\text{ kcal/mol}$)**, and an **empty spatial proximity** identically!
+In baseline Cα elastic-network models, protein graphs use uniform Cα springs ($w_{ij} = 1/d_{ij}^2$ at $8\text{ Å}$). That treats a **strong electrostatic salt bridge ($\sim 3\text{–}5\text{ kcal/mol}$)**, a **directional hydrogen bond ($\sim 1.5\text{–}3\text{ kcal/mol}$)**, a **nonpolar hydrophobic contact ($\sim 0.3\text{–}1\text{ kcal/mol}$)**, and an **empty spatial proximity** identically!
 
 To quantify what bare Cα graphs miss, we built [reference_biochemistry_r1.py](../../scripts/reference_biochemistry_r1.py) (strictly local, zero MD) and analyzed all 4 static apo benchmark targets ([biochemical_analysis.json](../../data/structures/biochemical_analysis.json)):
 

@@ -2,7 +2,7 @@
 ## Biophysical, Chemical, Cryptic, Environmental & Bidirectional Foundations + Zero-Leakage `tier1_dev` (`n = 19`) Empirical Atlas
 
 > **Provenance & Invariants:**
-> - **Zero-Mock Literature Base:** Grounded in **`31` verified primary papers** across four root-cause pillars (`Q1`: `8`, `Q2`: `7`, `Q3`: `9`, `Q4`: `7`; consolidated inside our **`129`-paper canonical corpus** [curated_literature_dataset.json](../../curation_outputs/curated_literature_dataset.json), config [litpipe_allostery_determinants.yaml](../../configs/litpipe_allostery_determinants.yaml)), directly extending our thermodynamic & Tier 3 biochemistry foundation ([biochemical_first_principles.md](biochemical_first_principles.md)).
+> - **Zero-Mock Literature Base:** Grounded in **`31` verified primary papers** across four root-cause pillars (`Q1`: `8`, `Q2`: `7`, `Q3`: `9`, `Q4`: `7`; consolidated inside our **`129`-paper canonical bibliography** [references.bib](../references.bib)), directly extending our thermodynamic & Tier 3 biochemistry foundation ([biochemical_first_principles.md](biochemical_first_principles.md)).
 > - **Zero-Leakage Empirical Boundary:** All structural computations in [profile_tier1_allostery.py](../../scripts/profile_tier1_allostery.py) and [tier1_allostery_atlas.json](../../data/structures/tier1_allostery_atlas.json) operate **strictly on `data/benchmarks/tier1_dev.json` (`n = 19`: `14` preformed + `5` cryptic)** using `evalpipe.hygiene` and `evalpipe.controls` plus live UniProt/InterPro/AlphaFold/RCSB/STRING lookups (`18/19` AlphaFold coverage, `19/19` Tier `R1` X-ray `b_factor_valid = True`). `tier2a_checkpoint.json`, `tier2b_holdout.json`, and `tier3_challenge.json` were **never read**.
 
 ---
@@ -198,13 +198,13 @@ Every classical baseline (Stage 1), physics-inspired graph/mode solver (Stage 2)
 5. **Rule 5 — Guard Against Environmental & Solvation Blind Spots:**
    - Because static stripped apo structures omit buried structural waters (Colombo 1992, Venkatakrishnan 2019), `Na+`/`Mg2+` cofactors (Dang & Di Cera 1996), and pH-dependent His protonation states (Webb 2016), log all stripped cofactors/ions/waters as explicit provenance metadata and avoid over-penalizing pockets containing buried polar/His/charged clusters that coordinate water or ions in vivo.
 6. **Rule 6 — Evaluate Bidirectional Reciprocity & Control 2A Calibration:**
-   - Every candidate solver must pass **`F-02`-fixed distance-prioritized Control 2A + `±3.0 Å` distance-shell residue null** and **Core Nulls `N1`/`N2`/`N4`** (`evalpipe.controls`, Protocol `v3.0`) on `tier1_dev` first, verifying that signal comes from **true long-range structural-thermodynamic coupling** rather than surface exposure, patch size, or proximity to the active site.
+   - Every candidate solver must pass **surface-patch Control 2A + `±3.0 Å` distance-shell residue null** and **Core Nulls `N1`/`N2`/`N4`** (`evalpipe.controls`, Protocol `v3.1`) on `tier1_dev` first, verifying that signal comes from **true long-range structural-thermodynamic coupling** rather than surface exposure, patch size, or proximity to the active site.
 
 ---
 
 ## 6. Complete Verified Bibliography (`31` Curated Primary Papers)
 
-Full structured metadata, PMIDs, PMCIDs, and verified abstracts are consolidated in [curated_literature_dataset.json](../../curation_outputs/curated_literature_dataset.json) (config: [litpipe_allostery_determinants.yaml](../../configs/litpipe_allostery_determinants.yaml)).
+Full BibTeX citations for all 31 primary papers are consolidated in [references.bib](../references.bib).
 
 - **Q1 (8 papers):** Huang et al. (2013, `10.1093/bioinformatics/btt399`, PMID `23842804`); Panjkovich & Daura (2014, `10.1093/bioinformatics/btu002`, PMID `24413526`); Greener & Sternberg (2015, `10.1186/s12859-015-0771-1`, `PMC4619270`); Huang et al. (2015, `10.1093/bioinformatics/btv169`, PMID `25810427`); Clarke et al. (2016, `10.1016/j.str.2016.03.008`, `PMC4883016`); Guarnera & Berezovsky (2016, `10.1371/journal.pcbi.1004678`, `PMC4777440`); Maity et al. (2025, `10.1021/acsomega.5c01263`, `PMC12059942`); Peter et al. (2026, `10.1021/acs.jcim.6c00526`, `PMC13580027`).
 - **Q2 (7 papers):** Bowman & Geissler (2012, `10.1073/pnas.1209309109`, `PMC3406870`); Bowman et al. (2015, `10.1073/pnas.1417811112`, `PMC4352775`); Cimermancic et al. (2016, `10.1016/j.jmb.2016.01.029`, `PMC4794384`); Oleinikovas et al. (2016, `10.1021/jacs.6b05425`, PMID `27726386`); Beglov et al. (2018, `10.1073/pnas.1711490115`, `PMC5899430`); Meller et al. (2023, `10.1038/s41467-023-36699-3`, `PMC9977097`); Škrhák et al. (2024, `10.1093/bioinformatics/btae745`, `PMC11725321`).

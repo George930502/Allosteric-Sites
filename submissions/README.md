@@ -17,8 +17,8 @@ To guarantee fair, apples-to-apples scientific comparisons across classical phys
 | **Canonical Structural Graph (`GraphBundle`)** | **TRACK-DEPENDENT** | **FIXED:** Must use the canonical `GraphBundle` (`uses_custom_graph=False`, `uses_external_ml=False`) | **FLEXIBLE:** May build custom graphs, 3D fields, normal modes, quantum Hamiltonians, or ML features from `CleanedStructure` |
 | **Algorithm (`solve()`)** | **FLEXIBLE** | Any algorithm on the canonical `GraphBundle` (e.g., ENM, PRS, CTQW, heat kernel, QAOA) | Any algorithm, custom graph, external ML prior, or quantum/GPU backend |
 | **Output Contract (`SolverOutput`)** | **FIXED** | Finite per-residue `residue_scores` + optional finite `N x N` `connectivity_matrix` | Finite per-residue `residue_scores` + optional finite `N x N` `connectivity_matrix` |
-| **Projection Layer & Metrics** | **FIXED** | Size-invariant distal surface masking, `PR-AUC`, `AUROC`, `EF@5%/10%`, `max-JI@Top-5`, `Top-1/3/5` | Identical Projection Layer & metrics |
-| **Controls & Statistical Gate (`evalpipe compare`)** | **FIXED** | Control 1 (orthosteric leak), Control 2A (distance-matched anti-proximity), Nulls `N1`/`N2`/`N4`, Neutral Superiority Gate | Identical controls & statistical gate (cross-track A vs. B comparisons are explicitly flagged as non-parity) |
+| **Projection Layer & Metrics** | **FIXED** | Size-invariant distal surface masking (`beta = 0.5`), tie-averaged `PR-AUC`, `AUROC`, `EF@5%/10%`, `max-JI@Top-5`, `Top-K (JI >= 0.25)` | Identical Projection Layer & metrics |
+| **Controls & Statistical Gate (`evalpipe compare`)** | **FIXED** | Control 1 (orthosteric leak), surface-patch Control 2A (distance-matched anti-proximity), Nulls `N1`/`N2`/`N4`, Neutral Superiority Gate | Identical controls & statistical gate (cross-track A vs. B comparisons are explicitly flagged as non-parity) |
 
 > **Schema Enforcement:** `SolverMetadata` enforces Track A parity automatically. Declaring `track="A"` with `uses_custom_graph=True` or `uses_external_ml=True` raises a Pydantic `ValidationError`.
 
@@ -110,7 +110,7 @@ uv run evalpipe compare \
    - `tier2b_holdout`: requires `--confirm-one-shot-holdout` (strictly one-shot pre-registered final evaluation; logs git SHA, dirty status, and solver SHA-256).
    - `tier3_challenge`: requires `--unlock-tier3` (out-of-distribution stress test).
 3. **Zero Ground-Truth Leakage:** Solvers receive only `CleanedStructure`, `GraphBundle`, `orthosteric_keys`, and `seed`—never `allosteric_residues` or holo structures.
-4. **Zero `evalpipe` Edits & One-Way Isolation:** Never edit `src/evalpipe/` or `data/benchmarks/*.json` when adding a solver. `scripts/repo_hygiene_check.py` enforces via Python AST that `src/evalpipe/` never statically imports `allostery`, `litpipe`, or `submissions`.
+4. **Zero `evalpipe` Edits & One-Way Isolation:** Never edit `src/evalpipe/` or `data/benchmarks/*.json` when adding a solver. `scripts/repo_hygiene_check.py` enforces via Python AST that `src/evalpipe/` never statically imports `allostery` or `submissions`.
 
 ---
 

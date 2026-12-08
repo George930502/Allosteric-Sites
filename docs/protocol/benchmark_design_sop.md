@@ -3,7 +3,7 @@
 > **Status:** Living Benchmark Design SOP — **Frozen `49`-Target Suite (`42` primary + `7` Tier 3) with Native `evalpipe` Covariate Guardrails & Holdout Anti-Peeking Locks**  
 > **Scope Boundary:** Structural/hygiene QC metadata audit ONLY across `tier1_dev` (`n=19`), `tier2a_checkpoint` (`n=11`), `tier2b_holdout` (`n=12`), and `tier3_challenge` (`n=7`). **ZERO solver runs, ZERO hyperparameter tuning, ZERO feature selection on Tier 2A/2B/3.**  
 > **Provenance & References:**  
-> - **Curated Literature Config & Corpus (`16` Live-Verified Papers inside our `129`-paper corpus):** [litpipe_benchmark_design.yaml](../../configs/litpipe_benchmark_design.yaml) · [curated_literature_dataset.json](../../curation_outputs/curated_literature_dataset.json)  
+> - **Curated Literature Foundation (`16` Live-Verified Papers inside our `129`-paper corpus):** [references.bib](../references.bib)  
 > - **Frozen Baseline & Protocol References:** [evaluation_protocol.md](evaluation_protocol.md) · [target_structural_dossier.md](../background/target_structural_dossier.md) · [leakage_audit.json](../../data/benchmarks/leakage_audit.json)
 
 ---
@@ -178,11 +178,11 @@ Beyond Stage 0's global `seq_id < 30%` & `TM < 0.50` check (`0/863` violations, 
   2. Emit native **Sensitivity Stratification** flags for `has_organic_cosolvent_in_pocket` (`4` `>= 25%`-coverage primary targets: `4E43`, `6FWB`, `3QWP`, `5C90`), `chain_breaks` (`3` loop-broken FBPase targets: `2FBP`, `5ET5`, `5LDZ`), `assembly_truncated`, `stripped_metal_or_cofactor`, and the `4/19` FBPase within-tier cluster in `tier1_dev` (`2FBP`, `2GQ1`, `5ET5`, `5LDZ`) — confirming winner rankings are not driven by crystal artifacts or single-family weighting.
   3. Cross-check any Rank-1 "false positive" on the `20` high-PDB-density proteins against `ASD2023`/UniProt multi-site records before counting it as a biophysical failure.
 
-### Phase 2 — Optional Surgical Manifest Revision Trigger (Strictly Gated)
+### Conditional Manifest Revision Trigger (Strictly Gated)
 
 A manifest revision BEFORE Stage 6 is **NOT warranted today** and may ONLY be triggered if Stage 1–2 empirical ablations prove that high-coverage organic-cosolvent cavities (`4E43`, `6FWB`, `3QWP`, `5C90`) or FBPase loop breaks (`2FBP`, `5ET5`, `5LDZ`) **reverse the primary winner ranking** between geometry-based and physics-based baselines. Any manifest revision MUST re-pass full independent verification and re-lock `manifest_hashes.json`.
 
-### Phase 3 — Stage 6 Large-Scale Generalizability Expansion Protocol (`N >= 150` Targets)
+### Stage 6 Large-Scale Generalizability Expansion Protocol (`N >= 150` Targets)
 
 To establish publication-grade external validity across the druggable proteome after Stage 5 quantum–classical synthesis, Stage 6 will construct an expanded **`v1.0` Generalizability Suite** adhering strictly to all **8 SOP Gates (`G-E1`–`G-E8`)**:
 
@@ -200,7 +200,7 @@ To establish publication-grade external validity across the druggable proteome a
 
 ## 5. Verified Literature Provenance (`16 / 16` Live-Verified DOIs)
 
-All methodological criteria in this SOP are grounded in `16` live-verified primary papers consolidated in [curated_literature_dataset.json](../../curation_outputs/curated_literature_dataset.json) (config: [litpipe_benchmark_design.yaml](../../configs/litpipe_benchmark_design.yaml)):
+All methodological criteria in this SOP are grounded in `16` live-verified primary papers cataloged in [references.bib](../references.bib):
 
 1. He et al. (2023), *Nucleic Acids Research* — **ASD2023**: [doi:10.1093/nar/gkad915](https://doi.org/10.1093/nar/gkad915)
 2. Huang et al. (2015), *Bioinformatics* — **ASBench**: [doi:10.1093/bioinformatics/btv169](https://doi.org/10.1093/bioinformatics/btv169)
