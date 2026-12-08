@@ -1,0 +1,58 @@
+name: Bug Report
+description: Report a bug in evalpipe, a core solver, benchmark hygiene, or documentation
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug. Please provide enough detail to reproduce the issue cleanly.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - "src/evalpipe (Evaluation Harness)"
+        - "src/allostery (Core Solvers)"
+        - "submissions (Solver Sandbox)"
+        - "data/benchmarks (Manifests / Structures)"
+        - "scripts / CI / Hygiene"
+        - "Documentation"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: Clearly describe the unexpected behavior and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal Reproducer
+      description: Exact CLI commands, Python snippet, or pytest command to reproduce.
+      placeholder: |
+        uv run pytest -v ...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, git commit SHA, and whether external `.tools/` binaries are involved.
+      placeholder: |
+        - OS: macOS / Linux
+        - Python: 3.11+
+        - Commit SHA:
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Verification Checks
+      options:
+        - label: I ran `make check-ci` locally and included any relevant error output above.
+          required: false
+        - label: I confirmed this report does not leak any holdout (`tier2b_holdout`) ground-truth details.
+          required: true

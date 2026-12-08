@@ -1,0 +1,50 @@
+name: Solver Proposal
+description: Propose a new classical, ML/DL, quantum, or hybrid allosteric site discovery solver
+title: "[Solver]: "
+labels: ["enhancement", "solver"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to propose a new discovery method for `submissions/` or promotion to `src/allostery/`.
+  - type: input
+    id: solver_name
+    attributes:
+      label: Proposed Solver Name & Target Domain
+      description: Use a permanent scientific name (e.g., `ctqw_propagator` under `src/allostery/quantum/`).
+      placeholder: "ctqw_propagator (quantum)"
+    validations:
+      required: true
+  - type: dropdown
+    id: track
+    attributes:
+      label: Evaluation Track
+      options:
+        - "Track A (Strict Canonical GraphBundle Parity: uses_custom_graph=False, uses_external_ml=False)"
+        - "Track B-Physics (Custom Graph / 3D Physics Representation: uses_external_ml=False)"
+        - "Track B-ML (Supervised ML / DL Model: uses_external_ml=True)"
+    validations:
+      required: true
+  - type: textarea
+    id: hypothesis
+    attributes:
+      label: Scientific Hypothesis & Literature Grounding
+      description: State the biophysical mechanism, primary paper(s) (cite keys in `docs/references.bib` if present), and why it should improve on current `tier1_dev` ceilings.
+    validations:
+      required: true
+  - type: textarea
+    id: fidelity_plan
+    attributes:
+      label: Day-1 Fidelity & Invariance Plan
+      description: How will you verify exact mathematical fidelity, `SE(3)` + permutation invariance, and `R1`/`R2`/`R3` resolution-tier behavior?
+    validations:
+      required: true
+  - type: checkboxes
+    id: compliance
+    attributes:
+      label: Protocol & Governance Compliance
+      options:
+        - label: Development and tuning will occur strictly on `tier1_dev` (zero holdout peeking).
+          required: true
+        - label: Any external binaries or heavy weights will stay in gitignored `.tools/` or `outputs/`, and unit tests will remain structure-free for `make check-ci`.
+          required: true

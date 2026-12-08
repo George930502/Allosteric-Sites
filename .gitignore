@@ -1,6 +1,7 @@
 # Environment & Python artifacts
 .env
 .venv/
+.tools/
 __pycache__/
 *.pyc
 .pytest_cache/
@@ -21,6 +22,13 @@ docs_zh/
 
 # Local internal QA & audit dossiers (never committed)
 .internal/
+
+# Personal local workflow tooling, reviews & literature crawlers
+.local/
+
+# Personal Antigravity coding-agent harness (auto-discovered locally; not shared via Git)
+.agents/
+src/*/AGENTS.md
 
 # Large fetchable structural files (restorable via scripts/fetch_structures.py)
 data/benchmarks/structures/*.cif

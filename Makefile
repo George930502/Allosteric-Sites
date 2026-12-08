@@ -1,4 +1,4 @@
-.PHONY: sync fetch-structures check-structures lint hygiene verify-manifests test test-unit demo-eval check-ci merge-curation check-all
+.PHONY: sync fetch-structures check-structures lint hygiene verify-manifests test test-unit demo-eval check-ci check-all
 
 sync:
 	uv sync --dev
@@ -22,7 +22,7 @@ test:
 	uv run pytest -v
 
 test-unit:
-	uv run pytest -v tests/litpipe tests/allostery
+	uv run pytest -v tests/evalpipe tests/allostery
 
 demo-eval:
 	mkdir -p outputs/demo
@@ -33,7 +33,4 @@ demo-eval:
 check-ci: lint verify-manifests hygiene
 	uv run pytest -v -m "not requires_structures" tests submissions
 
-merge-curation:
-	uv run python scripts/litpipe_merge_curation.py
-
-check-all: lint hygiene check-structures verify-manifests merge-curation test
+check-all: lint hygiene check-structures verify-manifests test
