@@ -32,10 +32,13 @@ def compute_pr_auc(
     scores: Sequence[float] | np.ndarray,
     labels: Sequence[int | bool] | np.ndarray,
 ) -> float:
-    """Compute exact tie-aware Area Under Precision-Recall Curve (Average Precision).
+    """Compute exact tie-averaged (expected-tie) Area Under Precision-Recall Curve.
 
-    Matches ``sklearn.metrics.average_precision_score`` (step-function integration
-    over unique descending score thresholds). Always returns a finite float in ``[0, 1]``.
+    Computes the closed-form expected Average Precision under uniform random
+    tie-breaking within each unique descending score block (Protocol v3.1, F-H5).
+    Matches ``sklearn.metrics.average_precision_score`` identically when scores
+    have no ties, has 0.0 permutation drift, and eliminates pessimistic step-function
+    bias on heavy zero-tied pocket solvers. Always returns a finite float in ``[0, 1]``.
     """
     s = _to_finite_1d(scores)
     y = _to_binary_1d(labels)
@@ -50,20 +53,37 @@ def compute_pr_auc(
     if n_pos == n:
         return 1.0
 
-    # Sort descending by score; group exact ties into a single threshold step.
+    # Sort descending by score; group exact ties into unique score blocks.
     order = np.argsort(-s, kind="mergesort")
     s_sorted = s[order]
     y_sorted = y[order]
 
-    # Identify end index of each unique score block.
-    distinct_mask = np.r_[np.flatnonzero(np.diff(s_sorted) != 0), n - 1]
-    tps = np.cumsum(y_sorted, dtype=np.float64)[distinct_mask]
-    fps = (distinct_mask + 1).astype(np.float64) - tps
+    block_ends = np.r_[np.flatnonzero(np.diff(s_sorted) != 0), n - 1]
+    block_starts = np.r_[0, block_ends[:-1] + 1]
+    cum_pos = np.cumsum(y_sorted, dtype=np.int64)
 
-    recalls = tps / float(n_pos)
-    precisions = tps / (tps + fps)
-    prev_recalls = np.r_[0.0, recalls[:-1]]
-    ap = float(np.sum((recalls - prev_recalls) * precisions))
+    ap_sum = 0.0
+    prev_tp = 0
+    prev_n = 0
+    for start, end in zip(block_starts.tolist(), block_ends.tolist(), strict=True):
+        n_b = end - start + 1
+        tp_end = int(cum_pos[end])
+        p_b = tp_end - prev_tp
+        if p_b > 0:
+            if n_b == 1:
+                ap_sum += float(prev_tp + 1) / float(prev_n + 1)
+            else:
+                j = np.arange(1, n_b + 1, dtype=np.float64)
+                expected_tp_at_j = (
+                    float(prev_tp) + 1.0 + (j - 1.0) * (float(p_b - 1) / float(n_b - 1))
+                )
+                ap_sum += (float(p_b) / float(n_b)) * float(
+                    np.sum(expected_tp_at_j / (float(prev_n) + j))
+                )
+        prev_tp = tp_end
+        prev_n = end + 1
+
+    ap = ap_sum / float(n_pos)
     return float(np.clip(ap, 0.0, 1.0)) if math.isfinite(ap) else 0.0
 
 
@@ -190,11 +210,16 @@ def evaluate_top5_hits(
     sites: Sequence[Any],
     true_residue_keys: Iterable[str],
     holo_ligand_atoms: np.ndarray | Sequence[Sequence[float]] | None = None,
+    *,
+    hit_ji_threshold: float = 0.25,
 ) -> dict[str, Any]:
     """Evaluate Top-5 projected sites against canonical ground-truth residues & optional holo ligand.
 
-    Atomic-holo-only metrics ``dca_min`` (<= 4.0 Å) and ``dcc_min`` (<= 10.0 Å) MUST
-    return ``None`` (N/A) whenever ``holo_ligand_atoms is None``.
+    Protocol v3.1 (F-H1): Primary hit indicators ``top1_hit``, ``top3_hit``, ``top5_hit``
+    require ``JI >= hit_ji_threshold`` (default ``0.25``), while ``top1_any_overlap``,
+    ``top3_any_overlap``, ``top5_any_overlap`` (``JI > 0``) are co-reported as explicit
+    diagnostics. Atomic-holo-only metrics ``dca_min`` (<= 4.0 Å) and ``dcc_min`` (<= 10.0 Å)
+    MUST return ``None`` (N/A) whenever ``holo_ligand_atoms is None``.
     """
     true_set = set(true_residue_keys)
     top_sites = list(sites)[:5]
@@ -238,6 +263,13 @@ def evaluate_top5_hits(
 
     return {
         "max_ji_top5": max_ji_top5,
+        "hit_ji_threshold": float(hit_ji_threshold),
+        "top1_hit": _hit(1, hit_ji_threshold, strict=False),
+        "top3_hit": _hit(3, hit_ji_threshold, strict=False),
+        "top5_hit": _hit(5, hit_ji_threshold, strict=False),
+        "top1_any_overlap": _hit(1, 0.0, strict=True),
+        "top3_any_overlap": _hit(3, 0.0, strict=True),
+        "top5_any_overlap": _hit(5, 0.0, strict=True),
         "top1_ji_gt_0": _hit(1, 0.0, strict=True),
         "top3_ji_gt_0": _hit(3, 0.0, strict=True),
         "top5_ji_gt_0": _hit(5, 0.0, strict=True),

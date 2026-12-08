@@ -918,8 +918,9 @@ def load_and_clean_structure(
             grouped[rkey] = entry
 
         xyz = np.asarray(a["xyz"], dtype=np.float64)
+        atom_name = "SD" if (comp == "MSE" and a["atom"] == "SE") else a["atom"]
         elem = "S" if (comp == "MSE" and a["element"] == "SE") else a["element"]
-        entry["heavy_atoms"].append((a["atom"], elem, xyz))
+        entry["heavy_atoms"].append((atom_name, elem, xyz))
         if a["atom"] == "CA":
             entry["ca_xyz"] = xyz
             entry["ca_b"] = a["b_factor"]
@@ -1148,7 +1149,7 @@ def build_structural_graph(
             },
         )
 
-    # --- Tier R2: Coarse-grained Cbeta/side-chain-centroid chemistry + backbone -3.0 ---
+    # --- Tier R2: Coarse-grained Cbeta/side-chain-centroid chemistry + backbone -1.5 ---
     if tier == ResolutionTier.R2:
         cb_dmat = np.linalg.norm(structure.cb_coords[:, None, :] - structure.cb_coords[None, :, :], axis=-1)
         cand_i, cand_j = np.where(np.triu((cb_dmat > 0.0) & (cb_dmat <= cb_cutoff_r2) & (~backbone_mask), k=1))
@@ -1162,7 +1163,7 @@ def build_structural_graph(
             noncovalent_mask[i, j] = True
             noncovalent_mask[j, i] = True
 
-        eps_matrix[backbone_mask] += -3.0
+        eps_matrix[backbone_mask] = -1.5
         nonzero = eps_matrix < 0.0
         eps_matrix[nonzero] = np.clip(eps_matrix[nonzero], -8.0, -0.05)
         weight_matrix[nonzero] = np.exp(-beta * eps_matrix[nonzero])
@@ -1212,8 +1213,10 @@ def build_structural_graph(
         cation_atoms.append(np.asarray(p_cat, dtype=np.float64) if p_cat else np.empty((0, 3)))
         ring_centroid.append(centroid)
 
-    # 1. Baseline Ca connectivity (<= 8.0 A)
-    geo_i, geo_j = np.where(np.triu((ca_dmat > 0.0) & (ca_dmat <= ca_cutoff_r1), k=1))
+    # 1. Baseline Ca connectivity (<= 8.0 A, strictly non-backbone to avoid double-counting)
+    geo_i, geo_j = np.where(
+        np.triu((ca_dmat > 0.0) & (ca_dmat <= ca_cutoff_r1) & (~backbone_mask), k=1)
+    )
     for i_np, j_np in zip(geo_i, geo_j):
         i, j = int(i_np), int(j_np)
         d = float(ca_dmat[i, j])
@@ -1221,8 +1224,8 @@ def build_structural_graph(
         eps_matrix[i, j] += e_base
         eps_matrix[j, i] += e_base
 
-    # 2. Covalent backbone (-3.0)
-    eps_matrix[backbone_mask] += -3.0
+    # 2. Covalent backbone (-1.5, harmonized with Tier R3)
+    eps_matrix[backbone_mask] = -1.5
 
     # 3. Heavy-atom physicochemical interactions
     hbond_edges = 0
@@ -1481,7 +1484,7 @@ def compute_preprocessing_covariates(
 def downgrade_structure_to_r3_synthetic(
     structure: CleanedStructure,
     *,
-    beta: float = 1.0,
+    beta: float = 0.5,
 ) -> tuple[CleanedStructure, GraphBundle]:
     """Downgrade an R1/R2 CleanedStructure to a synthetic Cα-only Tier R3 structure and graph (v0.3.0).
 

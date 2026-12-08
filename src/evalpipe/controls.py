@@ -323,6 +323,7 @@ def negative_control_2a_matched_surface_patches(
     n_bank: int = 20,
     max_bank_ji: float = 0.25,
     n_draws: int = 10000,
+    n_patch_draws: int | None = None,
     seed: int = 42,
 ) -> dict[str, Any]:
     """Universal Negative Control 2A: Geometry-independent matched surface patches (§6.2, v0.3.0).
@@ -667,6 +668,33 @@ def negative_control_2a_matched_surface_patches(
     z_score = float((obs_mean - null_mean) / null_sd) if null_sd > 1e-12 else 0.0
     p_emp = float((1 + int(np.sum(null_means >= obs_mean))) / (n_draws + 1))
 
+    # Contiguous surface-patch empirical permutation null (Protocol v3.1, F-H4):
+    # Samples random contiguous BFS patches of size |P_allo| from the exchangeable
+    # non-orthosteric surface pool (perm_pool_indices) so spatially autocorrelated
+    # sparse-zero pocket solvers recover nominal ~5% FPR instead of >4x over-rejection.
+    n_patch_null_draws = (
+        max(1, min(int(n_draws), 2000)) if n_patch_draws is None else max(1, int(n_patch_draws))
+    )
+    pool_adj, pool_dmat = _build_surface_adjacency(perm_pool_indices, dmat, contact_cutoff_A)
+    patch_rng = np.random.default_rng(seed + 2000)
+    patch_null_means = np.empty(n_patch_null_draws, dtype=float)
+    if k_perm >= m_pool:
+        patch_null_means[:] = float(np.mean(pool_scores))
+    else:
+        for draw_idx in range(n_patch_null_draws):
+            u_seed = int(patch_rng.integers(0, m_pool))
+            local_patch = _grow_bfs_patch_random(u_seed, k_perm, pool_adj, pool_dmat, patch_rng)
+            patch_null_means[draw_idx] = float(np.mean(pool_scores[local_patch]))
+
+    patch_null_mean = float(np.mean(patch_null_means))
+    patch_null_sd = float(np.std(patch_null_means, ddof=1)) if n_patch_null_draws > 1 else 0.0
+    patch_z_score = (
+        float((obs_mean - patch_null_mean) / patch_null_sd) if patch_null_sd > 1e-12 else 0.0
+    )
+    p_emp_contiguous = float(
+        (1 + int(np.sum(patch_null_means >= obs_mean))) / (n_patch_null_draws + 1)
+    )
+
     # Verify max pairwise JI in the emitted bank.
     max_observed_ji = 0.0
     for i in range(len(bank_sets)):
@@ -680,6 +708,11 @@ def negative_control_2a_matched_surface_patches(
         "null_sd": null_sd,
         "z_score": z_score,
         "p_empirical": p_emp,
+        "patch_null_mean": patch_null_mean,
+        "patch_null_sd": patch_null_sd,
+        "patch_z_score": patch_z_score,
+        "p_empirical_contiguous_patch": p_emp_contiguous,
+        "n_patch_null_draws": int(n_patch_null_draws),
         "mwu_primary_method": "residue_level",
         "mwu_p_greater": _safe_pvalue(mwu_res_gt.pvalue),
         "mwu_p_two_sided": _safe_pvalue(mwu_res_two.pvalue),

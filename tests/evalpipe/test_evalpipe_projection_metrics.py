@@ -32,6 +32,7 @@ from evalpipe.projection import (
     detect_elongated_coiled_coil,
     project_cleaned_structure,
     project_raw_scores_to_residues,
+    project_to_top5_sites,
 )
 
 STRUCT_DIR = Path(__file__).resolve().parents[2] / "data" / "structures"
@@ -729,3 +730,135 @@ def test_regression_f14_projection_and_metrics_permutation_invariance() -> None:
         # Check CFB scores mapped back to original order match to machine precision
         perm_cfb_mapped = np.array(perm_val["axis4"]["cfb_scores"])[inv_perm]
         np.testing.assert_allclose(perm_cfb_mapped, base_val["axis4"]["cfb_scores"], atol=1e-12)
+
+def _make_sphere_points(n: int, radius: float = 20.0) -> np.ndarray:
+    """Deterministic Fibonacci sphere points in 3D."""
+    idx = np.arange(n, dtype=np.float64)
+    phi = math.pi * (3.0 - math.sqrt(5.0))
+    y = 1.0 - (idx / max(1, n - 1)) * 2.0
+    r = np.sqrt(np.maximum(0.0, 1.0 - y * y))
+    theta = phi * idx
+    x = np.cos(theta) * r
+    z = np.sin(theta) * r
+    return np.column_stack([x, y, z]) * radius
+
+
+
+def test_fh1_evaluate_top5_hits_ji_threshold_and_any_overlap() -> None:
+    """F-H1: Primary Top-1/3/5 hit requires JI >= 0.25 while co-reporting JI > 0 any_overlap."""
+    true_keys = [f"A:{i}" for i in range(1, 11)]  # 10 residues
+    # Site 1: 1-residue overlap out of 10+9-1=18 union -> JI = 1/18 = 0.0556 (>0, <0.25)
+    site_low = ProjectedSite(
+        rank=1,
+        score=0.9,
+        centroid_xyz=(0.0, 0.0, 0.0),
+        residue_keys=["A:1"] + [f"B:{i}" for i in range(1, 9)],
+        n_residues=9,
+        max_diameter_A=10.0,
+    )
+    # Site 2: 3-residue overlap out of 10+5-3=12 union -> JI = 3/12 = 0.25 (>= 0.25)
+    site_exact = ProjectedSite(
+        rank=2,
+        score=0.8,
+        centroid_xyz=(15.0, 0.0, 0.0),
+        residue_keys=["A:1", "A:2", "A:3", "B:10", "B:11"],
+        n_residues=5,
+        max_diameter_A=8.0,
+    )
+
+    res_low = evaluate_top5_hits([site_low], true_keys)
+    assert res_low["hit_ji_threshold"] == pytest.approx(0.25)
+    assert res_low["top1_hit"] is False
+    assert res_low["top5_hit"] is False
+    assert res_low["top1_any_overlap"] is True
+    assert res_low["top5_any_overlap"] is True
+
+    res_both = evaluate_top5_hits([site_low, site_exact], true_keys)
+    assert res_both["top1_hit"] is False
+    assert res_both["top1_any_overlap"] is True
+    assert res_both["top3_hit"] is True
+    assert res_both["top5_hit"] is True
+    assert res_both["max_ji_top5"] == pytest.approx(0.25)
+
+    res_custom = evaluate_top5_hits([site_low], true_keys, hit_ji_threshold=0.05)
+    assert res_custom["top1_hit"] is True
+
+
+
+def test_fh1_fh5_sparse_zero_projection_no_zero_admission_no_chain_a_bias() -> None:
+    """F-H1/F-H5: Sparse non-negative scores (>=50% zeros) cap k_cand at n_positive and exclude zeros."""
+    n_chain = 100
+    n = 2 * n_chain
+    coords = _make_sphere_points(n, radius=24.0)
+    keys = [f"A:{i + 1}" for i in range(n_chain)] + [f"B:{i + 1}" for i in range(n_chain)]
+
+    # Place a single localized positive pocket of 12 residues exclusively on Chain B (94% zeros).
+    scores = np.zeros(n, dtype=np.float64)
+    seed_b = n_chain + 20
+    d_from_seed = np.linalg.norm(coords[n_chain:] - coords[seed_b], axis=1)
+    pocket_b = n_chain + np.argsort(d_from_seed)[:12]
+    scores[pocket_b] = np.linspace(1.0, 2.5, 12)
+
+    proj = project_to_top5_sites(
+        scores=scores,
+        ca_coords=coords,
+        residue_keys=keys,
+        ortho_indices=[0, 1, 2],
+    )
+    assert proj.k_cand == 12
+    assert len(proj.sites) >= 1
+    for site in proj.sites:
+        assert all(k.startswith("B:") for k in site.residue_keys)
+        for k in site.residue_keys:
+            idx = keys.index(k)
+            assert scores[idx] > 0.0
+
+    # Permutation invariance must remain exact.
+    rng = np.random.default_rng(123)
+    perm = rng.permutation(n)
+    proj_perm = project_to_top5_sites(
+        scores=scores[perm],
+        ca_coords=coords[perm],
+        residue_keys=[keys[int(i)] for i in perm],
+        ortho_indices=[int(np.where(perm == i)[0][0]) for i in (0, 1, 2)],
+    )
+    assert proj_perm.k_cand == proj.k_cand
+    assert [s.residue_keys for s in proj_perm.sites] == [s.residue_keys for s in proj.sites]
+
+
+
+def test_fh5_exact_tie_averaged_pr_auc() -> None:
+    """F-H5: compute_pr_auc is exact expected-tie AP with 0.0 permutation drift."""
+    # 1. Exact analytical check: P=2, N=4 all tied -> exact 49/72
+    assert compute_pr_auc([0.0, 0.0, 0.0, 0.0], [1, 1, 0, 0]) == pytest.approx(49.0 / 72.0, abs=1e-12)
+
+    # 2. Untied scores match standard AP exactly
+    scores_untied = [0.9, 0.8, 0.7, 0.6, 0.5]
+    labels_untied = [1, 0, 1, 0, 0]
+    assert compute_pr_auc(scores_untied, labels_untied) == pytest.approx((1.0 + 2.0 / 3.0) / 2.0, abs=1e-12)
+
+    # 3. Heavy 90%-zero ties: matches Monte Carlo random tie-breaking & 0.0 permutation drift
+    rng = np.random.default_rng(42)
+    n = 200
+    labels = np.zeros(n, dtype=int)
+    labels[:10] = 1
+    scores = np.zeros(n, dtype=float)
+    scores[:4] = [0.9, 0.7, 0.5, 0.3]  # 4 positives non-zero, 6 positives tied at 0.0
+    scores[10:20] = np.linspace(0.85, 0.1, 10)  # 10 negatives non-zero, 180 negatives tied at 0.0
+
+    exact_ap = compute_pr_auc(scores, labels)
+    # Verify 0.0 permutation drift across 20 random permutations
+    for _ in range(20):
+        p = rng.permutation(n)
+        assert compute_pr_auc(scores[p], labels[p]) == exact_ap
+
+    # Verify agreement with Monte Carlo uniform random tie-breaking
+    mc_vals = []
+    for _ in range(2000):
+        jitter = scores + rng.uniform(-1e-9, 1e-9, size=n)
+        order = np.argsort(-jitter)
+        y_ord = labels[order]
+        pos_ranks = np.flatnonzero(y_ord == 1) + 1
+        mc_vals.append(float(np.mean(np.arange(1, len(pos_ranks) + 1) / pos_ranks)))
+    assert exact_ap == pytest.approx(float(np.mean(mc_vals)), abs=0.003)
+

@@ -82,6 +82,159 @@ def _pair_subset_summary(
     }
 
 
+def _cluster_collapsed_paired_comparison(
+    pairs: list[tuple[TargetEvalRecord, TargetEvalRecord]],
+    *,
+    n_resamples: int,
+    seed: int,
+) -> dict[str, Any]:
+    """Protocol v3.1 (F-H4): Family-cluster-collapsed paired comparison (N_eff=16 on tier1_dev)."""
+    if not pairs:
+        return {
+            "n_clusters": 0,
+            "n_paired_targets": 0,
+            "multi_member_clusters": {},
+            "mean_pr_auc_baseline": None,
+            "mean_pr_auc_candidate": None,
+            "delta_pr_auc": None,
+            "mean_auroc_baseline": None,
+            "mean_auroc_candidate": None,
+            "delta_auroc": None,
+            "mean_max_ji_top5_baseline": None,
+            "mean_max_ji_top5_candidate": None,
+            "delta_max_ji_top5": None,
+            "top5_hit_rate_baseline": None,
+            "top5_hit_rate_candidate": None,
+            "delta_top5_hit_rate": None,
+            "neutral_superiority_gate": None,
+        }
+
+    clusters: dict[str, list[tuple[TargetEvalRecord, TargetEvalRecord]]] = {}
+    for b, c in pairs:
+        cid = str(b.covariates.get("homolog_cluster") or b.target_id)
+        clusters.setdefault(cid, []).append((b, c))
+
+    c_pr_b: list[float] = []
+    c_pr_c: list[float] = []
+    c_au_b: list[float] = []
+    c_au_c: list[float] = []
+    c_ji_b: list[float] = []
+    c_ji_c: list[float] = []
+    c_hit_b: list[float] = []
+    c_hit_c: list[float] = []
+    c_pi: list[float] = []
+    c_ndist: list[float] = []
+    c_strata: list[str] = []
+
+    for members in clusters.values():
+        c_pr_b.append(float(np.mean([float(b.pr_auc or 0.0) for b, _ in members])))
+        c_pr_c.append(float(np.mean([float(c.pr_auc or 0.0) for _, c in members])))
+        c_au_b.append(
+            float(np.mean([float(b.auroc if b.auroc is not None else 0.5) for b, _ in members]))
+        )
+        c_au_c.append(
+            float(np.mean([float(c.auroc if c.auroc is not None else 0.5) for _, c in members]))
+        )
+        c_ji_b.append(float(np.mean([float(b.max_ji_top5 or 0.0) for b, _ in members])))
+        c_ji_c.append(float(np.mean([float(c.max_ji_top5 or 0.0) for _, c in members])))
+        c_hit_b.append(float(np.mean([1.0 if b.top5_hit else 0.0 for b, _ in members])))
+        c_hit_c.append(float(np.mean([1.0 if c.top5_hit else 0.0 for _, c in members])))
+        c_pi.append(
+            float(
+                np.mean(
+                    [
+                        float(b.pi_p if b.pi_p is not None and b.pi_p > 0.0 else 1e-4)
+                        for b, _ in members
+                    ]
+                )
+            )
+        )
+        c_ndist.append(float(np.mean([float(max(1, b.n_distal_eligible)) for b, _ in members])))
+        c_strata.append(members[0][0].stratum)
+
+    pr_b_arr = np.asarray(c_pr_b, dtype=np.float64)
+    pr_c_arr = np.asarray(c_pr_c, dtype=np.float64)
+    au_b_arr = np.asarray(c_au_b, dtype=np.float64)
+    au_c_arr = np.asarray(c_au_c, dtype=np.float64)
+    ji_b_arr = np.asarray(c_ji_b, dtype=np.float64)
+    ji_c_arr = np.asarray(c_ji_c, dtype=np.float64)
+    hit_b_arr = np.asarray(c_hit_b, dtype=np.float64)
+    hit_c_arr = np.asarray(c_hit_c, dtype=np.float64)
+
+    gate_collapsed = (
+        evaluate_neutral_superiority_gate(
+            pr_c_arr,
+            pr_b_arr,
+            au_c_arr,
+            au_b_arr,
+            np.asarray(c_pi, dtype=np.float64),
+            np.asarray(c_ndist, dtype=np.float64),
+            strata=c_strata,
+            n_resamples=n_resamples,
+            seed=seed,
+        )
+        if len(clusters) >= 2
+        else None
+    )
+
+    return {
+        "n_clusters": len(clusters),
+        "n_paired_targets": len(pairs),
+        "multi_member_clusters": {
+            cid: len(members) for cid, members in clusters.items() if len(members) > 1
+        },
+        "mean_pr_auc_baseline": float(np.mean(pr_b_arr)),
+        "mean_pr_auc_candidate": float(np.mean(pr_c_arr)),
+        "delta_pr_auc": float(np.mean(pr_c_arr - pr_b_arr)),
+        "mean_auroc_baseline": float(np.mean(au_b_arr)),
+        "mean_auroc_candidate": float(np.mean(au_c_arr)),
+        "delta_auroc": float(np.mean(au_c_arr - au_b_arr)),
+        "mean_max_ji_top5_baseline": float(np.mean(ji_b_arr)),
+        "mean_max_ji_top5_candidate": float(np.mean(ji_c_arr)),
+        "delta_max_ji_top5": float(np.mean(ji_c_arr - ji_b_arr)),
+        "top5_hit_rate_baseline": float(np.mean(hit_b_arr)),
+        "top5_hit_rate_candidate": float(np.mean(hit_c_arr)),
+        "delta_top5_hit_rate": float(np.mean(hit_c_arr - hit_b_arr)),
+        "neutral_superiority_gate": gate_collapsed,
+    }
+
+
+def _format_track_label(
+    track: str,
+    uses_external_ml: bool,
+    paradigm: str | None = None,
+) -> str:
+    """Render a clear Track label distinguishing Track B physics vs. ML/DL solvers."""
+    if track == "B":
+        return "B (ML)" if (uses_external_ml or paradigm == "ml_dl") else "B (Physics)"
+    return track
+
+
+def _records_subset_rates(recs: list[TargetEvalRecord]) -> dict[str, Any]:
+    """Compute summary metrics over a selected subset of non-blind records."""
+    if not recs:
+        return {
+            "mean_pr_auc": None,
+            "mean_auroc": None,
+            "mean_max_ji_top5": None,
+            "top5_hit_rate": None,
+            "top5_any_overlap_rate": None,
+            "n_failed": 0,
+        }
+    return {
+        "mean_pr_auc": float(np.mean([float(r.pr_auc or 0.0) for r in recs])),
+        "mean_auroc": float(
+            np.mean([float(r.auroc if r.auroc is not None else 0.5) for r in recs])
+        ),
+        "mean_max_ji_top5": float(np.mean([float(r.max_ji_top5 or 0.0) for r in recs])),
+        "top5_hit_rate": float(np.mean([1.0 if r.top5_hit else 0.0 for r in recs])),
+        "top5_any_overlap_rate": float(
+            np.mean([1.0 if r.top5_any_overlap else 0.0 for r in recs])
+        ),
+        "n_failed": sum(1 for r in recs if r.status == "failed"),
+    }
+
+
 def _track_parity(
     base_track: str,
     cand_track: str,
@@ -99,6 +252,8 @@ def compare_runs(
     baseline_path: str | Path,
     candidate_paths: Sequence[str | Path],
     *,
+    target_ids: Sequence[str] | None = None,
+    exclude_targets: Sequence[str] | None = None,
     out_md: str | Path | None = None,
     out_json: str | Path | None = None,
     n_resamples: int = 2000,
@@ -139,22 +294,81 @@ def compare_runs(
                 f"candidate eval_mode='{cand.eval_mode}' ({cand_p})."
             )
 
-    base_overall = baseline.aggregate_summary.get("overall", {})
+    subset_active = (target_ids is not None) or (exclude_targets is not None)
+    base_non_blind = [r for r in baseline.records if r.stratum != "blind"]
+    selected_id_set: set[str] | None = None
+    target_subset_applied: dict[str, Any] | None = None
+    selected_base_records = base_non_blind
+
+    if subset_active:
+        include_set = (
+            {str(t).strip() for t in target_ids if str(t).strip()}
+            if target_ids is not None
+            else None
+        )
+        exclude_set = (
+            {str(t).strip() for t in exclude_targets if str(t).strip()}
+            if exclude_targets is not None
+            else set()
+        )
+        all_base_ids = {r.target_id for r in baseline.records}
+        if include_set is not None:
+            unknown_ids = sorted(include_set - all_base_ids)
+            if unknown_ids:
+                raise ValueError(
+                    f"Unknown target_ids not found in baseline report: {unknown_ids[:5]}"
+                )
+        selected_base_records = [
+            r
+            for r in base_non_blind
+            if (include_set is None or r.target_id in include_set)
+            and r.target_id not in exclude_set
+        ]
+        selected_ids = [r.target_id for r in selected_base_records]
+        if not selected_ids:
+            raise ValueError(
+                "Target subset filter selected 0 non-blind targets for comparison."
+            )
+        selected_id_set = set(selected_ids)
+        excluded_ids = [
+            r.target_id for r in base_non_blind if r.target_id not in selected_id_set
+        ]
+        target_subset_applied = {
+            "n_selected": len(selected_ids),
+            "target_ids": selected_ids,
+            "excluded_ids": excluded_ids,
+        }
+
+    base_overall = (
+        _records_subset_rates(selected_base_records)
+        if subset_active
+        else baseline.aggregate_summary.get("overall", {})
+    )
+    base_meta = baseline.solver_metadata
     leaderboard: list[dict[str, Any]] = [
         {
             "role": "baseline",
-            "solver_name": baseline.solver_metadata.solver_name,
-            "family": baseline.solver_metadata.family,
-            "paradigm": baseline.solver_metadata.paradigm,
-            "track": baseline.solver_metadata.track,
+            "solver_name": base_meta.solver_name,
+            "family": base_meta.family,
+            "paradigm": base_meta.paradigm,
+            "track": base_meta.track,
+            "track_label": _format_track_label(
+                base_meta.track, base_meta.uses_external_ml, base_meta.paradigm
+            ),
+            "uses_external_ml": base_meta.uses_external_ml,
+            "training_source": base_meta.training_source,
             "mean_pr_auc": base_overall.get("mean_pr_auc"),
             "mean_auroc": base_overall.get("mean_auroc"),
             "mean_max_ji_top5": base_overall.get("mean_max_ji_top5"),
+            "top5_hit_rate": base_overall.get("top5_hit_rate"),
+            "top5_any_overlap_rate": base_overall.get("top5_any_overlap_rate"),
             "delta_pr_auc": 0.0,
             "delta_auroc": 0.0,
             "delta_max_ji_top5": 0.0,
-            "n_failed": baseline.n_failed,
-            "parity_status": f"same_track_{baseline.solver_metadata.track}",
+            "n_failed": (
+                base_overall["n_failed"] if subset_active else baseline.n_failed
+            ),
+            "parity_status": f"same_track_{base_meta.track}",
             "verdict": "BASELINE",
         }
     ]
@@ -162,6 +376,8 @@ def compare_runs(
     comparisons: list[PairwiseComparisonResult] = []
     for idx, cand in enumerate(candidates):
         pairs = _extract_paired_records(baseline, cand)
+        if selected_id_set is not None:
+            pairs = [(b, c) for b, c in pairs if b.target_id in selected_id_set]
         if not pairs:
             raise ValueError(
                 f"No non-blind paired targets available to compare '{cand.solver_metadata.solver_name}'."
@@ -229,6 +445,11 @@ def compare_runs(
                 [p for p in pairs if p[0].covariates.get("homolog_cluster") == "FBPase_class1"]
             ),
         }
+        cluster_collapsed_summary = _cluster_collapsed_paired_comparison(
+            pairs,
+            n_resamples=n_resamples,
+            seed=seed + idx * 1000 + 500,
+        )
 
         comp = PairwiseComparisonResult(
             baseline_name=baseline.solver_metadata.solver_name,
@@ -251,23 +472,39 @@ def compare_runs(
             verdict=verdict,
             stratum_summary=stratum_summary,
             covariate_summary=covariate_summary,
+            cluster_collapsed_summary=cluster_collapsed_summary,
         )
         comparisons.append(comp)
 
+        cand_overall = (
+            _records_subset_rates([c for _, c in pairs])
+            if subset_active
+            else cand.aggregate_summary.get("overall", {})
+        )
+        cand_meta = cand.solver_metadata
         leaderboard.append(
             {
                 "role": "candidate",
-                "solver_name": cand.solver_metadata.solver_name,
-                "family": cand.solver_metadata.family,
-                "paradigm": cand.solver_metadata.paradigm,
-                "track": cand.solver_metadata.track,
+                "solver_name": cand_meta.solver_name,
+                "family": cand_meta.family,
+                "paradigm": cand_meta.paradigm,
+                "track": cand_meta.track,
+                "track_label": _format_track_label(
+                    cand_meta.track, cand_meta.uses_external_ml, cand_meta.paradigm
+                ),
+                "uses_external_ml": cand_meta.uses_external_ml,
+                "training_source": cand_meta.training_source,
                 "mean_pr_auc": comp.mean_pr_auc_candidate,
                 "mean_auroc": comp.mean_auroc_candidate,
                 "mean_max_ji_top5": comp.mean_max_ji_top5_candidate,
+                "top5_hit_rate": cand_overall.get("top5_hit_rate"),
+                "top5_any_overlap_rate": cand_overall.get("top5_any_overlap_rate"),
                 "delta_pr_auc": comp.delta_pr_auc,
                 "delta_auroc": comp.delta_auroc,
                 "delta_max_ji_top5": comp.delta_max_ji_top5,
-                "n_failed": cand.n_failed,
+                "n_failed": (
+                    cand_overall["n_failed"] if subset_active else cand.n_failed
+                ),
                 "parity_status": comp.parity_status,
                 "verdict": comp.verdict,
             }
@@ -281,6 +518,7 @@ def compare_runs(
         manifest_sha256=baseline.manifest_sha256,
         baseline_path=str(base_p),
         candidate_paths=[str(p) for p in cand_ps],
+        target_subset_applied=target_subset_applied,
         leaderboard=leaderboard,
         comparisons=comparisons,
     )
@@ -306,10 +544,15 @@ def _fmt_float(val: float | None, signed: bool = False) -> str:
 
 def render_comparison_rich_table(report: ComparisonReport) -> Table:
     """Build a Rich terminal table summarizing the comparison leaderboard."""
+    subset_suffix = (
+        f", subset={report.target_subset_applied['n_selected']}"
+        if report.target_subset_applied is not None
+        else ""
+    )
     table = Table(
         title=(
             f"evalpipe v{report.harness_version} Comparison Leaderboard — "
-            f"tier={report.tier}, mode={report.eval_mode}"
+            f"tier={report.tier}, mode={report.eval_mode}{subset_suffix}"
         )
     )
     table.add_column("Solver", style="bold")
@@ -334,9 +577,17 @@ def render_comparison_rich_table(report: ComparisonReport) -> Table:
         else:
             v_str = "[red]NOT_SUPERIOR[/red]"
 
+        track_display = str(
+            row.get("track_label")
+            or _format_track_label(
+                str(row["track"]),
+                bool(row.get("uses_external_ml", False)),
+                row.get("paradigm"),
+            )
+        )
         table.add_row(
             str(row["solver_name"]),
-            str(row["track"]),
+            track_display,
             _fmt_float(row["mean_pr_auc"]),
             _fmt_float(row["delta_pr_auc"], signed=True),
             _fmt_float(row["mean_auroc"]),
@@ -358,15 +609,33 @@ def render_comparison_markdown(report: ComparisonReport) -> str:
         f"- **Eval Mode:** `{report.eval_mode}`",
         f"- **Manifest SHA-256:** `{report.manifest_sha256}`",
         f"- **Timestamp (UTC):** `{report.timestamp_utc}`",
-        "",
-        "## Leaderboard",
-        "",
-        "| Solver | Track | PR-AUC | ΔPR-AUC | AUROC | ΔAUROC | max-JI@Top-5 | Δmax-JI@Top-5 | Failed | Parity | Verdict |",
-        "| --- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |",
     ]
-    for row in report.leaderboard:
+    if report.target_subset_applied is not None:
+        n_sel = report.target_subset_applied.get("n_selected", 0)
+        n_exc = len(report.target_subset_applied.get("excluded_ids", []))
         lines.append(
-            f"| `{row['solver_name']}` | {row['track']} | "
+            f"- **Target Subset:** `n_selected={n_sel}` (`{n_exc}` excluded)"
+        )
+    lines.extend(
+        [
+            "",
+            "## Leaderboard",
+            "",
+            "| Solver | Track | PR-AUC | ΔPR-AUC | AUROC | ΔAUROC | max-JI@Top-5 | Δmax-JI@Top-5 | Failed | Parity | Verdict |",
+            "| --- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |",
+        ]
+    )
+    for row in report.leaderboard:
+        track_display = str(
+            row.get("track_label")
+            or _format_track_label(
+                str(row["track"]),
+                bool(row.get("uses_external_ml", False)),
+                row.get("paradigm"),
+            )
+        )
+        lines.append(
+            f"| `{row['solver_name']}` | {track_display} | "
             f"{_fmt_float(row['mean_pr_auc'])} | {_fmt_float(row['delta_pr_auc'], signed=True)} | "
             f"{_fmt_float(row['mean_auroc'])} | {_fmt_float(row['delta_auroc'], signed=True)} | "
             f"{_fmt_float(row['mean_max_ji_top5'])} | {_fmt_float(row['delta_max_ji_top5'], signed=True)} | "
@@ -400,6 +669,24 @@ def render_comparison_markdown(report: ComparisonReport) -> str:
                 f"{_fmt_float(s_data['mean_auroc_baseline'])} | {_fmt_float(s_data['mean_auroc_candidate'])} | "
                 f"{_fmt_float(s_data['delta_auroc'], signed=True)} | "
                 f"{_fmt_float(s_data['delta_max_ji_top5'], signed=True)} |"
+            )
+
+        cc = comp.cluster_collapsed_summary
+        if cc and cc.get("n_clusters", 0) > 0:
+            cc_gate = cc.get("neutral_superiority_gate") or {}
+            lines.extend(
+                [
+                    "",
+                    "### Family-Cluster-Collapsed Summary",
+                    "",
+                    f"- **Effective Clusters (`N_eff`):** `{cc['n_clusters']}` "
+                    f"(from `n={cc['n_paired_targets']}`; multi-member: `{cc.get('multi_member_clusters', {})}`)",
+                    f"- **Cluster-Collapsed ΔPR-AUC:** `{_fmt_float(cc.get('delta_pr_auc'), signed=True)}` "
+                    f"(base `{_fmt_float(cc.get('mean_pr_auc_baseline'))}` → cand `{_fmt_float(cc.get('mean_pr_auc_candidate'))}`), "
+                    f"**ΔAUROC:** `{_fmt_float(cc.get('delta_auroc'), signed=True)}`, "
+                    f"**Δmax-JI@Top-5:** `{_fmt_float(cc.get('delta_max_ji_top5'), signed=True)}`, "
+                    f"**Gate Passed:** `{cc_gate.get('passed')}`",
+                ]
             )
 
         lines.extend(

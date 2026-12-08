@@ -1,7 +1,7 @@
 """End-to-end solver evaluation runner, cross-environment export/import, and scaffolding.
 
 Architectural invariant:
-- ``evalpipe`` NEVER statically imports ``allostery``, ``litpipe``, or ``submissions``.
+- ``evalpipe`` NEVER statically imports ``allostery`` or ``submissions``.
 - Solvers are loaded dynamically via ``importlib`` from ``path/to/file.py:ClassName``
   or ``pkg.module:ClassName`` specs.
 - Zero ground-truth leakage: solvers receive ONLY cleaned apo ``CleanedStructure``,
@@ -59,7 +59,7 @@ from evalpipe.metrics import (
 from evalpipe.models import BenchmarkEntry, TierManifest
 from evalpipe.projection import build_surface_and_distal_mask, project_cleaned_structure
 
-HARNESS_VERSION: str = "0.1.0"
+HARNESS_VERSION: str = "0.2.1"
 
 MANIFEST_REL_PATHS: dict[str, str] = {
     "tier1_dev": "data/benchmarks/tier1_dev.json",
@@ -279,6 +279,11 @@ def _summarize_control2a(raw: dict[str, Any]) -> dict[str, Any]:
         "null_sd",
         "z_score",
         "p_empirical",
+        "patch_null_mean",
+        "patch_null_sd",
+        "patch_z_score",
+        "p_empirical_contiguous_patch",
+        "n_patch_null_draws",
         "mwu_primary_method",
         "mwu_p_greater",
         "mwu_p_two_sided",
@@ -350,46 +355,63 @@ def _run_full_mode_nulls(
         except Exception:
             return 0.0
 
-    # N1: Maslov-Sneppen degree-preserving rewiring
-    n1_mats = null_n1_maslov_sneppen(
-        graph.weight_matrix,
-        graph.backbone_mask,
-        n_replicates=n_replicates,
-        swaps_per_edge=2,
-        seed=seed,
+    # Protocol v3.1 (F-H2): Run canonical GraphBundle nulls N1/N2 ONLY for live solvers
+    # that actually consume GraphBundle (not custom-graph Track B or sanity controls).
+    run_graph_nulls = (
+        solver is not None
+        and (not solver.metadata.uses_custom_graph)
+        and (solver.metadata.paradigm != "sanity_control")
     )
-    n1_pr_aucs: list[float] = []
-    for w_rep in n1_mats:
-        g_rep = dataclasses.replace(graph, weight_matrix=w_rep)
-        val = _score_null_pr_auc(g_rep, entry.orthosteric_residues)
-        if val is not None:
-            n1_pr_aucs.append(val)
-    nulls_out["N1_maslov_sneppen"] = {
-        "n_replicates": len(n1_mats),
-        "mean_pr_auc": float(np.mean(n1_pr_aucs)) if n1_pr_aucs else None,
-        "evaluated": bool(n1_pr_aucs),
-    }
+    if not run_graph_nulls:
+        na_null = {
+            "n_replicates": 0,
+            "mean_pr_auc": None,
+            "evaluated": False,
+            "not_applicable_reason": "ignores canonical GraphBundle",
+        }
+        nulls_out["N1_maslov_sneppen"] = dict(na_null)
+        nulls_out["N2_distance_shell_shuffle"] = dict(na_null)
+    else:
+        # N1: Maslov-Sneppen degree-preserving rewiring
+        n1_mats = null_n1_maslov_sneppen(
+            graph.weight_matrix,
+            graph.backbone_mask,
+            n_replicates=n_replicates,
+            swaps_per_edge=2,
+            seed=seed,
+        )
+        n1_pr_aucs: list[float] = []
+        for w_rep in n1_mats:
+            g_rep = dataclasses.replace(graph, weight_matrix=w_rep)
+            val = _score_null_pr_auc(g_rep, entry.orthosteric_residues)
+            if val is not None:
+                n1_pr_aucs.append(val)
+        nulls_out["N1_maslov_sneppen"] = {
+            "n_replicates": len(n1_mats),
+            "mean_pr_auc": float(np.mean(n1_pr_aucs)) if n1_pr_aucs else None,
+            "evaluated": bool(n1_pr_aucs),
+        }
 
-    # N2: Distance-shell weight shuffle
-    n2_mats = null_n2_distance_shell_shuffle(
-        graph.weight_matrix,
-        structure.ca_dmat,
-        graph.backbone_mask,
-        shell_width=1.0,
-        n_replicates=n_replicates,
-        seed=seed + 100,
-    )
-    n2_pr_aucs: list[float] = []
-    for w_rep in n2_mats:
-        g_rep = dataclasses.replace(graph, weight_matrix=w_rep)
-        val = _score_null_pr_auc(g_rep, entry.orthosteric_residues)
-        if val is not None:
-            n2_pr_aucs.append(val)
-    nulls_out["N2_distance_shell_shuffle"] = {
-        "n_replicates": len(n2_mats),
-        "mean_pr_auc": float(np.mean(n2_pr_aucs)) if n2_pr_aucs else None,
-        "evaluated": bool(n2_pr_aucs),
-    }
+        # N2: Distance-shell weight shuffle
+        n2_mats = null_n2_distance_shell_shuffle(
+            graph.weight_matrix,
+            structure.ca_dmat,
+            graph.backbone_mask,
+            shell_width=1.0,
+            n_replicates=n_replicates,
+            seed=seed + 100,
+        )
+        n2_pr_aucs: list[float] = []
+        for w_rep in n2_mats:
+            g_rep = dataclasses.replace(graph, weight_matrix=w_rep)
+            val = _score_null_pr_auc(g_rep, entry.orthosteric_residues)
+            if val is not None:
+                n2_pr_aucs.append(val)
+        nulls_out["N2_distance_shell_shuffle"] = {
+            "n_replicates": len(n2_mats),
+            "mean_pr_auc": float(np.mean(n2_pr_aucs)) if n2_pr_aucs else None,
+            "evaluated": bool(n2_pr_aucs),
+        }
 
     # N4: Random-seed patches (only when orthosteric-seeded)
     uses_seed = solver.metadata.uses_orthosteric_seed if solver is not None else False
@@ -458,7 +480,9 @@ def _evaluate_single_target(
     )
 
     # Pre-compute distal mask & prevalence so even failed targets keep denominator metadata.
-    _, _, distal_mask_arr = build_surface_and_distal_mask(
+    # Protocol v3.1 (F-H6): unpack distal_mask_arr (matching proj.distal_mask scored below)
+    # and log surface-eligible count separately in covariates.
+    distal_mask_arr, _, eligible_mask_arr = build_surface_and_distal_mask(
         structure.ca_coords,
         structure.heavy_atoms_by_idx,
         structure.rsasa_array,
@@ -466,6 +490,7 @@ def _evaluate_single_target(
         ortho_idx,
     )
     n_distal_eligible = int(np.sum(distal_mask_arr))
+    covariates["n_surface_eligible"] = int(np.sum(eligible_mask_arr))
     allo_set = set(allo_keys)
     labels_all = np.asarray([1 if r.key in allo_set else 0 for r in structure.residues], dtype=int)
     n_allo_distal = int(np.sum(labels_all[distal_mask_arr])) if not is_blind else 0
@@ -507,6 +532,9 @@ def _evaluate_single_target(
             top1_hit=None if is_blind else False,
             top3_hit=None if is_blind else False,
             top5_hit=None if is_blind else False,
+            top1_any_overlap=None if is_blind else False,
+            top3_any_overlap=None if is_blind else False,
+            top5_any_overlap=None if is_blind else False,
             pi_p=pi_p,
             n_distal_eligible=n_distal_eligible,
             n_allosteric_distal=n_allo_distal,
@@ -614,9 +642,12 @@ def _evaluate_single_target(
         ef_5pct=float(ef_5pct),
         ef_10pct=float(ef_10pct),
         max_ji_top5=float(hits["max_ji_top5"]),
-        top1_hit=bool(hits["top1_ji_gt_0"]),
-        top3_hit=bool(hits["top3_ji_gt_0"]),
-        top5_hit=bool(hits["top5_ji_gt_0"]),
+        top1_hit=bool(hits["top1_hit"]),
+        top3_hit=bool(hits["top3_hit"]),
+        top5_hit=bool(hits["top5_hit"]),
+        top1_any_overlap=bool(hits["top1_any_overlap"]),
+        top3_any_overlap=bool(hits["top3_any_overlap"]),
+        top5_any_overlap=bool(hits["top5_any_overlap"]),
         pi_p=pi_p,
         n_distal_eligible=n_distal_eligible,
         n_allosteric_distal=n_allo_distal,
@@ -744,6 +775,9 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
                 "top1_hit_rate": None,
                 "top3_hit_rate": None,
                 "top5_hit_rate": None,
+                "top1_any_overlap_rate": None,
+                "top3_any_overlap_rate": None,
+                "top5_any_overlap_rate": None,
                 "mean_runtime_sec": float(np.mean([r.runtime_sec for r in subset])) if subset else 0.0,
             }
         return {
@@ -757,7 +791,64 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
             "top1_hit_rate": float(np.mean([1.0 if r.top1_hit else 0.0 for r in scored])),
             "top3_hit_rate": float(np.mean([1.0 if r.top3_hit else 0.0 for r in scored])),
             "top5_hit_rate": float(np.mean([1.0 if r.top5_hit else 0.0 for r in scored])),
+            "top1_any_overlap_rate": float(
+                np.mean([1.0 if r.top1_any_overlap else 0.0 for r in scored])
+            ),
+            "top3_any_overlap_rate": float(
+                np.mean([1.0 if r.top3_any_overlap else 0.0 for r in scored])
+            ),
+            "top5_any_overlap_rate": float(
+                np.mean([1.0 if r.top5_any_overlap else 0.0 for r in scored])
+            ),
             "mean_runtime_sec": float(np.mean([r.runtime_sec for r in scored])),
+        }
+
+    def _agg_cluster_collapsed(subset: list[TargetEvalRecord]) -> dict[str, Any]:
+        """Protocol v3.1 (F-H4): Family-cluster-collapsed equal-weight aggregate (N_eff=16 on tier1_dev)."""
+        scored = [r for r in subset if r.pr_auc is not None and r.auroc is not None]
+        if not scored:
+            return {
+                "n_clusters": 0,
+                "n_targets": 0,
+                "multi_member_clusters": {},
+                "mean_pr_auc": None,
+                "mean_auroc": None,
+                "mean_ef_5pct": None,
+                "mean_ef_10pct": None,
+                "mean_max_ji_top5": None,
+                "top1_hit_rate": None,
+                "top3_hit_rate": None,
+                "top5_hit_rate": None,
+                "top1_any_overlap_rate": None,
+                "top3_any_overlap_rate": None,
+                "top5_any_overlap_rate": None,
+            }
+        clusters: dict[str, list[TargetEvalRecord]] = {}
+        for r in scored:
+            cid = str(r.covariates.get("homolog_cluster") or r.target_id)
+            clusters.setdefault(cid, []).append(r)
+
+        def _cmean(fn: Any) -> float:
+            vals = [float(np.mean([fn(r) for r in recs])) for recs in clusters.values()]
+            return float(np.mean(vals))
+
+        return {
+            "n_clusters": len(clusters),
+            "n_targets": len(scored),
+            "multi_member_clusters": {
+                cid: len(recs) for cid, recs in clusters.items() if len(recs) > 1
+            },
+            "mean_pr_auc": _cmean(lambda r: float(r.pr_auc)),
+            "mean_auroc": _cmean(lambda r: float(r.auroc)),
+            "mean_ef_5pct": _cmean(lambda r: float(r.ef_5pct or 0.0)),
+            "mean_ef_10pct": _cmean(lambda r: float(r.ef_10pct or 0.0)),
+            "mean_max_ji_top5": _cmean(lambda r: float(r.max_ji_top5 or 0.0)),
+            "top1_hit_rate": _cmean(lambda r: 1.0 if r.top1_hit else 0.0),
+            "top3_hit_rate": _cmean(lambda r: 1.0 if r.top3_hit else 0.0),
+            "top5_hit_rate": _cmean(lambda r: 1.0 if r.top5_hit else 0.0),
+            "top1_any_overlap_rate": _cmean(lambda r: 1.0 if r.top1_any_overlap else 0.0),
+            "top3_any_overlap_rate": _cmean(lambda r: 1.0 if r.top3_any_overlap else 0.0),
+            "top5_any_overlap_rate": _cmean(lambda r: 1.0 if r.top5_any_overlap else 0.0),
         }
 
     non_blind = [r for r in records if r.stratum != "blind"]
@@ -766,6 +857,7 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
 
     aggregate = {
         "overall": _agg(non_blind),
+        "cluster_collapsed": _agg_cluster_collapsed(non_blind),
         "preformed": _agg(preformed),
         "cryptic": _agg(cryptic),
         "n_failed": sum(1 for r in records if r.status == "failed"),
@@ -811,7 +903,7 @@ def evaluate_solver(
     *,
     tier: Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"] = "tier1_dev",
     mode: Literal["fast", "full"] = "fast",
-    beta: float = 1.0,
+    beta: float = 0.5,
     seed: int = 42,
     verify_invariance: bool = False,
     unlock_tier2a: bool = False,
@@ -942,7 +1034,7 @@ def evaluate_solver(
 def export_tier_inputs(
     tier: Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"] = "tier1_dev",
     output_dir: str | Path = Path("outputs/exported_inputs"),
-    beta: float = 1.0,
+    beta: float = 0.5,
     *,
     unlock_tier2a: bool = False,
     confirm_one_shot_holdout: bool = False,
@@ -1037,7 +1129,7 @@ def evaluate_predictions_file(
     *,
     tier: Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"] = "tier1_dev",
     mode: Literal["fast", "full"] = "fast",
-    beta: float = 1.0,
+    beta: float = 0.5,
     seed: int = 42,
     unlock_tier2a: bool = False,
     confirm_one_shot_holdout: bool = False,
@@ -1312,7 +1404,7 @@ def _make_synthetic_inputs() -> tuple[CleanedStructure, GraphBundle]:
     graph = GraphBundle(
         resolution_tier=ResolutionTier.R1,
         n_residues=4,
-        beta=1.0,
+        beta=0.5,
         backbone_mask=bb,
         noncovalent_mask=(w > 0) & (~bb),
         eps_matrix=w.copy(),

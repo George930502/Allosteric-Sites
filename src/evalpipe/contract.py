@@ -3,7 +3,7 @@
 This module is the single source of truth for the solver interface and run schemas.
 ``src/allostery/interface.py`` re-exports the solver contract from here so that
 ``allostery`` and ``submissions`` depend one-way on ``evalpipe.contract``, while
-``evalpipe`` NEVER statically imports ``allostery``, ``litpipe``, or ``submissions``.
+``evalpipe`` NEVER statically imports ``allostery`` or ``submissions``.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ class SolverMetadata(BaseModel):
     family: str
     paradigm: Literal[
         "classical_physics",
+        "ml_dl",
         "quantum_propagator",
         "coarse_grained",
         "hardware_nisq",
@@ -35,6 +36,8 @@ class SolverMetadata(BaseModel):
     uses_orthosteric_seed: bool
     uses_custom_graph: bool = False
     uses_external_ml: bool = False
+    training_source: str | None = None
+    leakage_clean_targets: list[str] | None = None
     hyperparameters: dict[str, Any] = Field(default_factory=dict)
     version: str = "0.1.0"
 
@@ -113,7 +116,7 @@ class EvalTaskInput(BaseModel):
     b_factor_valid: bool
     n_residues: int
     orthosteric_keys: list[str]
-    beta: float = 1.0
+    beta: float = 0.5
     seed: int = 42
 
 
@@ -157,6 +160,9 @@ class TargetEvalRecord(BaseModel):
     top1_hit: bool | None = None
     top3_hit: bool | None = None
     top5_hit: bool | None = None
+    top1_any_overlap: bool | None = None
+    top3_any_overlap: bool | None = None
+    top5_any_overlap: bool | None = None
     pi_p: float | None = None
     n_distal_eligible: int = 0
     n_allosteric_distal: int = 0
@@ -171,13 +177,13 @@ class TargetEvalRecord(BaseModel):
 class EvaluationRunReport(BaseModel):
     """Complete provenance-locked evaluation report for a single solver on a tier."""
 
-    harness_version: str = "0.1.0"
+    harness_version: str = "0.2.1"
     timestamp_utc: str
     git_commit_sha: str
     git_dirty: bool = False
     tier: Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"]
     eval_mode: Literal["fast", "full"]
-    beta: float = 1.0
+    beta: float = 0.5
     seed: int = 42
     manifest_sha256: str
     manifest_hashes: dict[str, str] = Field(default_factory=dict)
@@ -222,17 +228,19 @@ class PairwiseComparisonResult(BaseModel):
     verdict: Literal["SUPERIOR", "NOT_SUPERIOR", "CROSS_TRACK_UNCOMPARABLE"]
     stratum_summary: dict[str, dict[str, Any]] = Field(default_factory=dict)
     covariate_summary: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    cluster_collapsed_summary: dict[str, Any] = Field(default_factory=dict)
 
 
 class ComparisonReport(BaseModel):
     """Multi-solver paired leaderboard and neutral superiority comparison report."""
 
-    harness_version: str = "0.1.0"
+    harness_version: str = "0.2.1"
     timestamp_utc: str
     tier: str
     eval_mode: str
     manifest_sha256: str
     baseline_path: str
     candidate_paths: list[str]
+    target_subset_applied: dict[str, Any] | None = None
     leaderboard: list[dict[str, Any]] = Field(default_factory=list)
     comparisons: list[PairwiseComparisonResult] = Field(default_factory=list)

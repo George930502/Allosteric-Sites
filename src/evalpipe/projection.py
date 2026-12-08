@@ -519,7 +519,20 @@ def project_to_top5_sites(
     n_ortho_masked = int((~distal_mask).sum())
     eligible_idx = np.flatnonzero(eligible_mask)
     n_surf = int(eligible_idx.size)
+    elig_scores = score_arr[eligible_idx] if n_surf > 0 else np.zeros(0, dtype=np.float64)
+
+    # Protocol v3.1 (F-H1 / F-H5): for non-negative sparse-zero solvers (>=50% exact zeros),
+    # never admit strictly-zero background residues into k_cand (eliminating Chain-A
+    # lexicographical tie bias), and compute sigma_surf over strictly positive scores.
+    is_sparse_nonneg = (
+        n_surf > 0
+        and float(np.min(elig_scores)) >= 0.0
+        and float(np.mean(elig_scores == 0.0)) >= 0.50
+    )
     k_cand = compute_k_cand(n_surf)
+    if is_sparse_nonneg:
+        n_positive = int(np.sum(elig_scores > 0.0))
+        k_cand = min(k_cand, n_positive)
 
     used_geodesic = (
         bool(use_geodesic)
@@ -545,10 +558,13 @@ def project_to_top5_sites(
         cand_dmat = 0.5 * (cand_dmat + cand_dmat.T)
         np.fill_diagonal(cand_dmat, 0.0)
 
-        elig_scores = score_arr[eligible_idx]
-        med_surf = float(np.median(elig_scores))
-        mad_scale = 1.4826 * float(np.median(np.abs(elig_scores - med_surf)))
-        sigma_surf = max(mad_scale, float(np.std(elig_scores)))
+        scale_scores = elig_scores[elig_scores > 0.0] if is_sparse_nonneg else elig_scores
+        if scale_scores.size > 0:
+            med_surf = float(np.median(scale_scores))
+            mad_scale = 1.4826 * float(np.median(np.abs(scale_scores - med_surf)))
+            sigma_surf = max(mad_scale, float(np.std(scale_scores)))
+        else:
+            sigma_surf = 0.0
 
         cand_scores = score_arr[cand_idx]
         cand_keys = [str(residue_keys[i]) for i in cand_idx]

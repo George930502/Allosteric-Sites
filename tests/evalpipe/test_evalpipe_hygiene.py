@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +10,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from evalpipe.hygiene import (
+    CleanedStructure,
     align_to_canonical_sequence,
     build_structural_graph,
     compute_preprocessing_covariates,
@@ -25,7 +27,7 @@ from evalpipe.manifests import (
     compute_tm_score,
     extract_ca_and_sequence,
 )
-from evalpipe.models import ResolutionTier, format_residue_key
+from evalpipe.models import ResidueInfo, ResolutionTier, format_residue_key
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 STRUCT_DIR = ROOT_DIR / "data" / "structures"
@@ -525,3 +527,108 @@ HETATM O O HOH A 301 ? . 1.0 1 18.8 2.0 0.0 30.0
     nc_w = r3_g.weight_matrix[r3_g.noncovalent_mask]
     assert bb_w.size > 0 and nc_w.size > 0
     assert float(np.min(bb_w)) > float(np.max(nc_w))
+
+def test_fh3_r1_backbone_energy_harmonized_and_no_double_count() -> None:
+    """F-H3: Tier R1 backbone eps is exactly -1.5 (no -0.5 baseline double-count) and beta=0.5."""
+    # Build a small 8-residue R1 structure with backbone spacing 3.8 A and non-covalent contacts.
+    coords = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [3.8, 0.0, 0.0],
+            [7.6, 0.0, 0.0],
+            [7.6, 3.8, 0.0],
+            [3.8, 3.8, 0.0],
+            [0.0, 3.8, 0.0],
+            [0.0, 7.6, 0.0],
+            [3.8, 7.6, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    residues = [
+        ResidueInfo(
+            key=f"A:{i + 1}",
+            chain="A",
+            auth_seq_id=i + 1,
+            comp="ALA",
+            ca_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            cb_or_centroid_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            rsasa=0.5,
+            ca_neighbors_10a=4,
+        )
+        for i in range(8)
+    ]
+    struct = CleanedStructure(
+        pdb_id="SYNR1",
+        cif_path="synr1.cif",
+        chains=["A"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=1.8,
+        title="Synthetic R1",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="ok",
+        stripped_het_counts={},
+        residues=residues,
+        ca_coords=coords,
+        cb_coords=coords.copy(),
+        rsasa_array=np.full(8, 0.5),
+        ca_neighbors_10a_array=np.full(8, 4.0),
+        z_b_array=np.zeros(8),
+        ca_dmat=dmat,
+        key_to_idx={r.key: idx for idx, r in enumerate(residues)},
+        heavy_atoms_by_idx=[[("CA", "C", coords[i])] for i in range(8)],
+    )
+    g = build_structural_graph(struct)
+    assert g.beta == 0.5
+    bb_eps = g.eps_matrix[g.backbone_mask]
+    assert bb_eps.size > 0
+    assert np.allclose(bb_eps, -1.5, atol=1e-12)
+    bb_w = g.weight_matrix[g.backbone_mask]
+    nc_w = g.weight_matrix[g.noncovalent_mask]
+    assert np.allclose(bb_w, math.exp(0.75), atol=1e-12)
+    assert float(np.median(bb_w) / np.median(nc_w)) < 5.0
+
+
+
+def test_fh8_mse_to_met_renames_atom_se_to_sd(tmp_path: Path) -> None:
+    """F-H8: Remapping MSE -> MET renames both element SE->S and atom name SE->SD."""
+    cif_text = """data_TESTMSE
+_exptl.method 'X-RAY DIFFRACTION'
+_refine.ls_d_res_high 1.90
+_struct.title 'Synthetic MSE atom rename test'
+loop_
+_atom_site.group_PDB
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.auth_comp_id
+_atom_site.auth_asym_id
+_atom_site.auth_seq_id
+_atom_site.pdbx_PDB_ins_code
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.pdbx_PDB_model_num
+ATOM N N . ALA A 1 ? 0.0 0.0 0.0 1.00 20.0 1
+ATOM C CA . ALA A 1 ? 1.5 0.0 0.0 1.00 22.0 1
+HETATM C CA . MSE A 2 ? 5.3 0.0 0.0 1.00 25.0 1
+HETATM C CG . MSE A 2 ? 5.3 1.5 0.0 1.00 28.0 1
+HETATM SE SE . MSE A 2 ? 5.3 3.3 0.0 1.00 30.0 1
+HETATM C CE . MSE A 2 ? 6.8 4.0 0.0 1.00 32.0 1
+"""
+    cif_path = tmp_path / "mse_test.cif"
+    cif_path.write_text(cif_text, encoding="utf-8")
+
+    s = load_and_clean_structure(cif_path, chains=["A"])
+    assert len(s.residues) == 2
+    assert s.residues[1].comp == "MET"
+    met_atoms = s.heavy_atoms_by_idx[1]
+    atom_names = [name for name, _, _ in met_atoms]
+    elements = [elem for _, elem, _ in met_atoms]
+    assert "SD" in atom_names
+    assert "SE" not in atom_names
+    assert "S" in elements
+    assert "SE" not in elements

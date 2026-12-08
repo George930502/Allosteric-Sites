@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 import math
 from collections.abc import Sequence
@@ -15,18 +16,28 @@ from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from evalpipe.cli import app
-from evalpipe.compare import compare_runs
+from evalpipe.compare import (
+    compare_runs,
+    render_comparison_markdown,
+    render_comparison_rich_table,
+)
 from evalpipe.contract import (
     AllostericSolver,
+    ComparisonReport,
     EvalTaskInput,
     EvaluationRunReport,
     SolverMetadata,
     SolverOutput,
     TargetEvalRecord,
 )
-from evalpipe.hygiene import CleanedStructure, GraphBundle
-from evalpipe.models import ResidueInfo, ResolutionTier
+from evalpipe.hygiene import CleanedStructure, GraphBundle, build_structural_graph, downgrade_structure_to_r3_synthetic
+from evalpipe.models import BenchmarkEntry, ResidueInfo, ResolutionTier
+from evalpipe.projection import build_surface_and_distal_mask
 from evalpipe.runner import (
+    HARNESS_VERSION,
+    _evaluate_single_target,
+    _run_full_mode_nulls,
+    _summarize_records,
     evaluate_predictions_file,
     evaluate_solver,
     export_tier_inputs,
@@ -385,9 +396,9 @@ def test_compare_runs_fairness_and_track_parity_guards(tmp_path: Path) -> None:
     assert out_json.exists()
 
 
-def test_evalpipe_isolation_forbids_allostery_litpipe_submissions() -> None:
+def test_evalpipe_isolation_forbids_allostery_and_submissions() -> None:
     evalpipe_dir = REPO_ROOT / "src" / "evalpipe"
-    forbidden = {"allostery", "litpipe", "submissions"}
+    forbidden = {"allostery", "submissions"}
     violations: list[str] = []
     for py_file in sorted(evalpipe_dir.rglob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
@@ -592,3 +603,707 @@ def test_export_inputs_zero_leakage_and_evaluate_predictions_parity(tmp_path: Pa
     assert rep_missing.records[0].status == "failed"
     assert rep_missing.records[0].pr_auc == 0.0
     assert rep_missing.records[0].auroc == 0.5
+
+def _make_sphere_points(n: int, radius: float = 20.0) -> np.ndarray:
+    """Deterministic Fibonacci sphere points in 3D."""
+    idx = np.arange(n, dtype=np.float64)
+    phi = math.pi * (3.0 - math.sqrt(5.0))
+    y = 1.0 - (idx / max(1, n - 1)) * 2.0
+    r = np.sqrt(np.maximum(0.0, 1.0 - y * y))
+    theta = phi * idx
+    x = np.cos(theta) * r
+    z = np.sin(theta) * r
+    return np.column_stack([x, y, z]) * radius
+
+
+
+def test_harness_version_and_beta_defaults() -> None:
+    """Protocol v3.1 + 0.2.1 ML/DL upgrade: HARNESS_VERSION='0.2.1' and default beta=0.5."""
+    assert HARNESS_VERSION == "0.2.1"
+    assert EvalTaskInput.model_fields["beta"].default == 0.5
+    assert EvaluationRunReport.model_fields["beta"].default == 0.5
+    assert EvaluationRunReport.model_fields["harness_version"].default == "0.2.1"
+    assert ComparisonReport.model_fields["harness_version"].default == "0.2.1"
+
+    assert inspect.signature(build_structural_graph).parameters["beta"].default == 0.5
+    assert inspect.signature(downgrade_structure_to_r3_synthetic).parameters["beta"].default == 0.5
+    assert inspect.signature(evaluate_solver).parameters["beta"].default == 0.5
+    assert inspect.signature(export_tier_inputs).parameters["beta"].default == 0.5
+    assert inspect.signature(evaluate_predictions_file).parameters["beta"].default == 0.5
+
+
+
+def test_fh2_nulls_n1_n2_gated_for_custom_graph_and_sanity_controls() -> None:
+    """F-H2: N1/N2 run ONLY when not uses_custom_graph and paradigm != 'sanity_control'."""
+    coords = _make_sphere_points(30, radius=14.0)
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    residues = [
+        ResidueInfo(
+            key=f"A:{i + 1}",
+            chain="A",
+            auth_seq_id=i + 1,
+            comp="ALA",
+            ca_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            cb_or_centroid_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            rsasa=0.5,
+            ca_neighbors_10a=4,
+        )
+        for i in range(30)
+    ]
+    struct = CleanedStructure(
+        pdb_id="SYN2",
+        cif_path="syn2.cif",
+        chains=["A"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=2.0,
+        title="Synthetic",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="ok",
+        stripped_het_counts={},
+        residues=residues,
+        ca_coords=coords,
+        cb_coords=coords.copy(),
+        rsasa_array=np.full(30, 0.5),
+        ca_neighbors_10a_array=np.full(30, 4.0),
+        z_b_array=np.zeros(30),
+        ca_dmat=dmat,
+        key_to_idx={r.key: idx for idx, r in enumerate(residues)},
+        heavy_atoms_by_idx=[[("CA", "C", coords[i])] for i in range(30)],
+    )
+    graph = build_structural_graph(struct)
+    entry = BenchmarkEntry(
+        target_id="SYN2_TEST",
+        tier="tier1_dev",
+        stratum="preformed",
+        archetype="compact_globular",
+        apo_pdb="SYN2",
+        apo_chains=["A"],
+        apo_cif_path="syn2.cif",
+        apo_resolution_A=2.0,
+        n_residues_apo=30,
+        holo_pdb="SYN2",
+        holo_chains=["A"],
+        holo_cif_path="syn2.cif",
+        uniprot_id="P00001",
+        orthosteric_residues=["A:1", "A:2"],
+        allosteric_residues=["A:20", "A:21", "A:22"],
+        allosteric_residues_distal=["A:20", "A:21", "A:22"],
+        notes="",
+    )
+
+    class _CountingSolver:
+        def __init__(self, metadata: SolverMetadata) -> None:
+            self.metadata = metadata
+            self.calls = 0
+
+        def solve(self, structure: CleanedStructure, graph: GraphBundle, orthosteric_keys: list[str], *, seed: int = 42) -> SolverOutput:
+            self.calls += 1
+            sc = np.sum(graph.weight_matrix, axis=1)
+            return SolverOutput(
+                target_id=structure.pdb_id,
+                residue_keys=[r.key for r in structure.residues],
+                residue_scores=[float(x) for x in sc],
+                metadata=self.metadata,
+            )
+
+    # 1. Track B custom graph -> N1/N2 skipped, 0 solver calls
+    s_track_b = _CountingSolver(
+        SolverMetadata(
+            solver_name="custom_b",
+            family="pocket",
+            paradigm="classical_physics",
+            track="B",
+            uses_orthosteric_seed=False,
+            uses_custom_graph=True,
+        )
+    )
+    nulls_b = _run_full_mode_nulls(
+        struct, graph, entry, [0, 1], [19, 20, 21], [True] * 30, s_track_b, seed=42, n_replicates=2
+    )
+    assert s_track_b.calls == 0
+    for key in ("N1_maslov_sneppen", "N2_distance_shell_shuffle"):
+        assert nulls_b[key] == {
+            "n_replicates": 0,
+            "mean_pr_auc": None,
+            "evaluated": False,
+            "not_applicable_reason": "ignores canonical GraphBundle",
+        }
+
+    # 2. Sanity control -> N1/N2 skipped, 0 solver calls
+    s_sanity = _CountingSolver(
+        SolverMetadata(
+            solver_name="sanity_ctrl",
+            family="sanity",
+            paradigm="sanity_control",
+            track="A",
+            uses_orthosteric_seed=False,
+            uses_custom_graph=False,
+        )
+    )
+    nulls_s = _run_full_mode_nulls(
+        struct, graph, entry, [0, 1], [19, 20, 21], [True] * 30, s_sanity, seed=42, n_replicates=2
+    )
+    assert s_sanity.calls == 0
+    assert nulls_s["N1_maslov_sneppen"]["evaluated"] is False
+    assert nulls_s["N1_maslov_sneppen"]["not_applicable_reason"] == "ignores canonical GraphBundle"
+
+    # 3. Track A physics solver -> N1/N2 evaluated
+    s_track_a = _CountingSolver(
+        SolverMetadata(
+            solver_name="track_a_phys",
+            family="gnm",
+            paradigm="classical_physics",
+            track="A",
+            uses_orthosteric_seed=False,
+            uses_custom_graph=False,
+        )
+    )
+    nulls_a = _run_full_mode_nulls(
+        struct, graph, entry, [0, 1], [19, 20, 21], [True] * 30, s_track_a, seed=42, n_replicates=2
+    )
+    assert s_track_a.calls == 4
+    assert nulls_a["N1_maslov_sneppen"]["evaluated"] is True
+    assert nulls_a["N2_distance_shell_shuffle"]["evaluated"] is True
+    assert nulls_a["N1_maslov_sneppen"]["mean_pr_auc"] is not None
+
+
+
+def test_fh4_family_cluster_collapsed_summary_and_compare(tmp_path: Path) -> None:
+    """F-H4: 4 FBPase homologs + 15 unique targets collapse into N_eff=16 in runner & compare."""
+    fbp_pdbs = ["2FBP", "2GQ1", "5ET5", "5LDZ"]
+
+    def _make_report(name: str, boost_unique: float, boost_fbp: float) -> EvaluationRunReport:
+        recs: list[TargetEvalRecord] = []
+        for idx in range(19):
+            is_fbp = idx < 4
+            pdb = fbp_pdbs[idx] if is_fbp else f"U{idx:03d}"
+            cluster = "FBPase_class1" if is_fbp else f"UNIPROT_{idx:03d}"
+            stratum = "preformed" if idx < 14 else "cryptic"
+            pr = (0.10 + boost_fbp) if is_fbp else (0.20 + boost_unique)
+            au = (0.55 + boost_fbp) if is_fbp else (0.65 + boost_unique)
+            recs.append(
+                TargetEvalRecord(
+                    target_id=f"{pdb}_T{idx}",
+                    tier="tier1_dev",
+                    stratum=stratum,
+                    archetype="compact_globular",
+                    apo_pdb=pdb,
+                    resolution_tier="R1",
+                    b_factor_valid=True,
+                    n_residues=300,
+                    status="ok",
+                    pr_auc=pr,
+                    auroc=au,
+                    ef_5pct=2.0,
+                    ef_10pct=1.5,
+                    max_ji_top5=0.30 if not is_fbp else 0.10,
+                    top1_hit=not is_fbp,
+                    top3_hit=not is_fbp,
+                    top5_hit=not is_fbp,
+                    top1_any_overlap=True,
+                    top3_any_overlap=True,
+                    top5_any_overlap=True,
+                    pi_p=0.04,
+                    n_distal_eligible=280,
+                    n_allosteric_distal=11,
+                    covariates={"homolog_cluster": cluster},
+                )
+            )
+        agg, cov = _summarize_records(recs)
+        return EvaluationRunReport(
+            harness_version=HARNESS_VERSION,
+            timestamp_utc="2026-12-06T00:00:00Z",
+            git_commit_sha="deadbeef",
+            tier="tier1_dev",
+            eval_mode="fast",
+            beta=0.5,
+            seed=42,
+            manifest_sha256="abc123",
+            solver_metadata=SolverMetadata(
+                solver_name=name,
+                family="test",
+                paradigm="classical_physics",
+                track="A",
+                uses_orthosteric_seed=False,
+            ),
+            n_targets_total=19,
+            n_evaluated=19,
+            aggregate_summary=agg,
+            covariate_breakdowns=cov,
+            records=recs,
+        )
+
+    rep_base = _make_report("base_solver", 0.0, 0.0)
+    rep_cand = _make_report("cand_solver", 0.08, 0.02)
+
+    cc_base = rep_base.aggregate_summary["cluster_collapsed"]
+    assert cc_base["n_clusters"] == 16
+    assert cc_base["n_targets"] == 19
+    assert cc_base["multi_member_clusters"] == {"FBPase_class1": 4}
+    # Expected cluster-collapsed mean PR-AUC = (1 * 0.10 + 15 * 0.20) / 16 = 3.10 / 16
+    assert cc_base["mean_pr_auc"] == pytest.approx(3.10 / 16.0, abs=1e-12)
+
+    p_base = tmp_path / "base.json"
+    p_cand = tmp_path / "cand.json"
+    p_base.write_text(rep_base.model_dump_json(), encoding="utf-8")
+    p_cand.write_text(rep_cand.model_dump_json(), encoding="utf-8")
+
+    comp_rep = compare_runs(p_base, [p_cand], n_resamples=200, seed=42)
+    cc_pair = comp_rep.comparisons[0].cluster_collapsed_summary
+    assert cc_pair["n_clusters"] == 16
+    assert cc_pair["n_paired_targets"] == 19
+    # Expected cluster-collapsed delta PR-AUC = (1 * 0.02 + 15 * 0.08) / 16 = 1.22 / 16
+    assert cc_pair["delta_pr_auc"] == pytest.approx(1.22 / 16.0, abs=1e-12)
+    assert cc_pair["neutral_superiority_gate"] is not None
+    md = render_comparison_markdown(comp_rep)
+    assert "Family-Cluster-Collapsed Summary" in md
+
+
+
+def test_fh6_runner_distal_mask_denominator_alignment(tmp_path: Path) -> None:
+    """F-H6: runner.py logs n_distal_eligible and pi_p on exact distal_mask, n_surface_eligible separately."""
+    # Create a structure with 20 surface residues and 5 buried distal residues (including 1 buried allo).
+    n = 25
+    coords = _make_sphere_points(n, radius=15.0)
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    rsasa = np.full(n, 0.5, dtype=float)
+    neigh = np.full(n, 5.0, dtype=float)
+    # Mark indices 23..24 (top 8% > 90th pct) as strictly buried
+    rsasa[23:] = 0.0
+    neigh[23:] = 50.0
+
+    residues = [
+        ResidueInfo(
+            key=f"A:{i + 1}",
+            chain="A",
+            auth_seq_id=i + 1,
+            comp="ALA",
+            ca_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            cb_or_centroid_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            rsasa=float(rsasa[i]),
+            ca_neighbors_10a=int(neigh[i]),
+        )
+        for i in range(n)
+    ]
+    cif_stub = tmp_path / "stub.cif"
+    cif_stub.write_text("data_STUB\n", encoding="utf-8")
+    struct = CleanedStructure(
+        pdb_id="SYN6",
+        cif_path=str(cif_stub),
+        chains=["A"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=2.0,
+        title="Synthetic F-H6",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="ok",
+        stripped_het_counts={},
+        residues=residues,
+        ca_coords=coords,
+        cb_coords=coords.copy(),
+        rsasa_array=rsasa,
+        ca_neighbors_10a_array=neigh,
+        z_b_array=np.zeros(n),
+        ca_dmat=dmat,
+        key_to_idx={r.key: idx for idx, r in enumerate(residues)},
+        heavy_atoms_by_idx=[[("CA", "C", coords[i])] for i in range(n)],
+    )
+    graph = build_structural_graph(struct)
+    entry = BenchmarkEntry(
+        target_id="SYN6_FH6",
+        tier="tier1_dev",
+        stratum="preformed",
+        archetype="compact_globular",
+        apo_pdb="SYN6",
+        apo_chains=["A"],
+        apo_cif_path="stub.cif",
+        apo_resolution_A=2.0,
+        n_residues_apo=25,
+        holo_pdb="SYN6",
+        holo_chains=["A"],
+        holo_cif_path="stub.cif",
+        uniprot_id="P00006",
+        orthosteric_residues=["A:1", "A:2"],
+        allosteric_residues=["A:15", "A:16", "A:24"],  # A:24 is buried distal!
+        allosteric_residues_distal=["A:15", "A:16", "A:24"],
+        notes="",
+    )
+    distal_mask, _, eligible_mask = build_surface_and_distal_mask(
+        struct.ca_coords,
+        struct.heavy_atoms_by_idx,
+        struct.rsasa_array,
+        struct.ca_neighbors_10a_array,
+        [0, 1],
+    )
+    assert int(distal_mask.sum()) == 23
+    assert int(eligible_mask.sum()) < 23
+
+    out = SolverOutput(
+        target_id="SYN6",
+        residue_keys=[r.key for r in struct.residues],
+        residue_scores=[float(i) for i in range(n)],
+        metadata=SolverMetadata(
+            solver_name="dummy",
+            family="dummy",
+            paradigm="classical_physics",
+            track="A",
+            uses_orthosteric_seed=False,
+        ),
+    )
+    rec = _evaluate_single_target(
+        entry, struct, graph, out, error_message=None, mode="fast", seed=42, base_dir=tmp_path
+    )
+    assert rec.n_distal_eligible == int(distal_mask.sum()) == 23
+    assert rec.covariates["n_surface_eligible"] == int(eligible_mask.sum())
+    assert rec.n_allosteric_distal == 3
+    assert rec.pi_p == pytest.approx(3.0 / 23.0, abs=1e-12)
+
+
+def test_ml_dl_solver_metadata_and_track_a_guard() -> None:
+    """0.2.1: SolverMetadata supports paradigm='ml_dl', training_source, and leakage_clean_targets."""
+    meta_ml = SolverMetadata(
+        solver_name="pas_ser_v2",
+        family="ml_pocket_ranker",
+        paradigm="ml_dl",
+        track="B",
+        uses_orthosteric_seed=False,
+        uses_custom_graph=True,
+        uses_external_ml=True,
+        training_source="ASD_v4.10 (1,949 entries)",
+        leakage_clean_targets=["T00", "T01", "T02"],
+    )
+    assert meta_ml.paradigm == "ml_dl"
+    assert meta_ml.training_source == "ASD_v4.10 (1,949 entries)"
+    assert meta_ml.leakage_clean_targets == ["T00", "T01", "T02"]
+
+    # Optional fields default to None
+    meta_phys = SolverMetadata(
+        solver_name="fpocket_v4",
+        family="cavity_geometry",
+        paradigm="classical_physics",
+        track="B",
+        uses_orthosteric_seed=False,
+        uses_custom_graph=True,
+    )
+    assert meta_phys.training_source is None
+    assert meta_phys.leakage_clean_targets is None
+
+    # Track A still strictly forbids uses_external_ml=True even with paradigm='ml_dl'
+    with pytest.raises(ValidationError, match="uses_external_ml"):
+        SolverMetadata(
+            solver_name="illegal_track_a_ml",
+            family="ml_pocket_ranker",
+            paradigm="ml_dl",
+            track="A",
+            uses_orthosteric_seed=False,
+            uses_external_ml=True,
+            training_source="ASD",
+        )
+
+
+def test_backwards_compatible_v020_report_deserialization() -> None:
+    """0.2.1: 0.2.0 JSON reports without new optional fields validate cleanly."""
+    v020_run_payload: dict[str, Any] = {
+        "harness_version": "0.2.0",
+        "timestamp_utc": "2026-12-06T00:00:00Z",
+        "git_commit_sha": "deadbeef",
+        "git_dirty": False,
+        "tier": "tier1_dev",
+        "eval_mode": "full",
+        "beta": 0.5,
+        "seed": 42,
+        "manifest_sha256": "abc123",
+        "solver_metadata": {
+            "solver_name": "legacy_fpocket",
+            "family": "cavity_geometry",
+            "paradigm": "classical_physics",
+            "track": "B",
+            "uses_orthosteric_seed": False,
+            "uses_custom_graph": True,
+            "uses_external_ml": False,
+        },
+        "n_targets_total": 1,
+        "n_evaluated": 1,
+        "n_blind": 0,
+        "n_failed": 0,
+        "aggregate_summary": {"overall": {"n": 1, "mean_pr_auc": 0.25}},
+        "records": [
+            {
+                "target_id": "T00",
+                "tier": "tier1_dev",
+                "stratum": "preformed",
+                "archetype": "compact_globular",
+                "apo_pdb": "1A00",
+                "resolution_tier": "R1",
+                "b_factor_valid": True,
+                "n_residues": 200,
+                "status": "ok",
+                "pr_auc": 0.25,
+                "auroc": 0.72,
+                "max_ji_top5": 0.40,
+            }
+        ],
+    }
+    parsed_run = EvaluationRunReport.model_validate_json(json.dumps(v020_run_payload))
+    assert parsed_run.harness_version == "0.2.0"
+    assert parsed_run.solver_metadata.training_source is None
+    assert parsed_run.solver_metadata.leakage_clean_targets is None
+
+    v020_cmp_payload: dict[str, Any] = {
+        "harness_version": "0.2.0",
+        "timestamp_utc": "2026-12-06T00:00:00Z",
+        "tier": "tier1_dev",
+        "eval_mode": "full",
+        "manifest_sha256": "abc123",
+        "baseline_path": "base.json",
+        "candidate_paths": ["cand.json"],
+        "leaderboard": [
+            {
+                "role": "baseline",
+                "solver_name": "legacy_fpocket",
+                "family": "cavity_geometry",
+                "paradigm": "classical_physics",
+                "track": "B",
+                "mean_pr_auc": 0.25,
+                "mean_auroc": 0.72,
+                "mean_max_ji_top5": 0.40,
+                "delta_pr_auc": 0.0,
+                "delta_auroc": 0.0,
+                "delta_max_ji_top5": 0.0,
+                "n_failed": 0,
+                "parity_status": "same_track_B",
+                "verdict": "BASELINE",
+            }
+        ],
+        "comparisons": [],
+    }
+    parsed_cmp = ComparisonReport.model_validate_json(json.dumps(v020_cmp_payload))
+    assert parsed_cmp.harness_version == "0.2.0"
+    assert parsed_cmp.target_subset_applied is None
+    assert "B (Physics)" in render_comparison_markdown(parsed_cmp)
+
+
+def test_compare_runs_target_subset_and_cli_options(tmp_path: Path) -> None:
+    """0.2.1: target_ids / exclude_targets filter paired stats & record target_subset_applied."""
+    # 12 targets: T00..T05 preformed, T06..T11 cryptic.
+    # Make candidate beat baseline strongly on T02..T11, but lose on T00..T01.
+    base_pr = [0.40, 0.40] + [0.10] * 10
+    cand_pr = [0.05, 0.05] + [0.30] * 10
+    base_au = [0.75, 0.75] + [0.50] * 10
+    cand_au = [0.40, 0.40] + [0.72] * 10
+    base_ji = [0.30, 0.30] + [0.05] * 10
+    cand_ji = [0.00, 0.00] + [0.35] * 10
+
+    base_rep = _make_synthetic_run_report(
+        solver_name="phys_b", track="B", pr_aucs=base_pr, aurocs=base_au, max_jis=base_ji
+    )
+    cand_rep = _make_synthetic_run_report(
+        solver_name="ml_b", track="B", pr_aucs=cand_pr, aurocs=cand_au, max_jis=cand_ji
+    )
+    cand_rep = cand_rep.model_copy(
+        update={
+            "solver_metadata": cand_rep.solver_metadata.model_copy(
+                update={
+                    "paradigm": "ml_dl",
+                    "uses_external_ml": True,
+                    "training_source": "ASD_v4",
+                }
+            )
+        }
+    )
+
+    p_base = tmp_path / "base.json"
+    p_cand = tmp_path / "cand.json"
+    p_base.write_text(base_rep.model_dump_json(indent=2), encoding="utf-8")
+    p_cand.write_text(cand_rep.model_dump_json(indent=2), encoding="utf-8")
+
+    # 1. Python API: exclude_targets=["T00", "T01"] -> 10 clean targets
+    cmp_excl = compare_runs(
+        p_base,
+        [p_cand],
+        exclude_targets=["T00", "T01"],
+        n_resamples=300,
+        seed=42,
+    )
+    assert cmp_excl.target_subset_applied == {
+        "n_selected": 10,
+        "target_ids": [f"T{i:02d}" for i in range(2, 12)],
+        "excluded_ids": ["T00", "T01"],
+    }
+    comp = cmp_excl.comparisons[0]
+    assert comp.n_paired_targets == 10
+    assert comp.mean_pr_auc_baseline == pytest.approx(0.10, abs=1e-12)
+    assert comp.mean_pr_auc_candidate == pytest.approx(0.30, abs=1e-12)
+    assert comp.delta_pr_auc == pytest.approx(0.20, abs=1e-12)
+    assert comp.mean_auroc_baseline == pytest.approx(0.50, abs=1e-12)
+    assert comp.mean_auroc_candidate == pytest.approx(0.72, abs=1e-12)
+    assert comp.delta_auroc == pytest.approx(0.22, abs=1e-12)
+    assert comp.stratum_summary["preformed"]["n"] == 4
+    assert comp.stratum_summary["cryptic"]["n"] == 6
+    assert comp.cluster_collapsed_summary["n_paired_targets"] == 10
+    # Baseline leaderboard row must also reflect the subset mean
+    assert cmp_excl.leaderboard[0]["mean_pr_auc"] == pytest.approx(0.10, abs=1e-12)
+
+    # 2. Python API: target_ids=["T02".."T11"] matches exclude_targets=["T00", "T01"]
+    clean_ids = [f"T{i:02d}" for i in range(2, 12)]
+    cmp_incl = compare_runs(
+        p_base,
+        [p_cand],
+        target_ids=clean_ids,
+        n_resamples=300,
+        seed=42,
+    )
+    assert cmp_incl.target_subset_applied == cmp_excl.target_subset_applied
+    assert cmp_incl.comparisons[0].delta_pr_auc == pytest.approx(comp.delta_pr_auc, abs=1e-12)
+
+    # Unknown target_id raises ValueError
+    with pytest.raises(ValueError, match="Unknown target_ids"):
+        compare_runs(p_base, [p_cand], target_ids=["DOES_NOT_EXIST"])
+
+    # Empty selection raises ValueError
+    with pytest.raises(ValueError, match="selected 0"):
+        compare_runs(p_base, [p_cand], target_ids=["T00"], exclude_targets=["T00"])
+
+    # 3. CLI: --target-ids as comma-separated, JSON list file, and newline txt file
+    out_json_csv = tmp_path / "cli_csv.json"
+    res_csv = cli_runner.invoke(
+        app,
+        [
+            "compare",
+            "--baseline",
+            str(p_base),
+            str(p_cand),
+            "--exclude-targets",
+            "T00,T01",
+            "--out-json",
+            str(out_json_csv),
+        ],
+    )
+    assert res_csv.exit_code == 0, res_csv.output
+    rep_csv = ComparisonReport.model_validate_json(out_json_csv.read_text(encoding="utf-8"))
+    assert rep_csv.target_subset_applied is not None
+    assert rep_csv.target_subset_applied["n_selected"] == 10
+    assert rep_csv.target_subset_applied["excluded_ids"] == ["T00", "T01"]
+
+    json_list_path = tmp_path / "clean_targets.json"
+    json_list_path.write_text(json.dumps(clean_ids), encoding="utf-8")
+    out_json_file = tmp_path / "cli_json.json"
+    res_json = cli_runner.invoke(
+        app,
+        [
+            "compare",
+            "--baseline",
+            str(p_base),
+            str(p_cand),
+            "--target-ids",
+            str(json_list_path),
+            "--out-json",
+            str(out_json_file),
+        ],
+    )
+    assert res_json.exit_code == 0, res_json.output
+    rep_json = ComparisonReport.model_validate_json(out_json_file.read_text(encoding="utf-8"))
+    assert rep_json.target_subset_applied == rep_csv.target_subset_applied
+
+    txt_list_path = tmp_path / "clean_targets.txt"
+    txt_list_path.write_text("# Zero-leakage targets\n" + "\n".join(clean_ids) + "\n", encoding="utf-8")
+    out_json_txt = tmp_path / "cli_txt.json"
+    res_txt = cli_runner.invoke(
+        app,
+        [
+            "compare",
+            "--baseline",
+            str(p_base),
+            str(p_cand),
+            "--target-ids",
+            str(txt_list_path),
+            "--out-json",
+            str(out_json_txt),
+        ],
+    )
+    assert res_txt.exit_code == 0, res_txt.output
+    rep_txt = ComparisonReport.model_validate_json(out_json_txt.read_text(encoding="utf-8"))
+    assert rep_txt.target_subset_applied == rep_csv.target_subset_applied
+
+
+def test_track_b_physics_vs_ml_leaderboard_rendering_and_parity(tmp_path: Path) -> None:
+    """0.2.1: Render B (Physics) vs B (ML) clearly while preserving same_track_B comparability."""
+    from rich.console import Console
+
+    rng = np.random.default_rng(11)
+    base_pr = (0.12 + rng.uniform(0.0, 0.02, size=12)).tolist()
+    cand_pr = [v + 0.14 for v in base_pr]
+    base_au = (0.52 + rng.uniform(-0.02, 0.02, size=12)).tolist()
+    cand_au = [v + 0.16 for v in base_au]
+    base_ji = [0.08] * 12
+    cand_ji = [0.32] * 12
+
+    base_rep = _make_synthetic_run_report(
+        solver_name="fpocket_phys", track="B", pr_aucs=base_pr, aurocs=base_au, max_jis=base_ji
+    )
+    ml_rep = _make_synthetic_run_report(
+        solver_name="allopred_ml", track="B", pr_aucs=cand_pr, aurocs=cand_au, max_jis=cand_ji
+    )
+    ml_rep = ml_rep.model_copy(
+        update={
+            "solver_metadata": ml_rep.solver_metadata.model_copy(
+                update={
+                    "paradigm": "ml_dl",
+                    "uses_external_ml": True,
+                    "training_source": "ASD_v3.0",
+                }
+            )
+        }
+    )
+    track_a_rep = _make_synthetic_run_report(
+        solver_name="enm_a", track="A", pr_aucs=cand_pr, aurocs=cand_au, max_jis=cand_ji
+    )
+
+    p_base = tmp_path / "base_b.json"
+    p_ml = tmp_path / "ml_b.json"
+    p_a = tmp_path / "enm_a.json"
+    p_base.write_text(base_rep.model_dump_json(), encoding="utf-8")
+    p_ml.write_text(ml_rep.model_dump_json(), encoding="utf-8")
+    p_a.write_text(track_a_rep.model_dump_json(), encoding="utf-8")
+
+    cmp_rep = compare_runs(p_base, [p_ml, p_a], n_resamples=300, seed=42)
+
+    # Track B physics vs Track B ML preserves same_track_B paired comparability
+    c_ml, c_a = cmp_rep.comparisons
+    assert c_ml.parity_status == "same_track_B"
+    assert c_ml.parity_comparable is True
+    assert c_ml.verdict == "SUPERIOR"
+    assert c_a.parity_status == "cross_track_warning"
+    assert c_a.parity_comparable is False
+
+    # Leaderboard rows expose uses_external_ml, training_source, and track_label
+    row_base, row_ml, row_a = cmp_rep.leaderboard
+    assert row_base["track"] == "B"
+    assert row_base["track_label"] == "B (Physics)"
+    assert row_base["uses_external_ml"] is False
+    assert row_base["training_source"] is None
+
+    assert row_ml["track"] == "B"
+    assert row_ml["track_label"] == "B (ML)"
+    assert row_ml["uses_external_ml"] is True
+    assert row_ml["training_source"] == "ASD_v3.0"
+
+    assert row_a["track"] == "A"
+    assert row_a["track_label"] == "A"
+    assert row_a["uses_external_ml"] is False
+
+    # Markdown & Rich rendering both show B (Physics) and B (ML)
+    md = render_comparison_markdown(cmp_rep)
+    assert "| `fpocket_phys` | B (Physics) |" in md
+    assert "| `allopred_ml` | B (ML) |" in md
+    assert "| `enm_a` | A |" in md
+
+    rich_table = render_comparison_rich_table(cmp_rep)
+    console = Console(record=True, width=160)
+    console.print(rich_table)
+    rendered_rich = console.export_text()
+    assert "B (Physics)" in rendered_rich
+    assert "B (ML)" in rendered_rich
+
+

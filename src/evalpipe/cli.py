@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -96,7 +97,7 @@ def inspect_structure(
         min_seq=min_seq,
         max_seq=max_seq,
     )
-    graph = build_structural_graph(struct, beta=1.0)
+    graph = build_structural_graph(struct, beta=0.5)
 
     table = Table(title=f"Structure Inspection: {struct.pdb_id}")
     table.add_column("Property", style="bold")
@@ -135,7 +136,7 @@ def evaluate_cmd(
     beta: Annotated[
         float,
         typer.Option("--beta", help="Inverse temperature beta for canonical GraphBundle."),
-    ] = 1.0,
+    ] = 0.5,
     seed: Annotated[
         int,
         typer.Option("--seed", help="Deterministic random seed."),
@@ -221,6 +222,43 @@ def evaluate_cmd(
         console.print(f"Report written to: {out_resolved}")
 
 
+def _parse_target_list_option(raw: str | None) -> list[str] | None:
+    """Parse comma-separated target IDs or a path to a JSON list / newline-delimited file."""
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    if not stripped:
+        return []
+    p = Path(stripped)
+    if p.is_file():
+        text = p.read_text(encoding="utf-8").strip()
+        if not text:
+            return []
+        if p.suffix.lower() == ".json" or text.startswith(("[", "{")):
+            data = json.loads(text)
+            if isinstance(data, list):
+                return [str(x).strip() for x in data if str(x).strip()]
+            if isinstance(data, dict) and isinstance(data.get("target_ids"), list):
+                return [str(x).strip() for x in data["target_ids"] if str(x).strip()]
+            raise ValueError(
+                f"JSON target file '{p}' must contain a JSON list of target IDs "
+                "(or an object with a 'target_ids' list)."
+            )
+        items: list[str] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            for tok in line.split(","):
+                tok = tok.strip()
+                if tok:
+                    items.append(tok)
+        return items
+    if stripped.endswith((".json", ".txt")) or "/" in stripped or "\\" in stripped:
+        raise FileNotFoundError(f"Target list file not found: {stripped}")
+    return [tok.strip() for tok in stripped.split(",") if tok.strip()]
+
+
 @app.command("compare")
 def compare_cmd(
     candidates: Annotated[
@@ -231,6 +269,20 @@ def compare_cmd(
         Path,
         typer.Option("--baseline", "-b", help="Baseline EvaluationRunReport JSON file."),
     ],
+    target_ids: Annotated[
+        str | None,
+        typer.Option(
+            "--target-ids",
+            help="Comma-separated target IDs or path to a JSON list / newline-delimited file to include.",
+        ),
+    ] = None,
+    exclude_targets: Annotated[
+        str | None,
+        typer.Option(
+            "--exclude-targets",
+            help="Comma-separated target IDs or path to a JSON list / newline-delimited file to exclude.",
+        ),
+    ] = None,
     out_md: Annotated[
         Path | None,
         typer.Option("--out-md", help="Optional Markdown leaderboard output path."),
@@ -246,14 +298,18 @@ def compare_cmd(
 ) -> None:
     """Compare one or more candidate evaluation runs against a baseline with fairness & track-parity guards."""
     try:
+        parsed_target_ids = _parse_target_list_option(target_ids)
+        parsed_exclude_targets = _parse_target_list_option(exclude_targets)
         report = compare_runs(
             baseline_path=baseline,
             candidate_paths=candidates,
+            target_ids=parsed_target_ids,
+            exclude_targets=parsed_exclude_targets,
             out_md=out_md,
             out_json=out_json,
             seed=seed,
         )
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, FileNotFoundError, json.JSONDecodeError) as exc:
         console.print(f"[red]Comparison failed:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
@@ -301,7 +357,7 @@ def export_inputs_cmd(
     beta: Annotated[
         float,
         typer.Option("--beta", help="Inverse temperature beta for canonical GraphBundle."),
-    ] = 1.0,
+    ] = 0.5,
     unlock_tier2a: Annotated[
         bool,
         typer.Option("--unlock-tier2a", help="Explicitly unlock tier2a_checkpoint."),
@@ -351,7 +407,7 @@ def evaluate_predictions_cmd(
     beta: Annotated[
         float,
         typer.Option("--beta", help="Inverse temperature beta for canonical GraphBundle."),
-    ] = 1.0,
+    ] = 0.5,
     seed: Annotated[
         int,
         typer.Option("--seed", help="Deterministic random seed."),

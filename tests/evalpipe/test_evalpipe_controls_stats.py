@@ -1092,3 +1092,78 @@ def test_v030_control2a_distance_matching_shell_null_and_role_tags(
     )
     n5 = null_n5_virtual_clamping(w_small, [2, 3], [0, 1], [[2]], mode="kirchhoff")
     assert n5["protocol_role"] == "optional_diagnostic"
+
+def _make_sphere_points(n: int, radius: float = 20.0) -> np.ndarray:
+    """Deterministic Fibonacci sphere points in 3D."""
+    idx = np.arange(n, dtype=np.float64)
+    phi = math.pi * (3.0 - math.sqrt(5.0))
+    y = 1.0 - (idx / max(1, n - 1)) * 2.0
+    r = np.sqrt(np.maximum(0.0, 1.0 - y * y))
+    theta = phi * idx
+    x = np.cos(theta) * r
+    z = np.sin(theta) * r
+    return np.column_stack([x, y, z]) * radius
+
+
+
+def test_fh4_contiguous_patch_null_calibration_and_invariance() -> None:
+    """F-H4: Control 2A emits permutation-invariant contiguous-patch null with calibrated FPR."""
+    n = 160
+    coords = _make_sphere_points(n, radius=22.0)
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    burial = ((dmat > 0.0) & (dmat <= 10.0)).sum(axis=1).astype(float)
+    keys = [f"A:{i + 1}" for i in range(n)]
+    ortho = [0, 1, 2, 3, 4]
+    allo = list(np.argsort(dmat[80])[:10])  # contiguous 10-residue surface patch
+
+    # Permutation invariance check
+    rng = np.random.default_rng(7)
+    scores = np.zeros(n, dtype=float)
+    pocket_center = int(rng.integers(20, 140))
+    scores[np.argsort(dmat[pocket_center])[:15]] = rng.uniform(1.0, 3.0, size=15)
+
+    res1 = negative_control_2a_matched_surface_patches(
+        scores, coords, burial, ortho, allo, ca_dmat=dmat, residue_keys=keys, n_draws=200, seed=42
+    )
+    assert "p_empirical_contiguous_patch" in res1
+    assert "patch_z_score" in res1
+    assert res1["n_patch_null_draws"] == 200
+    assert 0.0 < res1["p_empirical_contiguous_patch"] <= 1.0
+
+    perm = rng.permutation(n)
+    inv = np.argsort(perm)
+    res2 = negative_control_2a_matched_surface_patches(
+        scores[perm],
+        coords[perm],
+        burial[perm],
+        [int(inv[i]) for i in ortho],
+        [int(inv[i]) for i in allo],
+        ca_dmat=dmat[np.ix_(perm, perm)],
+        residue_keys=[keys[int(i)] for i in perm],
+        n_draws=200,
+        seed=42,
+    )
+    assert res1["p_empirical_contiguous_patch"] == pytest.approx(
+        res2["p_empirical_contiguous_patch"], abs=1e-12
+    )
+    assert res1["patch_z_score"] == pytest.approx(res2["patch_z_score"], abs=1e-12)
+
+    # Calibration check under spatially localized 80%-zero random pockets:
+    # Contiguous-patch null should maintain nominal ~5% FPR (<< residue-level over-rejection).
+    n_trials = 60
+    rejects_patch = 0
+    for t in range(n_trials):
+        trng = np.random.default_rng(1000 + t)
+        sc = np.zeros(n, dtype=float)
+        # Drop 3 random localized surface pockets (~20% of surface non-zero, 80% zeros)
+        for _ in range(3):
+            c = int(trng.integers(0, n))
+            sc[np.argsort(dmat[c])[:10]] = trng.uniform(0.5, 2.0, size=10)
+        out = negative_control_2a_matched_surface_patches(
+            sc, coords, burial, ortho, allo, ca_dmat=dmat, residue_keys=keys, n_draws=200, seed=42 + t
+        )
+        if out["p_empirical_contiguous_patch"] < 0.05:
+            rejects_patch += 1
+    fpr_patch = rejects_patch / n_trials
+    assert fpr_patch <= 0.12, f"Contiguous-patch null FPR too high: {fpr_patch:.3f}"
+
