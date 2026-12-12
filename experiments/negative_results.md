@@ -1,6 +1,6 @@
 # Permanent Negative-Results & Falsification Ledger
 
-> **Policy:** Maintained under [evaluation_protocol.md](../docs/protocol/evaluation_protocol.md) (§4) and [discovery_workflow.md](../docs/protocol/discovery_workflow.md) (§4). Every falsified hypothesis, failed gate attempt, or invalidated methodological assumption is recorded permanently here—never deleted or buried—for transparent scientific reporting.
+> **Policy:** Maintained under [evaluation_protocol.md](../docs/protocol/evaluation_protocol.md) (§4). Every falsified hypothesis, failed gate attempt, or invalidated methodological assumption is recorded permanently here—never deleted or buried—for transparent scientific reporting.
 
 ---
 
@@ -13,6 +13,7 @@
 | **NR-002** | Classical Baselines | `v3.0` (2026-12) | Raw orthosteric-seeded classical diffusive/elastic propagators (`stt_kirchhoff`, `gnm_markov`, `bond_to_bond_track_a`, `enm_prs_track_a`) suffer severe proximity anti-bias (`AUROC = 0.28–0.40`, worse than `random_noise`) on distal allosteric sites; `0/10` Track A classical baselines achieve `SUPERIOR` vs `random_noise` even after isotonic detrending | **Recorded (`v3.0`; Re-verified in `NR-003`)** |
 | **NR-003** | Classical Baselines | `v3.1` (2026-12) | Certified `evalpipe v3.1` (`HARNESS_VERSION = 0.2.0`, `beta = 0.5`, `17` papers / `29` zero-ML solvers): after fixing all `6 CRITICAL / 5 MAJOR` Day-1 fidelity bugs across the 5 classical physics modules and removing FPocket ML `Drug Score`, `0/11` Track A baselines achieve `SUPERIOR` (`0.0%` `Top-5 JI>=0.25`), pure-physics Track B ceiling drops from `0.2030` (ML-inflated) to `0.1304` (`pykvfinder`) / `0.0938` (`covib`), and all `6` all-atom cavity/rigidity/frustration leaders fail `100%` on Cα-only `Tier R3` | **Locked (`v3.1` Certified Ceiling; Guides ML/DL & Stage 2 Quantum)** |
 | **NR-004** | ML / DL Baselines | `v3.1` (2026-12) | Certified 11-model Track B-ML benchmark (`HARNESS_VERSION = 0.2.1`, `8` core + `3` secondary across `M1`–`M4`): `0/11` ML/DL solvers achieve `SUPERIOR` vs pure-classical `pykvfinder` (`0.1304`) and `0/10` auditable models achieve `SUPERIOR` on Zero-Leakage subsets; `cryptobench` suffers `+0.1819` leakage inflation (`0.2437` leaked vs `0.0618` clean); `6/11` all-atom ML leaders fail `100%` (`0/19`) on Cα-only `Tier R3`, and all `5` `R3`-compatible ML/DL models (`0.0585–0.0905`) trail pure-classical fixed-graph `essa_track_a` (`R3 = 0.1044`, `R1 = 0.1074`) | **Locked (`v3.1` Certified ML/DL Ceiling; Guides Stage 2 Quantum)** |
+| **NR-005** | Adversarial Audit | `v3.1 -> v3.2 / v1.0` (2026-12) | Multi-agent adversarial audit falsified 4 foundational `v0.2.1`/`v3.1` assumptions: `CF-01` `fpocket HEADER 0` is supervised PLS regression (not zero-ML), `CF-02` `COVIBPaperFaithfulSolver` had unconverged OpenMM Lanczos HVP (`194%–4,585%` residual error) + PLS contamination, `F-RT-01` `compare.py` omitted Holm–Bonferroni correction (flipping `deepallo`'s sole `SUPERIOR` verdict from `p = 0.0046` to `0.0506`), and `v0.2.1` structural audit pruned `27/42` primary targets while falsifying the SOP's aspirational `N >= 150` (`60` cryptic) superfamily ceiling as biophysically infeasible | **Remediated in `evalpipe v3.2` (`0.3.0`) & `v1.0` 2-Way Benchmark Suite** |
 
 ---
 
@@ -140,8 +141,8 @@ Equilibrium diffusive and harmonic Green's functions ($L_w^+$, $H^{-1}$) decay m
 ## Entry `NR-004` — Certified Track B-ML Ceiling (`0/11` `SUPERIOR` vs `pykvfinder`), Training-Corpus Leakage Inflation & `Tier R3` Collapse
 
 - **Stage / Gate:** ML / DL Baselines — Certified `evalpipe Protocol v3.1` (`HARNESS_VERSION = 0.2.1`, `beta = 0.5`, `tier1_dev`)
-- **Solver / Modules / Track:** All `11` certified Track B-ML solvers (`8` core + `3` secondary across `M1`–`M4`; `11/11` `uses_external_ml = True`, `11/11` canonicalized `SE(3)+Permutation` invariant `0.00e+00`) in [pocket_ml.py](../src/allostery/ml/pocket_ml.py), [geometric_dl.py](../src/allostery/ml/geometric_dl.py), and [plm_foundation.py](../src/allostery/ml/plm_foundation.py)
-- **Provenance:** Manifest `cd9ecc7c4af07108...` | Compact Results: [ml_tier1_summary.json](results/ml_tier1_summary.json), [ml_tier1_comparisons.json](results/ml_tier1_comparisons.json), [ml_tier1_ablations.json](results/ml_tier1_ablations.json) | Living Report: [ml_dl.md](benchmarks/ml_dl.md)
+- **Solver / Modules / Track:** All `11` certified Track B-ML solvers (`8` core + `3` secondary across `M1`–`M4`; `11/11` `uses_external_ml = True`, `11/11` canonicalized `SE(3)+Permutation` invariant `0.00e+00`) historically housed in `src/allostery/ml/{pocket_ml,geometric_dl,plm_foundation}.py` *(refactored in `v0.4.0` into `src/allostery/{ml,dl,hybrid}/`)*
+- **Provenance:** Manifest `cd9ecc7c4af07108...` | Historical `v0.3.0` Artifacts: `ml_tier1_summary.json`, `ml_tier1_comparisons.json`, `ml_tier1_ablations.json`, `ml_dl.md` *(superseded in `v1.0` by [traditional_ml.md](benchmarks/traditional_ml.md), [deep_learning.md](benchmarks/deep_learning.md), and [cross_paradigm_reference.md](benchmarks/cross_paradigm_reference.md))*
 - **Dataset Tier:** `tier1_dev` (`n = 19`: `14` non-cryptic, `5` cryptic; `8` oligomeric, `11` monomeric; `N_eff = 16`; per-model Zero-Leakage `N_clean` subsets; `eval_mode = full`, `beta = 0.5`, `seed = 42`)
 
 ### Hypotheses Tested & Falsified
@@ -152,7 +153,7 @@ Equilibrium diffusive and harmonic Green's functions ($L_w^+$, $H^{-1}$) decay m
 ### Quantitative Falsification Evidence
 - **`0 / 11` `SUPERIOR` vs Pure-Classical `pykvfinder` & `0 / 10` on Zero-Leakage Subsets:** Across Full `tier1_dev` (`n = 19`), only ASD-trained secondary control `deepallo` (`PR-AUC = 0.2763`, `6/19` clean / `13/19` leaked) passes `SUPERIOR` against geometric `fpocket` (`Δ = +0.1657`, `p_Holm = 0.0046`, `OLS p = 0.0350`), while **`0 / 11`** ML/DL models achieve `SUPERIOR` against `pykvfinder` (`deepallo`: `Δ = +0.1460`, `p_Holm = 0.0728`). On Zero-Leakage subsets (`n = N_clean`), **`0 / 10`** auditable ML/DL models achieve `SUPERIOR` against *either* `fpocket` or `pykvfinder`. The two strictly zero-leakage (`19/19` clean) core models—`pocketminer` (`0.0861 / 0.5924`) and `bindembed21` (`0.0836 / 0.5878`)—both trail `pykvfinder` (`0.1304`), `fpocket` (`0.1106`), and fixed-graph Track A `essa_track_a` (`0.1074`).
 - **Severe Training-Corpus Leakage Inflation (`cryptobench +0.1819`, `deepallo +0.0303`):** On `tier1_dev`, `cryptobench` scores **`0.2437` `PR-AUC` (`0.7353` `AUROC`)** on its `3` overlapped targets versus **`0.0618` `PR-AUC` (`0.5739` `AUROC`)** on its `16` clean targets (**`+0.1819` `PR-AUC` / `+0.1614` `AUROC` inflation**, `3.9×` ratio). `deepallo` scores **`0.2859`** on `13` ASD-overlapped targets vs **`0.2556`** on `6` clean targets (`+0.0303` inflation), losing statistical superiority on its clean subset (`p_Holm = 0.5625` vs `fpocket`, `1.0000` vs `pykvfinder`).
-- **100% `Tier R3` Collapse of All `6` All-Atom ML Leaders (`0/19`):** In the synthetic `R1 -> R3` ablation ([ml_tier1_ablations.json](results/ml_tier1_ablations.json)), all `6` all-atom/surface ML leaders (`deepallo` `0.2763 -> 0.0000`, `grasp` `0.2064 -> 0.0000`, `fpocket_drug_score` `0.1431 -> 0.0000`, `p2rank` `0.1151 -> 0.0000`, `pesto` `0.0918 -> 0.0000`, `allopred` `0.0892 -> 0.0000`) fail **`100.0%` (`0/19`)**.
+- **100% `Tier R3` Collapse of All `6` All-Atom ML Leaders (`0/19`):** In the synthetic `R1 -> R3` ablation (`v0.3.0` `ml_tier1_ablations.json`), all `6` all-atom/surface ML leaders (`deepallo` `0.2763 -> 0.0000`, `grasp` `0.2064 -> 0.0000`, `fpocket_drug_score` `0.1431 -> 0.0000`, `p2rank` `0.1151 -> 0.0000`, `pesto` `0.0918 -> 0.0000`, `allopred` `0.0892 -> 0.0000`) fail **`100.0%` (`0/19`)**.
 - **All `5` `R3`-Compatible ML/DL Models Trail Pure-Classical Cα Physics:** While all `5` Cα/sequence-compatible ML/DL models survive `19/19` on `Tier R3`, every single one—`cryptobench` (`0.0905`, inflated; `0.0618` clean), `bindembed21` (`0.0836`), `pocketminer` (`0.0823`), `ifsite` (`0.0645`, requiring virtual `N`/`C` reconstruction), and `vn_egnn` (`0.0585`)—trails pure-classical fixed-graph **`essa_track_a`** (`R3 PR-AUC = 0.1044`, `R1 = 0.1074`) and pure-classical Cα-native **`sbsmma`** (`R3 AUROC = 0.6717`).
 - **Day-1 ML Fidelity & Native Invariance Pitfalls:** Independent auditing caught `DEF-GRASP-001` (OpenBabel `mol2 -> mol2` roundtrip corrupting `C.ar -> C.3`, shifting `1BTL` probabilities by `0.339`; fixed via in-place coordinate-only H patching to `r = 0.999946`) and exposed large raw native `SE(3) + Permutation` drift in upstream checkpoints (`vn_egnn 1.0000`, `grasp 0.8646`, `pocketminer 0.7144`, `p2rank 0.4106`) requiring deterministic canonicalization.
 
@@ -165,6 +166,39 @@ General holo pocket predictors (`P2Rank`, `PeSTo`, `GrASP`, `VN-EGNN`, `IF-SiteP
 
 ---
 
+## Entry `NR-005` — Multi-Agent Adversarial Audit: Hidden PLS in `FPocket HEADER 0`, Unconverged `COVIB`, `compare.py` Holm–Bonferroni Omission & `v0.2.1` Dataset Pruning Debt
+
+- **Stage / Gate:** Cross-Cutting Adversarial Audit (`v3.1 -> v3.2` / `v0.2.1 -> v1.0`)
+- **Scope:** Full-stack audit of `src/evalpipe/`, all `38` Stage 1 classical and ML/DL solvers (`src/allostery/`), literature provenance, and `v0.2.1` benchmark structural purity (strictly zero-solver-peeking on holdout tiers).
+- **Resolution:** Remediated natively in `evalpipe v3.2` (`HARNESS_VERSION = 0.3.0`), strict D4 4-group taxonomy (`classical`, `traditional_ml`, `deep_learning`, `cross_paradigm`), and the `v1.0` 2-way superfamily-unique benchmark suite.
+
+### Falsified Assumptions & Quantitative Evidence
+
+1. **`CF-01` (CRITICAL) — `FPocket HEADER 0 Pocket Score` Is Supervised PLS Regression, Not Zero-ML Classical Geometry:**
+   - *Initial Assumption (`v3.1`, `NR-003`):* Replacing `FPocket`'s `HEADER 1 Drug Score` (Schmidtke & Barril 2010 logistic regression) with `HEADER 0 Pocket Score` (Le Guilloux et al. 2009) yielded an uncontaminated zero-ML geometric baseline (`uses_external_ml = False`).
+   - *Falsification Evidence:* Forensic paper-and-source-code inspection proved `HEADER 0 Pocket Score` is a **supervised Partial Least Squares (PLS) regression** model trained on ligand-binding pockets in Le Guilloux et al. (2009), also contaminating `covib_allatom_zigzag_fpocket`.
+   - *Remediation:* Reclassified `fpocket` (`HEADER 0`) into Pure `Traditional ML` (`uses_external_ml = True`, `training_source = "LeGuilloux2009_PLS_LigandPockets"` with mandatory `ml-leakage-audit`) and introduced pure zero-ML **`fpocket_volume`** (unsupervised Voronoi alpha-sphere pocket volume) as the Track B pure-classical geometric anchor.
+
+2. **`CF-02` (CRITICAL) — `COVIBPaperFaithfulSolver` Unconverged OpenMM Lanczos HVP & Hybrid Contamination:**
+   - *Initial Assumption (`v3.1`):* The OpenMM Lanczos HVP + ZIG-ZAG + FPocket `HEADER 0` wrapper faithfully reproduced `Szalai et al. (2026)` random-COVIB as a pure-classical baseline.
+   - *Falsification Evidence:* Independent numerical audit uncovered unconverged OpenMM minimization (`max_force = 222.65 kJ/mol/nm` on `1BTL`), negative Ritz eigenvalue (`-28.5`), unconverged unpreconditioned Lanczos (`194%–4,585%` relative residual error), an invented `0.4 * open_freq + 0.6 * mean_gain` score, cache bypass of `--verify-invariance`, and `CF-01` PLS contamination (while full-text reading confirmed `Szalai et al. 2026` is a bioRxiv preprint using AmberTools25 LMOD + PyRosetta `FastRelax` + commercial `Atlas`/FTMap).
+   - *Remediation:* Quarantined `COVIBPaperFaithfulSolver` out of the active pure-classical registry (`taxonomy_group = "cross_paradigm"` / deprecated).
+
+3. **`F-RT-01` (CRITICAL) — `compare.py` Omitted Holm–Bonferroni Correction Across Multiple Candidates:**
+   - *Initial Assumption (`v3.1`, `NR-004`):* `evalpipe compare` applied Holm–Bonferroni multiplicity correction across candidate solvers, leaving `deepallo` (`p = 0.0046`) as `SUPERIOR` against `fpocket` on Full `tier1_dev`.
+   - *Falsification Evidence:* Code inspection of `src/evalpipe/compare.py` (including `_cluster_collapsed_paired_comparison`) proved `p_holm` was not computed across the `m = 11` candidate family; applying true Holm–Bonferroni multiplicity adjustment flips `deepallo`'s sole `SUPERIOR` verdict from `p = 0.0046` to **`p_Holm = 0.0506 > 0.05` (`NOT_SUPERIOR`)**. Additional harness audits exposed `CF-03` (`canonicalize_se3_structure` `32.52–51.95 Å` drift under $C_4$ PCA eigenvalue degeneracy), `F-RT-06` (monotone non-invariance of pocket projection), `F-RT-11` (`status="failed"` `0.0` vs all-zero `+pi_p` PR-AUC loophole), and `F-RT-12` (homodimer Chain-A lexicographical tie bias).
+   - *Remediation:* Fixed all `12` verified CRITICAL/HIGH fairness findings in `evalpipe v3.2` (`HARNESS_VERSION = 0.3.0`), including two-pass Holm–Bonferroni, Van der Waerden probit projection, degenerate constant-score failure penalty, uniform `900.0 s` timeout, and canonical Gram-Schmidt fallback for degenerate PCA frames.
+
+4. **Dataset `v0.2.1` Pruning Debt (`27 / 42` Pruned) & Falsification of the `N >= 150` (`60` Cryptic) SOP Ceiling:**
+   - *Initial Assumption (`benchmark_design_sop.md`):* `v0.2.1` (`42` primary targets) was structurally clean and expandable to `N >= 150` superfamily-unique pairs (`>= 60` cryptic) across a 3-way split (`Tier 1 Dev` / `Tier 2A OBF Checkpoint` / `Tier 2B Holdout`).
+   - *Falsification Evidence:* Zero-solver-peeking structural auditing under strict 8-Gate purity (`G-E1`–`G-E8`) pruned **`27 / 42`** primary targets (catching a `5/19` FBPase cluster in `tier1_dev`, a 4th flanking missing-loop violation `3IDH_3VEY_0H5`, and `5C90` `MPD` cosolvent contacting `53.7%` of allosteric residues). Live multi-database funnel analysis (`ASD2023` `699` UniProts + `AlloBench` + `CASBench` + `BioLiP2` + `RCSB`) proved the realistic pristine superfamily-unique ceiling is **`N = 61–120`** (point estimate `~90`, `~28` cryptic), making `N >= 150` (`60` cryptic) and an OBF `tier2a` interim split (`n_cry = 4–8`, `alpha_1 = 0.005166`, Wilcoxon mathematically infeasible) unviable.
+   - *Remediation:* Consolidated into the **`v1.0` 2-way Primary Split (`Tier 1 Dev` / `Tier 2 Sealed Holdout`, $N_{\text{eff}} = N$) + `Tier 3 Official Challenge (7)` + `Aux Rigid Negatives (15)`**, lifting statistical power to `~90.7%` at $d = 0.5$ (`alpha = 0.05`) and restoring feasible cryptic Wilcoxon testing.
+
+### Scientific Lesson Retained
+Even a previously "certified" benchmark and harness can harbor hidden supervised weights inside legacy geometric tools (`FPocket HEADER 0` PLS), silent numerical non-convergence in custom physics ports (`COVIB`), unapplied multiplicity corrections (`compare.py`), and unachievable dataset size targets. Strict 4-group taxonomy isolation, independent numerical convergence checks, and live empirical database funnels are mandatory before locking a `v1.0` benchmark suite.
+
+---
+
 ## Template for Future Negative Results
 
 Copy the block below for every falsified hypothesis, pruned operator, failed rollback attempt, or negative scaling finding:
@@ -173,10 +207,10 @@ Copy the block below for every falsified hypothesis, pruned operator, failed rol
 ## Entry `NR-00X` — <Concise Title of Falsified Hypothesis / Failed Experiment>
 
 - **Stage / Gate:** Stage `<2..6B>` — Gate `G<k>` (`attempt_count: 1 | 2`)
-- **Hypothesis ID:** `H_<k>` (see [discovery_workflow.md](../docs/protocol/discovery_workflow.md))
+- **Hypothesis ID:** `H_<k>` (pre-registered hypothesis)
 - **Solver / Module / Track:** `<solver_name>` (`<module>`, Track `A | B | C`)
 - **Provenance:** Commit `<git-sha>` | Compact Summary `experiments/results/<summary>.json`
-- **Dataset Tier:** `tier1_dev` (`n=19`) | `tier2a_checkpoint` (`n=11`) | `tier2b_holdout` (`n=12`) | `tier3_challenge` (`n=7`)
+- **Dataset Tier:** `tier1_dev` (`n=25`) | `tier2_holdout` (`n=24`) | `tier3_challenge` (`n=7`) | `aux_rigid_negatives` (`n=14`)
 
 ### Hypothesis Tested
 <Exact falsifiable claim and pre-registered success threshold.>

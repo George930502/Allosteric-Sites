@@ -1,12 +1,14 @@
 # Allosteric Sites
 
 [![CI](https://github.com/George930502/Allosteric-Sites/actions/workflows/ci.yml/badge.svg)](https://github.com/George930502/Allosteric-Sites/actions/workflows/ci.yml)
-[![Version 0.3.0](https://img.shields.io/badge/version-0.3.0-informational.svg)](CHANGELOG.md)
-[![EvalPipe Protocol v3.1](https://img.shields.io/badge/evalpipe-Protocol%20v3.1-blueviolet.svg)](docs/protocol/evaluation_protocol.md)
+[![Version 0.4.0](https://img.shields.io/badge/version-0.4.0-informational.svg)](CHANGELOG.md)
+[![EvalPipe Protocol v3.2](https://img.shields.io/badge/evalpipe-Protocol%20v3.2-blueviolet.svg)](docs/protocol/evaluation_protocol.md)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**Allosteric Sites** is a scientific-neutral benchmark, blind evaluation harness (`evalpipe`), and collaborative biophysical research framework for **allosteric site discovery** (Cleveland Clinic Global Quantum + AI Challenge). It enforces strict separation between an immutable, holdout-guarded evaluation pipeline (`src/evalpipe/`) and modular discovery methods (`src/allostery/` and `submissions/`), enabling reproducible apples-to-apples comparisons across classical physics, machine learning, and quantum-biophysical solvers under identical structure cleaning, resolution guardrails (`R1`/`R2`/`R3`), spatial projection, and statistical superiority gates.
+**Allosteric Sites** serves a dual purpose for the Cleveland Clinic Global Quantum + AI Challenge:
+1. **Scientific-Neutral Teammate Evaluation Platform (`src/evalpipe/`):** An immutable, AST-isolated, holdout-guarded evaluation harness (`evalpipe 0.3.0` / Protocol `v3.2`) enforcing identical structure cleaning, resolution guardrails (`R1`/`R2`/`R3`), size-invariant projection, controls, and statistical superiority gates across every submitted method.
+2. **Collaborative Biophysical Research Repository (`src/allostery/`, `docs/`, `experiments/`):** A modular discovery library (`classical/`, `ml/`, `dl/`, `hybrid/`, `quantum/`, `coarsening/`, `hardware/`, `interpret/`), 48-baseline `v1.0` benchmark ledger, and first-principles roadmap toward quantum-biophysical allosteric scanners.
 
 ---
 
@@ -34,7 +36,7 @@ To plug in your own method in under 5 minutes:
 # Scaffold a solver under submissions/<your_method>/
 uv run evalpipe init-solver my_method --track A   # or --track B for custom graph / ML
 
-# Evaluate on tier1_dev
+# Evaluate on tier1_dev (v1.0, n = 25)
 uv run evalpipe evaluate \
   --solver submissions/my_method/solver.py:MyMethodSolver \
   --tier tier1_dev \
@@ -52,23 +54,24 @@ uv run evalpipe compare \
 
 ---
 
-## Current Verified Benchmark Ceilings (`tier1_dev`)
+## Certified `v1.0` 4-Paradigm Benchmark Ceilings (`tier1_dev`, `n = 25`)
 
-All Stage 1 classical physics (`29` zero-ML solvers across `17` papers) and supervised ML/DL (`11` solvers across `M1`–`M4`: `8` core + `3` secondary) baselines have been certified under **`evalpipe` Protocol v3.1** (`HARNESS_VERSION = 0.2.0 / 0.2.1`, `beta = 0.5`, `JI >= 0.25`, surface-patch Control 2A null, tie-averaged AP, `40/40` `SE(3) + Permutation` invariant):
+All **48** Stage 1 baselines (**30** Pure Classical, **3** Pure Traditional ML, **12** Pure Deep Learning, and **3** Quarantined Cross-Paradigm Reference solvers) are certified on the locked `v1.0` `tier1_dev` suite (`n = 25`, $N_{\text{eff}} = 25$) under **`evalpipe 0.3.0` / Protocol `v3.2`** (`beta = 0.5`, `JI >= 0.25`, distance-shell surface-patch Control 2A, tie-averaged AP, two-pass Holm–Bonferroni, uniform `900 s` timeout):
 
-| Paradigm | Track | Best Solver | `PR-AUC` | `AUROC` | `max-JI@5` | `Top-5 (JI>=0.25)` | `N_eff=16` (`PR-AUC` / `AUROC`) | Certified Verdict |
-| :--- | :---: | :--- | :-: | :-: | :-: | :-: | :-: | :--- |
-| **Classical Physics** *(Fixed-Graph)* | **A** | `essa_track_a` (`elastic_networks`) | `0.1074` | `0.5949` | `0.0705` | `0.0%` | `0.1146 / 0.5763` | `0 / 11` `SUPERIOR` vs `random_noise` (`0.0466 / 0.5036`) |
-| **Classical Physics** *(Cavity / Geo.)* | **B-Physics** | `pykvfinder` (`cavity_geometry`) | `0.1304` | `0.6104` | `0.1177` | `21.1%` | `0.1420 / 0.6327` | `0 / 15` `SUPERIOR` vs geometric `fpocket` (`0.1106 / 0.6090`) |
-| **Classical Physics** *(Highest AUROC)* | **B-Physics** | `sbsmma` (`elastic_networks`) | `0.0791` | **`0.6717`** | `0.0790` | `0.0%` | `0.0836 / 0.6868` | Cα-native (`0%` `Tier R3` failure) |
-| **ML / DL** *(Core #1 PR-AUC)* | **B-ML** | `grasp` (`geometric_dl`, `M2`) | `0.2064` | `0.6948` | `0.1020` | `15.8%` | `0.1964 / 0.6777` | `N_clean=9`: `0.2560 / 0.6813`; `0 / 11` `SUPERIOR` vs `pykvfinder`; `100%` `R3` fail |
-| **ML / DL** *(Strictly Zero-Leakage)* | **B-ML** | `pocketminer` (`geometric_dl`, `M2`) | `0.0861` | `0.5924` | `0.0868` | `5.3%` | `0.0877 / 0.5952` | `19/19` clean (`0/0` overlap); trails `pykvfinder` & `essa_track_a` |
-| **ML / DL** *(Secondary ASD-Trained)* | **B-ML** | `deepallo` (`plm_foundation`, `M3`) | **`0.2763`** | **`0.7113`** | **`0.2569`** | **`42.1%`** | **`0.2970 / 0.7437`** | `SUPERIOR` vs `fpocket` (Full only; `N_clean=6` `NOT_SUPERIOR`); `100%` `R3` fail |
-| **Quantum Propagation** | **A / B** | *Next (`H_chem`, CTQW / ENAQT-Thermo)* | — | — | — | — | — | Planned (`src/allostery/quantum/`) |
+| Paradigm | Track | Champion / Key Solver | Full `PR-AUC` | Full `AUROC` | `max-JI@5` | `Top-5 (JI>=0.25)` | Zero-Leakage / `R3` & Certified Verdict |
+| :--- | :---: | :--- | :-: | :-: | :-: | :-: | :--- |
+| **Pure Classical** *(Fixed-Graph)* | **A** | `essa_track_a` (`classical/elastic_networks`) | `0.0618` | `0.6270` | `0.0945` | `4.0%` | `25/25` zero-ML; `R3 = 0.0673` (`0%` fail); `0/11` `SUPERIOR` vs `random_noise` (`0.0382`) |
+| **Pure Classical** *(Track B #1)* | **B** | `fpocket_volume` (`classical/cavity_geometry`) | `0.1203` | `0.6994` | `0.1562` | `36.0%` | `25/25` zero-ML; `R3 = 0.0000` (`100%` fail); Rigid-Neg FAR `0.0%`; `0/16` `SUPERIOR` |
+| **Pure Classical** *(Cryptic/Mono #1)* | **B** | `pykvfinder` (`classical/cavity_geometry`) | `0.1100` | `0.6969` | `0.1413` | `28.0%` | `25/25` zero-ML; Cryptic `0.1167`, Mono `0.1683`; `R3 = 0.0000`; Rigid-Neg FAR `0.0%` |
+| **Pure Traditional ML** *(#1 Full)* | **B** | `fpocket_drug_score` (`ml/pocket_descriptors`) | `0.1255` | `0.7026` | `0.1428` | `32.0%` | `UNDISCLOSED` split; `R3 = 0.0000`; `p2rank` `23/25` clean `0.1140` (FAR `7.1%`) |
+| **Pure Deep Learning** *(#1 Full)* | **B** | `unisite_3d` (`dl/geometric_gnn`) | **`0.1886`** | `0.7252` | **`0.2204`** | **`52.0%`** | `7/25` clean `0.0733` (`+0.1601` infl.); `R3 = 0.0000`; `0/12` `SUPERIOR` vs `fpocket_volume` |
+| **Pure Deep Learning** *(#1 ZL / R3)* | **B** | `seq2pocket_cbs` (`dl/plm_foundation`) | `0.1387` | `0.7270` | `0.1537` | `20.0%` | **`14/25` clean `0.1483`** (`-0.0219` infl.); **`R3 = 0.1387`** (`seq2pocket` AUROC **`0.7606`**) |
+| **Quarantined Cross-Paradigm** | **B** | `deepallo` (`hybrid/cross_paradigm`) | `0.1763` | `0.7244` | `0.1769` | `36.0%` | `13/25` clean `0.1016` (`+0.1555` infl.); `R3 = 0.0000`; strictly quarantined |
+| **Quantum Propagation** | **A / B** | *Next (`H_chem`, CTQW / ENAQT-Thermo)* | — | — | — | — | Stage 2–3 (`src/allostery/quantum/`) |
 
-- **Living Reports:** [experiments/benchmarks/classical_physics.md](experiments/benchmarks/classical_physics.md) · [experiments/benchmarks/ml_dl.md](experiments/benchmarks/ml_dl.md)
-- **Machine-Verifiable Summaries (`< 250 KB`):** Classical ([summary](experiments/results/classical_tier1_summary.json) · [comparisons](experiments/results/classical_tier1_comparisons.json) · [ablations](experiments/results/classical_tier1_ablations.json)) | ML/DL ([summary](experiments/results/ml_tier1_summary.json) · [comparisons](experiments/results/ml_tier1_comparisons.json) · [ablations](experiments/results/ml_tier1_ablations.json))
-- **Falsification & Negative-Results Ledger:** [experiments/negative_results.md](experiments/negative_results.md) (`NR-000`–`NR-004`)
+- **Living Reports (`v1.0`):** [classical_physics.md](experiments/benchmarks/classical_physics.md) · [traditional_ml.md](experiments/benchmarks/traditional_ml.md) · [deep_learning.md](experiments/benchmarks/deep_learning.md) · [cross_paradigm_reference.md](experiments/benchmarks/cross_paradigm_reference.md)
+- **Machine-Verifiable Summaries (`< 250 KB`):** Classical ([summary](experiments/results/classical_tier1_summary.json) · [comparisons](experiments/results/classical_tier1_comparisons.json) · [ablations](experiments/results/classical_tier1_ablations.json)) | Traditional ML ([summary](experiments/results/traditional_ml_tier1_summary.json) · [comparisons](experiments/results/traditional_ml_tier1_comparisons.json) · [ablations](experiments/results/traditional_ml_tier1_ablations.json)) | Deep Learning ([summary](experiments/results/deep_learning_tier1_summary.json) · [comparisons](experiments/results/deep_learning_tier1_comparisons.json) · [ablations](experiments/results/deep_learning_tier1_ablations.json)) | Cross-Paradigm ([summary](experiments/results/cross_paradigm_tier1_summary.json) · [comparisons](experiments/results/cross_paradigm_tier1_comparisons.json) · [ablations](experiments/results/cross_paradigm_tier1_ablations.json)) | Rigid Negatives ([calibration](experiments/results/rigid_negatives_calibration.json))
+- **Field Synthesis & Falsification Ledger:** [baseline_synthesis_and_open_problems.md](docs/theory/baseline_synthesis_and_open_problems.md) · [experiments/negative_results.md](experiments/negative_results.md) (`NR-000`–`NR-005`)
 
 ---
 
@@ -78,14 +81,14 @@ All Stage 1 classical physics (`29` zero-ML solvers across `17` papers) and supe
 
 | Tier | Manifest | Targets | Strata | Role & Access Policy |
 | :--- | :--- | :---: | :--- | :--- |
-| **Tier 1** | [tier1_dev.json](data/benchmarks/tier1_dev.json) | **19** | 14 preformed, 5 cryptic | Default development & tuning tier |
-| **Tier 2A** | [tier2a_checkpoint.json](data/benchmarks/tier2a_checkpoint.json) | **11** | 7 preformed, 4 cryptic | Periodic OOD checkpoint (`--unlock-tier2a`; never for tuning) |
-| **Tier 2B** | [tier2b_holdout.json](data/benchmarks/tier2b_holdout.json) | **12** | 8 preformed, 4 cryptic | Sealed one-shot confirmatory holdout (`--confirm-one-shot-holdout`) |
+| **Tier 1** | [tier1_dev.json](data/benchmarks/tier1_dev.json) | **25** | 18 preformed, 7 cryptic (`5` Cryo-EM) | Default development & tuning tier ($N_{\text{eff}} = 25$) |
+| **Tier 2** | [tier2_holdout.json](data/benchmarks/tier2_holdout.json) | **24** | 18 preformed, 6 cryptic (`6` Cryo-EM) | Sealed one-shot confirmatory holdout (`--confirm-one-shot-holdout`) |
 | **Tier 3** | [tier3_challenge.json](data/benchmarks/tier3_challenge.json) | **7** | 4 official + 3 controls | Challenge stress-test panel (`KRAS`, `BCR-ABL1`, `MYH7`, `MYC-MAX`) |
+| **Aux** | [aux_rigid_negatives.json](data/benchmarks/aux_rigid_negatives.json) | **14** | 14 rigid non-allosteric negatives | Inter-protein specificity & false-alarm calibration panel |
 
-- **Zero Cross-Tier Leakage:** All 42 primary targets are verified allosteric sites (ASD / ASBench) with `0 / 863` cross-tier homology violations (`max_seq_id = 0.219 < 0.30`, `max_tm = 0.497 < 0.50`) and SHA-256 locked manifests (`make verify-manifests`).
-- **Dual-Track Fairness:** **Track A** locks the canonical `GraphBundle` (`uses_custom_graph=False`, `uses_external_ml=False`) for strict representation parity; **Track B** permits custom graphs, 3D descriptors, or external ML priors through the identical `SolverOutput` and scoring pipeline.
-- **Protocol v3.1 Endpoints:** Tie-averaged macro `PR-AUC`, prevalence-neutral `AUROC` co-gate with `log(prevalence)` OLS adjustment, `max-JI@Top-5`, `Top-K (JI >= 0.25)` hit rates, `EF@5%/10%`, surface-patch Control 2A null (`beta = 0.5`), Nulls `N1`–`N4`, and 50/50 IPW stratum non-regression. Full specification: [docs/protocol/evaluation_protocol.md](docs/protocol/evaluation_protocol.md).
+- **Zero Cross-Tier Leakage (`v1.0`):** All `49` primary targets are superfamily-unique verified allosteric sites ($N_{\text{eff}} = 49$; `0` organic cosolvents `<= 4.5 Å`, `0` flanking missing loops `<= 5.0 Å`, `22.4%` Cryo-EM) with `0 / 1,727` cross-tier homology violations (`max_seq_id = 0.2923 < 0.30`, `max_tm_score = 0.4592 < 0.50`, `0` CATH/Pfam/ECOD overlaps) and `4/4` SHA-256 locked manifests (`make verify-manifests`).
+- **D4 4-Group & Dual-Track Fairness:** Strict separation of `classical`, `traditional_ml`, `deep_learning`, and quarantined `cross_paradigm` leaderboards; **Track A** locks the canonical `GraphBundle` (`uses_custom_graph=False`, `uses_external_ml=False`) for strict representation parity; **Track B** permits custom graphs, 3D descriptors, or external ML priors through the identical `SolverOutput` and scoring pipeline.
+- **Protocol `v3.2` (`evalpipe 0.3.0`) Endpoints:** Two-pass Holm–Bonferroni corrected tie-averaged `PR-AUC`, prevalence-neutral `AUROC` co-gate with `log(prevalence)` OLS adjustment, monotone-invariant Van der Waerden probit projection, `max-JI@Top-5`, `Top-K (JI >= 0.25)` hit rates, `DCA <= 4.0 Å` / `DCC <= 10.0 Å`, distance-shell (`±5 Å`) contiguous BFS surface-patch Control 2A null (`beta = 0.5`), Nulls `N1`–`N4`, and 50/50 IPW stratum non-regression. Full specification: [docs/protocol/evaluation_protocol.md](docs/protocol/evaluation_protocol.md).
 
 ---
 
@@ -94,16 +97,16 @@ All Stage 1 classical physics (`29` zero-ML solvers across `17` papers) and supe
 ```text
 Allosteric-Sites/
 ├── src/
-│   ├── evalpipe/          # Locked scientific-neutral evaluation & comparison harness (v0.2.1 / Protocol v3.1)
-│   └── allostery/         # Core validated discovery library (classical/, ml/, quantum/, coarsening/, hardware/, hybrid/, interpret/)
+│   ├── evalpipe/          # Locked scientific-neutral evaluation & comparison harness (evalpipe 0.3.0 / Protocol v3.2)
+│   └── allostery/         # Core validated discovery library (classical/, ml/, dl/, hybrid/, quantum/, coarsening/, hardware/, interpret/)
 ├── submissions/           # Plug-and-play collaborator & experimental solver sandbox
 │   └── _template/         # Reference Track A/B solver + structure-free unit test
 ├── data/
-│   ├── benchmarks/        # SHA-256 locked tier manifests & cross-tier leakage audit
-│   └── structures/        # Precomputed biochemical profiles & tier1 allostery atlas
+│   ├── benchmarks/        # SHA-256 locked v1.0 tier manifests & cross-tier leakage audit
+│   └── structures/        # Precomputed biochemical profiles & tier1 allostery atlas (n = 25)
 ├── docs/                  # Scientific background, domain theory, protocol & canonical bibliography (references.bib)
-├── experiments/           # Committed research ledger (benchmarks/, results/ <250 KB JSONs, negative_results.md)
-├── scripts/               # Reproducible data, benchmark-runner & hygiene utilities
+├── experiments/           # Committed research ledger (4 living reports, results/ <250 KB JSONs, negative_results.md)
+├── scripts/               # Reproducible data, benchmark-runner (run_classical_baselines.py, run_learned_baselines.py) & hygiene utilities
 └── tests/                 # 1-to-1 mirrored unit & integration suites (structure-free CI + local structure-backed)
 ```
 
@@ -129,7 +132,7 @@ If you use this benchmark, evaluation harness, or biophysical analysis in your r
 @software{chang2026allostericsites,
   author       = {Chang, Yi-Chun},
   title        = {{Allosteric Sites}: Scientific-Neutral Benchmark, Evaluation Harness, and Quantum-Biophysical Research Framework},
-  version      = {0.3.0},
+  version      = {0.4.0},
   year         = {2026},
   license      = {MIT},
   url          = {https://github.com/George930502/Allosteric-Sites}

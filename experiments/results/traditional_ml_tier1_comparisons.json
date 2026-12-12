@@ -1,0 +1,596 @@
+{
+  "schema_version": "1.0",
+  "harness_version": "0.3.0",
+  "git_commit_sha": "cfe291d",
+  "timestamp_utc": "2026-12-12T02:02:35Z",
+  "dataset_tier": "tier1_dev",
+  "manifest_sha256": "82b02316336d498f5a15328b18babc5283a1727d9c30dada02ce9bb862fcaa9c",
+  "eval_mode": "full",
+  "seed": 42,
+  "taxonomy_group": "traditional_ml",
+  "classical_leader": "fpocket_volume",
+  "vs_fpocket_volume_full": {
+    "baseline_solver": null,
+    "n_family_tests": 3,
+    "comparisons": [
+      {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "fpocket",
+        "parity_status": "same_track_B",
+        "n_paired_targets": 25,
+        "n_family_tests": 3,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.1202611778144033,
+        "mean_pr_auc_candidate": 0.0930893650800092,
+        "delta_pr_auc": -0.027171812734394077,
+        "mean_auroc_baseline": 0.6993811461826731,
+        "mean_auroc_candidate": 0.6147358570035562,
+        "delta_auroc": -0.084645289179117,
+        "mean_max_ji_top5_baseline": 0.15618345437027634,
+        "mean_max_ji_top5_candidate": 0.10478791084019079,
+        "delta_max_ji_top5": -0.051395543530085526,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 0.6538717967647237,
+          "p_two_sided": 0.21795726558824124,
+          "r_rb": -0.3142857142857143,
+          "bca_ci": [
+            -0.10024618108228305,
+            0.05237509732500256
+          ],
+          "ipw_mean_diff": -0.013530415836807906
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 0.1707437777556426,
+          "p_two_sided": 0.056914592585214197,
+          "r_rb": -0.4857142857142857,
+          "bca_ci": [
+            -0.16883239820072451,
+            -0.018129426889597913
+          ]
+        },
+        "prevalence_neutral_pass": false
+      },
+      {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "fpocket_drug_score",
+        "parity_status": "same_track_B",
+        "n_paired_targets": 25,
+        "n_family_tests": 3,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.1202611778144033,
+        "mean_pr_auc_candidate": 0.1255105345752436,
+        "delta_pr_auc": 0.005249356760840301,
+        "mean_auroc_baseline": 0.6993811461826731,
+        "mean_auroc_candidate": 0.7026244119323168,
+        "delta_auroc": 0.0032432657496438157,
+        "mean_max_ji_top5_baseline": 0.15618345437027634,
+        "mean_max_ji_top5_candidate": 0.1427760691183939,
+        "delta_max_ji_top5": -0.013407385251882403,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 0.9105456198308677,
+          "p_two_sided": 0.8092039689931078,
+          "r_rb": -0.06315789473684211,
+          "bca_ci": [
+            -0.04545556877639806,
+            0.07649375218436233
+          ],
+          "ipw_mean_diff": -0.0017491354064919657
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_two_sided": 0.6873736155096972,
+          "r_rb": 0.10526315789473684,
+          "bca_ci": [
+            -0.03321545429901588,
+            0.03454696660291338
+          ]
+        },
+        "prevalence_neutral_pass": false
+      },
+      {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "p2rank",
+        "parity_status": "same_track_B",
+        "n_paired_targets": 25,
+        "n_family_tests": 3,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.1202611778144033,
+        "mean_pr_auc_candidate": 0.11802297554474825,
+        "delta_pr_auc": -0.0022382022696550543,
+        "mean_auroc_baseline": 0.6993811461826731,
+        "mean_auroc_candidate": 0.6944404146730213,
+        "delta_auroc": -0.004940731509651824,
+        "mean_max_ji_top5_baseline": 0.15618345437027634,
+        "mean_max_ji_top5_candidate": 0.13340000285741116,
+        "delta_max_ji_top5": -0.022783451512865174,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 0.9105456198308677,
+          "p_two_sided": 0.45527280991543384,
+          "r_rb": -0.19047619047619047,
+          "bca_ci": [
+            -0.03308694903763831,
+            0.041693172929864644
+          ],
+          "ipw_mean_diff": -0.010620654202661535
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_two_sided": 0.7938390455415016,
+          "r_rb": -0.06666666666666667,
+          "bca_ci": [
+            -0.05088074765790841,
+            0.04058732986465718
+          ]
+        },
+        "prevalence_neutral_pass": false
+      }
+    ]
+  },
+  "vs_classical_leader_full": {
+    "baseline_solver": null,
+    "n_family_tests": 3,
+    "comparisons": [
+      {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "fpocket",
+        "parity_status": "same_track_B",
+        "n_paired_targets": 25,
+        "n_family_tests": 3,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.1202611778144033,
+        "mean_pr_auc_candidate": 0.0930893650800092,
+        "delta_pr_auc": -0.027171812734394077,
+        "mean_auroc_baseline": 0.6993811461826731,
+        "mean_auroc_candidate": 0.6147358570035562,
+        "delta_auroc": -0.084645289179117,
+        "mean_max_ji_top5_baseline": 0.15618345437027634,
+        "mean_max_ji_top5_candidate": 0.10478791084019079,
+        "delta_max_ji_top5": -0.051395543530085526,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 0.6538717967647237,
+          "p_two_sided": 0.21795726558824124,
+          "r_rb": -0.3142857142857143,
+          "bca_ci": [
+            -0.10024618108228305,
+            0.05237509732500256
+          ],
+          "ipw_mean_diff": -0.013530415836807906
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 0.1707437777556426,
+          "p_two_sided": 0.056914592585214197,
+          "r_rb": -0.4857142857142857,
+          "bca_ci": [
+            -0.16883239820072451,
+            -0.018129426889597913
+          ]
+        },
+        "prevalence_neutral_pass": false
+      },
+      {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "fpocket_drug_score",
+        "parity_status": "same_track_B",
+        "n_paired_targets": 25,
+        "n_family_tests": 3,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.1202611778144033,
+        "mean_pr_auc_candidate": 0.1255105345752436,
+        "delta_pr_auc": 0.005249356760840301,
+        "mean_auroc_baseline": 0.6993811461826731,
+        "mean_auroc_candidate": 0.7026244119323168,
+        "delta_auroc": 0.0032432657496438157,
+        "mean_max_ji_top5_baseline": 0.15618345437027634,
+        "mean_max_ji_top5_candidate": 0.1427760691183939,
+        "delta_max_ji_top5": -0.013407385251882403,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 0.9105456198308677,
+          "p_two_sided": 0.8092039689931078,
+          "r_rb": -0.06315789473684211,
+          "bca_ci": [
+            -0.04545556877639806,
+            0.07649375218436233
+          ],
+          "ipw_mean_diff": -0.0017491354064919657
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_two_sided": 0.6873736155096972,
+          "r_rb": 0.10526315789473684,
+          "bca_ci": [
+            -0.03321545429901588,
+            0.03454696660291338
+          ]
+        },
+        "prevalence_neutral_pass": false
+      },
+      {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "p2rank",
+        "parity_status": "same_track_B",
+        "n_paired_targets": 25,
+        "n_family_tests": 3,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.1202611778144033,
+        "mean_pr_auc_candidate": 0.11802297554474825,
+        "delta_pr_auc": -0.0022382022696550543,
+        "mean_auroc_baseline": 0.6993811461826731,
+        "mean_auroc_candidate": 0.6944404146730213,
+        "delta_auroc": -0.004940731509651824,
+        "mean_max_ji_top5_baseline": 0.15618345437027634,
+        "mean_max_ji_top5_candidate": 0.13340000285741116,
+        "delta_max_ji_top5": -0.022783451512865174,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 0.9105456198308677,
+          "p_two_sided": 0.45527280991543384,
+          "r_rb": -0.19047619047619047,
+          "bca_ci": [
+            -0.03308694903763831,
+            0.041693172929864644
+          ],
+          "ipw_mean_diff": -0.010620654202661535
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_two_sided": 0.7938390455415016,
+          "r_rb": -0.06666666666666667,
+          "bca_ci": [
+            -0.05088074765790841,
+            0.04058732986465718
+          ]
+        },
+        "prevalence_neutral_pass": false
+      }
+    ]
+  },
+  "zero_leakage": [
+    {
+      "solver_name": "fpocket",
+      "taxonomy_group": "traditional_ml",
+      "leakage_status": "undisclosed_split",
+      "n_total": 25,
+      "n_clean": null,
+      "n_leaked": null,
+      "vs_fpocket_volume": null,
+      "vs_classical_leader": null,
+      "vs_p2rank": null
+    },
+    {
+      "solver_name": "fpocket_drug_score",
+      "taxonomy_group": "traditional_ml",
+      "leakage_status": "undisclosed_split",
+      "n_total": 25,
+      "n_clean": null,
+      "n_leaked": null,
+      "vs_fpocket_volume": null,
+      "vs_classical_leader": null,
+      "vs_p2rank": null
+    },
+    {
+      "solver_name": "p2rank",
+      "taxonomy_group": "traditional_ml",
+      "leakage_status": "partial_overlap",
+      "n_total": 25,
+      "n_clean": 23,
+      "n_leaked": 2,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "p2rank",
+        "parity_status": "same_track_B",
+        "n_paired_targets": 23,
+        "n_family_tests": 1,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.12075168500755859,
+        "mean_pr_auc_candidate": 0.1140360165067667,
+        "delta_pr_auc": -0.0067156685007918725,
+        "mean_auroc_baseline": 0.6861054232777194,
+        "mean_auroc_candidate": 0.6832118825323609,
+        "delta_auroc": -0.0028935407453585683,
+        "mean_max_ji_top5_baseline": 0.1552718706923293,
+        "mean_max_ji_top5_candidate": 0.12406851838384644,
+        "delta_max_ji_top5": -0.03120335230848292,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 0.32714387454989213,
+          "p_two_sided": 0.32714387454989213,
+          "r_rb": -0.2631578947368421,
+          "bca_ci": [
+            -0.035583246377554514,
+            0.04399141932155472
+          ],
+          "ipw_mean_diff": -0.013172047107074699
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 0.8788507586415779,
+          "p_two_sided": 0.8788507586415779,
+          "r_rb": -0.04093567251461988,
+          "bca_ci": [
+            -0.050301781555629775,
+            0.04552770890633402
+          ]
+        },
+        "prevalence_neutral_pass": false
+      },
+      "vs_classical_leader": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "p2rank",
+        "parity_status": "same_track_B",
+        "n_paired_targets": 23,
+        "n_family_tests": 1,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.12075168500755859,
+        "mean_pr_auc_candidate": 0.1140360165067667,
+        "delta_pr_auc": -0.0067156685007918725,
+        "mean_auroc_baseline": 0.6861054232777194,
+        "mean_auroc_candidate": 0.6832118825323609,
+        "delta_auroc": -0.0028935407453585683,
+        "mean_max_ji_top5_baseline": 0.1552718706923293,
+        "mean_max_ji_top5_candidate": 0.12406851838384644,
+        "delta_max_ji_top5": -0.03120335230848292,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 0.32714387454989213,
+          "p_two_sided": 0.32714387454989213,
+          "r_rb": -0.2631578947368421,
+          "bca_ci": [
+            -0.035583246377554514,
+            0.04399141932155472
+          ],
+          "ipw_mean_diff": -0.013172047107074699
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 0.8788507586415779,
+          "p_two_sided": 0.8788507586415779,
+          "r_rb": -0.04093567251461988,
+          "bca_ci": [
+            -0.050301781555629775,
+            0.04552770890633402
+          ]
+        },
+        "prevalence_neutral_pass": false
+      },
+      "vs_p2rank": null
+    }
+  ],
+  "pure_champions_head_to_head": {
+    "family_size_m": 3,
+    "champions": {
+      "classical_physics": "fpocket_volume",
+      "traditional_ml": "fpocket_drug_score",
+      "deep_learning": "unisite_3d"
+    },
+    "full": [
+      {
+        "pair_id": "trad_vs_classical",
+        "baseline": "fpocket_volume",
+        "candidate": "fpocket_drug_score",
+        "holm_m3_pr_auc_p_adj": 0.8092039689931078,
+        "holm_m3_auroc_p_adj": 0.9403891948042385,
+        "comparison": {
+          "baseline_name": "fpocket_volume",
+          "candidate_name": "fpocket_drug_score",
+          "parity_status": "same_track_B",
+          "n_paired_targets": 25,
+          "n_family_tests": 1,
+          "underpowered_subset_warning": false,
+          "mean_pr_auc_baseline": 0.1202611778144033,
+          "mean_pr_auc_candidate": 0.1255105345752436,
+          "delta_pr_auc": 0.005249356760840301,
+          "mean_auroc_baseline": 0.6993811461826731,
+          "mean_auroc_candidate": 0.7026244119323168,
+          "delta_auroc": 0.0032432657496438157,
+          "mean_max_ji_top5_baseline": 0.15618345437027634,
+          "mean_max_ji_top5_candidate": 0.1427760691183939,
+          "delta_max_ji_top5": -0.013407385251882403,
+          "verdict": "NOT_SUPERIOR",
+          "pr_auc_gate": {
+            "passed": false,
+            "p_holm": 0.8092039689931078,
+            "p_two_sided": 0.8092039689931078,
+            "r_rb": -0.06315789473684211,
+            "bca_ci": [
+              -0.04545556877639806,
+              0.07649375218436233
+            ],
+            "ipw_mean_diff": -0.0017491354064919657
+          },
+          "auroc_gate": {
+            "passed": false,
+            "p_holm": 0.6873736155096972,
+            "p_two_sided": 0.6873736155096972,
+            "r_rb": 0.10526315789473684,
+            "bca_ci": [
+              -0.03321545429901588,
+              0.03454696660291338
+            ]
+          },
+          "prevalence_neutral_pass": false
+        }
+      },
+      {
+        "pair_id": "dl_vs_classical",
+        "baseline": "fpocket_volume",
+        "candidate": "unisite_3d",
+        "holm_m3_pr_auc_p_adj": 0.4942892050806862,
+        "holm_m3_auroc_p_adj": 0.9403891948042385,
+        "comparison": {
+          "baseline_name": "fpocket_volume",
+          "candidate_name": "unisite_3d",
+          "parity_status": "same_track_B",
+          "n_paired_targets": 25,
+          "n_family_tests": 1,
+          "underpowered_subset_warning": false,
+          "mean_pr_auc_baseline": 0.1202611778144033,
+          "mean_pr_auc_candidate": 0.1885630377189646,
+          "delta_pr_auc": 0.06830185990456134,
+          "mean_auroc_baseline": 0.6993811461826731,
+          "mean_auroc_candidate": 0.7252244470385625,
+          "delta_auroc": 0.025843300855889473,
+          "mean_max_ji_top5_baseline": 0.15618345437027634,
+          "mean_max_ji_top5_candidate": 0.22039032927145452,
+          "delta_max_ji_top5": 0.06420687490117817,
+          "verdict": "NOT_SUPERIOR",
+          "pr_auc_gate": {
+            "passed": false,
+            "p_holm": 0.2471446025403431,
+            "p_two_sided": 0.2471446025403431,
+            "r_rb": 0.29523809523809524,
+            "bca_ci": [
+              0.0042905825387017475,
+              0.19755032897682473
+            ],
+            "ipw_mean_diff": 0.08042579107731046
+          },
+          "auroc_gate": {
+            "passed": false,
+            "p_holm": 0.37026127045291435,
+            "p_two_sided": 0.37026127045291435,
+            "r_rb": 0.22857142857142856,
+            "bca_ci": [
+              -0.033235666807461116,
+              0.09012618764642132
+            ]
+          },
+          "prevalence_neutral_pass": false
+        }
+      },
+      {
+        "pair_id": "dl_vs_trad",
+        "baseline": "fpocket_drug_score",
+        "candidate": "unisite_3d",
+        "holm_m3_pr_auc_p_adj": 0.18585836561148897,
+        "holm_m3_auroc_p_adj": 0.9403891948042385,
+        "comparison": {
+          "baseline_name": "fpocket_drug_score",
+          "candidate_name": "unisite_3d",
+          "parity_status": "same_track_B",
+          "n_paired_targets": 25,
+          "n_family_tests": 1,
+          "underpowered_subset_warning": false,
+          "mean_pr_auc_baseline": 0.1255105345752436,
+          "mean_pr_auc_candidate": 0.1885630377189646,
+          "delta_pr_auc": 0.06305250314372104,
+          "mean_auroc_baseline": 0.7026244119323168,
+          "mean_auroc_candidate": 0.7252244470385625,
+          "delta_auroc": 0.022600035106245656,
+          "mean_max_ji_top5_baseline": 0.1427760691183939,
+          "mean_max_ji_top5_candidate": 0.22039032927145452,
+          "delta_max_ji_top5": 0.07761426015306058,
+          "verdict": "NOT_SUPERIOR",
+          "pr_auc_gate": {
+            "passed": false,
+            "p_holm": 0.06195278853716299,
+            "p_two_sided": 0.06195278853716299,
+            "r_rb": 0.47619047619047616,
+            "bca_ci": [
+              -0.010424734761786054,
+              0.17890823312707893
+            ],
+            "ipw_mean_diff": 0.08217492648380244
+          },
+          "auroc_gate": {
+            "passed": false,
+            "p_holm": 0.3134630649347462,
+            "p_two_sided": 0.3134630649347462,
+            "r_rb": 0.2571428571428571,
+            "bca_ci": [
+              -0.027533795545852526,
+              0.07609236418902579
+            ]
+          },
+          "prevalence_neutral_pass": false
+        }
+      }
+    ],
+    "zero_leakage": [
+      {
+        "pair_id": "trad_vs_classical",
+        "baseline": "fpocket_volume",
+        "candidate": "fpocket_drug_score",
+        "n_clean": null,
+        "holm_m3_pr_auc_p_adj": null,
+        "holm_m3_auroc_p_adj": null,
+        "comparison": null
+      },
+      {
+        "pair_id": "dl_vs_classical",
+        "baseline": "fpocket_volume",
+        "candidate": "unisite_3d",
+        "n_clean": 7,
+        "holm_m3_pr_auc_p_adj": 0.3125,
+        "holm_m3_auroc_p_adj": 0.4375,
+        "comparison": {
+          "baseline_name": "fpocket_volume",
+          "candidate_name": "unisite_3d",
+          "parity_status": "same_track_B",
+          "n_paired_targets": 7,
+          "n_family_tests": 1,
+          "underpowered_subset_warning": true,
+          "mean_pr_auc_baseline": 0.1280055839646023,
+          "mean_pr_auc_candidate": 0.07329258871082946,
+          "delta_pr_auc": -0.05471299525377283,
+          "mean_auroc_baseline": 0.6501883893087238,
+          "mean_auroc_candidate": 0.5833288666197792,
+          "delta_auroc": -0.06685952268894457,
+          "mean_max_ji_top5_baseline": 0.12124315350121802,
+          "mean_max_ji_top5_candidate": 0.05170068027210884,
+          "delta_max_ji_top5": -0.06954247322910918,
+          "verdict": "NOT_SUPERIOR",
+          "pr_auc_gate": {
+            "passed": false,
+            "p_holm": 0.3125,
+            "p_two_sided": 0.3125,
+            "r_rb": -0.6,
+            "bca_ci": [
+              -0.11321486741331124,
+              -0.012864402932212677
+            ],
+            "ipw_mean_diff": -0.03632459130029052
+          },
+          "auroc_gate": {
+            "passed": false,
+            "p_holm": 0.4375,
+            "p_two_sided": 0.4375,
+            "r_rb": -0.4666666666666667,
+            "bca_ci": [
+              -0.1879975104669905,
+              0.0446790356732601
+            ]
+          },
+          "prevalence_neutral_pass": false
+        }
+      },
+      {
+        "pair_id": "dl_vs_trad",
+        "baseline": "fpocket_drug_score",
+        "candidate": "unisite_3d",
+        "n_clean": null,
+        "holm_m3_pr_auc_p_adj": null,
+        "holm_m3_auroc_p_adj": null,
+        "comparison": null
+      }
+    ]
+  }
+}

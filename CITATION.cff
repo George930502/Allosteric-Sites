@@ -2,8 +2,8 @@ cff-version: 1.2.0
 type: software
 message: "If you use this benchmark, evaluation harness, or biophysical analysis in your research, please cite it using the metadata below."
 title: "Allosteric Sites: Scientific-Neutral Benchmark, Evaluation Harness, and Quantum-Biophysical Research Framework"
-version: "0.3.0"
-date-released: "2026-12-08"
+version: "0.4.0"
+date-released: "2026-12-12"
 license: MIT
 repository-code: "https://github.com/George930502/Allosteric-Sites"
 url: "https://github.com/George930502/Allosteric-Sites"
@@ -21,11 +21,13 @@ keywords:
   - scientific benchmark
 abstract: >-
   Allosteric Sites is a scientific-neutral benchmark, blind evaluation harness
-  (evalpipe, Protocol v3.1), and modular biophysical research framework for
-  allosteric site discovery. It provides SHA-256 locked, homology-partitioned
-  benchmark tiers, Dual-Track representation parity enforcement, red-team
-  certified statistical controls, 27 zero-ML classical physics baselines across
-  17 primary papers, and 11 supervised ML/DL baselines (Track B-ML, with full
-  and zero-leakage dual reporting) across 11 primary papers, establishing
-  reproducible ceilings for quantum-biophysical solvers. Primary literature
-  references are maintained in docs/references.bib.
+  (evalpipe 0.3.0 / Protocol v3.2), and modular biophysical research framework
+  for allosteric site discovery. It provides the SHA-256 locked,
+  homology-partitioned v1.0 70-target benchmark suite (25 tier1_dev, 24
+  tier2_holdout, 7 tier3_challenge, and 14 aux_rigid_negatives), Dual-Track
+  representation parity enforcement, red-team certified statistical controls,
+  and 48 certified baselines across 4 paradigms (classical physics, traditional
+  ML, deep learning, and quarantined cross-paradigm/hybrid, with Full and
+  Zero-Leakage co-reporting), establishing reproducible ceilings for
+  quantum-biophysical solvers. Primary literature references are maintained in
+  docs/references.bib.

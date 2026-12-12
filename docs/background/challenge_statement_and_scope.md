@@ -70,7 +70,7 @@ Participants must take the **unbound (apo)** PDB structure as input and **blind-
 
 - **Additional Generalizability Targets (Highly Encouraged):** Select additional validated allosteric proteins from the **Allosteric Database (ASD)** [25] to demonstrate generalizability and scalability.
 
-> **Locked Benchmark Alignment:** Beyond the 4 minimum challenge targets above, our locked evaluation & team comparison suite (`evalpipe`, [evaluation_protocol.md](../protocol/evaluation_protocol.md)) comprises **`49` total targets** (`0/863` cross-tier leakage): **`42` primary `VERIFIED_ALLOSTERIC` pairs** from ASD v4.10 / ASBench (`tier1_dev = 19` [`14` pre / `5` cry], `tier2a_checkpoint = 11` [`7`/`4`], `tier2b_holdout = 12` [`8`/`4`]) plus **`7` `tier3_challenge` entries** — adding atomic-resolution paired controls (`2G1T` truly myristoyl-empty BCR-ABL1 + `1OPL` kinase-only `242–513`; `9I8P → 9GZ2` atomic human β-cardiac myosin) and strict Tier `R3` Cα-only guardrails for `5TBY` (see [target_structural_dossier.md](target_structural_dossier.md)).
+> **Locked `v1.0` Benchmark Alignment:** Beyond the 4 minimum challenge targets above, our locked evaluation & team comparison suite (`evalpipe 0.3.0` / Protocol `v3.2`, [evaluation_protocol.md](../protocol/evaluation_protocol.md)) comprises **`70` total targets** (`0 / 1,727` cross-tier leakage, `max_seq_id = 0.2923 < 0.30`, `max_tm_score = 0.4592 < 0.50`, `0` CATH/Pfam/ECOD overlaps): **`49` primary superfamily-unique `VERIFIED_ALLOSTERIC` pairs** (`tier1_dev = 25` [`18` preformed / `7` cryptic, `5` Cryo-EM], `tier2_holdout = 24` [`18` preformed / `6` cryptic, `6` Cryo-EM]; $N_{\text{eff}} = 49$), **`7` `tier3_challenge` entries** — adding atomic-resolution paired controls (`2G1T` truly myristoyl-empty BCR-ABL1 + `1OPL` kinase-only `242–513`; `9I8P → 9GZ2` atomic human β-cardiac myosin) and strict Tier `R3` Cα-only guardrails for `5TBY` (see [target_structural_dossier.md](target_structural_dossier.md)) — and **`14` `aux_rigid_negatives`** inter-protein specificity controls.
 
 ---
 
@@ -104,4 +104,4 @@ Participants must take the **unbound (apo)** PDB structure as input and **blind-
 | 24 | Dang CV, Reddy EP, Shokat KM, Soucek L (2017) | Drugging the "undruggable" cancer targets | Nat Rev Cancer 17:502–508 | `10.1038/nrc.2017.36` | P3 |
 | 25 | Shen Q et al. (2016) | ASD v3.0: unraveling allosteric regulation with structural mechanisms and biological networks | Nucleic Acids Res 44:D527–D535 | `10.1093/nar/gkv902` | P3 |
 
-*(From these 25 seed references, our consolidated literature foundation expands to **`129` unique curated papers** — `0` duplicates — cataloged in [references.bib](../references.bib).)*
+*(From these 25 seed references, our consolidated canonical bibliography expands to **`182` BibTeX entries** — `0` duplicates — cataloged in [references.bib](../references.bib).)*

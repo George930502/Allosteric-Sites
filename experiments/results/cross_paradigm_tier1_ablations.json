@@ -1,0 +1,300 @@
+{
+  "schema_version": "1.0",
+  "harness_version": "0.3.0",
+  "git_commit_sha": "cfe291d",
+  "timestamp_utc": "2026-12-12T02:02:35Z",
+  "dataset_tier": "tier1_dev",
+  "manifest_sha256": "82b02316336d498f5a15328b18babc5283a1727d9c30dada02ce9bb862fcaa9c",
+  "eval_mode": "full",
+  "seed": 42,
+  "taxonomy_group": "cross_paradigm",
+  "r1_to_r3_ablation": [
+    {
+      "solver_name": "allopred",
+      "taxonomy_group": "cross_paradigm",
+      "r3_policy": "unsupported",
+      "track": "B",
+      "family": "pocket_ml",
+      "r3_compatibility": "incompatible",
+      "n_targets_total": 25,
+      "r1_n_failed": 8,
+      "r3_n_ok": 0,
+      "r3_n_failed": 25,
+      "r3_failure_rate": 1.0,
+      "r1_mean_pr_auc": 0.08988660004050829,
+      "r3_mean_pr_auc": 0.0,
+      "delta_pr_auc": -0.08988660004050829,
+      "r1_mean_auroc": 0.672682336337514,
+      "r3_mean_auroc": 0.5,
+      "delta_auroc": -0.17268233633751395,
+      "r1_mean_max_ji_top5": 0.10183799527513188,
+      "r3_mean_max_ji_top5": 0.0,
+      "delta_max_ji_top5": -0.10183799527513188,
+      "r1_top5_hit_rate": 0.2,
+      "r3_top5_hit_rate": 0.0,
+      "r3_preformed_pr_auc": 0.0,
+      "r3_cryptic_pr_auc": 0.0,
+      "wall_sec": 0.38,
+      "error_samples": [
+        "3ZZF_3ZZH_ARG: RuntimeError: AlloPredSolver requires heavy-atom coordinates for FPocket (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported.",
+        "4AVA_4AVB_CMP: RuntimeError: AlloPredSolver requires heavy-atom coordinates for FPocket (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
+      ]
+    },
+    {
+      "solver_name": "deepallo",
+      "taxonomy_group": "cross_paradigm",
+      "r3_policy": "unsupported",
+      "track": "B",
+      "family": "plm_foundation",
+      "r3_compatibility": "incompatible",
+      "n_targets_total": 25,
+      "r1_n_failed": 5,
+      "r3_n_ok": 0,
+      "r3_n_failed": 25,
+      "r3_failure_rate": 1.0,
+      "r1_mean_pr_auc": 0.17626792771718922,
+      "r3_mean_pr_auc": 0.0,
+      "delta_pr_auc": -0.17626792771718922,
+      "r1_mean_auroc": 0.7244322815841089,
+      "r3_mean_auroc": 0.5,
+      "delta_auroc": -0.22443228158410888,
+      "r1_mean_max_ji_top5": 0.17692509357737485,
+      "r3_mean_max_ji_top5": 0.0,
+      "delta_max_ji_top5": -0.17692509357737485,
+      "r1_top5_hit_rate": 0.36,
+      "r3_top5_hit_rate": 0.0,
+      "r3_preformed_pr_auc": 0.0,
+      "r3_cryptic_pr_auc": 0.0,
+      "wall_sec": 0.38,
+      "error_samples": [
+        "3ZZF_3ZZH_ARG: RuntimeError: DeepAlloSolver requires all-atom heavy-atom geometry for fpocket; incompatible with R3 C\u03b1-only structures.",
+        "4AVA_4AVB_CMP: RuntimeError: DeepAlloSolver requires all-atom heavy-atom geometry for fpocket; incompatible with R3 C\u03b1-only structures."
+      ]
+    },
+    {
+      "solver_name": "ifsite",
+      "taxonomy_group": "cross_paradigm",
+      "r3_policy": "unsupported",
+      "track": "B",
+      "family": "plm_foundation",
+      "r3_compatibility": "incompatible",
+      "n_targets_total": 25,
+      "r1_n_failed": 5,
+      "r3_n_ok": 0,
+      "r3_n_failed": 25,
+      "r3_failure_rate": 1.0,
+      "r1_mean_pr_auc": 0.10854492891617222,
+      "r3_mean_pr_auc": 0.0,
+      "delta_pr_auc": -0.10854492891617222,
+      "r1_mean_auroc": 0.6513279519426173,
+      "r3_mean_auroc": 0.5,
+      "delta_auroc": -0.15132795194261728,
+      "r1_mean_max_ji_top5": 0.10050883010660126,
+      "r3_mean_max_ji_top5": 0.0,
+      "delta_max_ji_top5": -0.10050883010660126,
+      "r1_top5_hit_rate": 0.2,
+      "r3_top5_hit_rate": 0.0,
+      "r3_preformed_pr_auc": 0.0,
+      "r3_cryptic_pr_auc": 0.0,
+      "wall_sec": 0.39,
+      "error_samples": [
+        "3ZZF_3ZZH_ARG: RuntimeError: IFSiteSolver requires experimental backbone [N, CA, C] coordinates (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported (HF-01).",
+        "4AVA_4AVB_CMP: RuntimeError: IFSiteSolver requires experimental backbone [N, CA, C] coordinates (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported (HF-01)."
+      ]
+    }
+  ],
+  "leakage_inflation": [
+    {
+      "solver_name": "allopred",
+      "taxonomy_group": "cross_paradigm",
+      "leakage_status": "partial_overlap",
+      "n_total": 25,
+      "n_clean": 22,
+      "n_leaked": 3,
+      "full": {
+        "mean_pr_auc": 0.08988660004050829,
+        "mean_auroc": 0.672682336337514,
+        "mean_max_ji_top5": 0.10183799527513188,
+        "top5_hit_rate": 0.2,
+        "top5_any_overlap_rate": 0.44
+      },
+      "clean": {
+        "mean_pr_auc": 0.07172111828927713,
+        "mean_auroc": 0.6618933357607563,
+        "mean_max_ji_top5": 0.09357067835886834,
+        "top5_hit_rate": 0.18181818181818182,
+        "top5_any_overlap_rate": 0.4090909090909091
+      },
+      "leaked": {
+        "mean_pr_auc": 0.2231001328828701,
+        "mean_auroc": 0.7518016739004043,
+        "mean_max_ji_top5": 0.16246498599439776,
+        "top5_hit_rate": 0.3333333333333333,
+        "top5_any_overlap_rate": 0.6666666666666666
+      },
+      "inflation_leaked_minus_clean": {
+        "mean_pr_auc": 0.15137901459359296,
+        "mean_auroc": 0.08990833813964805,
+        "mean_max_ji_top5": 0.06889430763552942,
+        "top5_hit_rate": 0.1515151515151515,
+        "top5_any_overlap_rate": 0.2575757575757575
+      },
+      "full_minus_clean": {
+        "mean_pr_auc": 0.018165481751231158,
+        "mean_auroc": 0.01078900057675769,
+        "mean_max_ji_top5": 0.008267316916263534,
+        "top5_hit_rate": 0.018181818181818188,
+        "top5_any_overlap_rate": 0.030909090909090886
+      },
+      "fpocket_volume_control_clean": {
+        "mean_pr_auc": 0.10759263589779157,
+        "mean_auroc": 0.6975249829838818,
+        "mean_max_ji_top5": 0.15414624433180404,
+        "top5_hit_rate": 0.36363636363636365,
+        "top5_any_overlap_rate": 0.5909090909090909
+      },
+      "fpocket_volume_control_leaked": {
+        "mean_pr_auc": 0.21316381853622254,
+        "mean_auroc": 0.7129930096404765,
+        "mean_max_ji_top5": 0.1711229946524064,
+        "top5_hit_rate": 0.3333333333333333,
+        "top5_any_overlap_rate": 0.6666666666666666
+      },
+      "fpocket_volume_control_leaked_minus_clean": {
+        "mean_pr_auc": 0.10557118263843097,
+        "mean_auroc": 0.015468026656594747,
+        "mean_max_ji_top5": 0.016976750320602363,
+        "top5_hit_rate": -0.03030303030303033,
+        "top5_any_overlap_rate": 0.07575757575757569
+      }
+    },
+    {
+      "solver_name": "deepallo",
+      "taxonomy_group": "cross_paradigm",
+      "leakage_status": "partial_overlap",
+      "n_total": 25,
+      "n_clean": 13,
+      "n_leaked": 12,
+      "full": {
+        "mean_pr_auc": 0.17626792771718922,
+        "mean_auroc": 0.7244322815841089,
+        "mean_max_ji_top5": 0.17692509357737485,
+        "top5_hit_rate": 0.36,
+        "top5_any_overlap_rate": 0.72
+      },
+      "clean": {
+        "mean_pr_auc": 0.10162589811142994,
+        "mean_auroc": 0.7116547293051222,
+        "mean_max_ji_top5": 0.15075493667726617,
+        "top5_hit_rate": 0.3076923076923077,
+        "top5_any_overlap_rate": 0.6153846153846154
+      },
+      "leaked": {
+        "mean_pr_auc": 0.2571301264567618,
+        "mean_auroc": 0.7382746298863446,
+        "mean_max_ji_top5": 0.20527609688582596,
+        "top5_hit_rate": 0.4166666666666667,
+        "top5_any_overlap_rate": 0.8333333333333334
+      },
+      "inflation_leaked_minus_clean": {
+        "mean_pr_auc": 0.15550422834533187,
+        "mean_auroc": 0.026619900581222433,
+        "mean_max_ji_top5": 0.054521160208559794,
+        "top5_hit_rate": 0.10897435897435898,
+        "top5_any_overlap_rate": 0.21794871794871795
+      },
+      "full_minus_clean": {
+        "mean_pr_auc": 0.07464202960575927,
+        "mean_auroc": 0.012777552278986692,
+        "mean_max_ji_top5": 0.026170156900108682,
+        "top5_hit_rate": 0.05230769230769228,
+        "top5_any_overlap_rate": 0.10461538461538455
+      },
+      "fpocket_volume_control_clean": {
+        "mean_pr_auc": 0.10021996319731713,
+        "mean_auroc": 0.7172339576656008,
+        "mean_max_ji_top5": 0.17519853935871732,
+        "top5_hit_rate": 0.38461538461538464,
+        "top5_any_overlap_rate": 0.6923076923076923
+      },
+      "fpocket_volume_control_leaked": {
+        "mean_pr_auc": 0.14197249364958,
+        "mean_auroc": 0.6800406004095013,
+        "mean_max_ji_top5": 0.1355837789661319,
+        "top5_hit_rate": 0.3333333333333333,
+        "top5_any_overlap_rate": 0.5
+      },
+      "fpocket_volume_control_leaked_minus_clean": {
+        "mean_pr_auc": 0.041752530452262876,
+        "mean_auroc": -0.03719335725609951,
+        "mean_max_ji_top5": -0.03961476039258541,
+        "top5_hit_rate": -0.05128205128205132,
+        "top5_any_overlap_rate": -0.1923076923076923
+      }
+    },
+    {
+      "solver_name": "ifsite",
+      "taxonomy_group": "cross_paradigm",
+      "leakage_status": "partial_overlap",
+      "n_total": 25,
+      "n_clean": 12,
+      "n_leaked": 13,
+      "full": {
+        "mean_pr_auc": 0.10854492891617222,
+        "mean_auroc": 0.6513279519426173,
+        "mean_max_ji_top5": 0.10050883010660126,
+        "top5_hit_rate": 0.2,
+        "top5_any_overlap_rate": 0.48
+      },
+      "clean": {
+        "mean_pr_auc": 0.0819650008419855,
+        "mean_auroc": 0.6026699453488971,
+        "mean_max_ji_top5": 0.04750703532833276,
+        "top5_hit_rate": 0.08333333333333333,
+        "top5_any_overlap_rate": 0.3333333333333333
+      },
+      "leaked": {
+        "mean_pr_auc": 0.1330802471384984,
+        "mean_auroc": 0.6962430349522051,
+        "mean_max_ji_top5": 0.14943356374807987,
+        "top5_hit_rate": 0.3076923076923077,
+        "top5_any_overlap_rate": 0.6153846153846154
+      },
+      "inflation_leaked_minus_clean": {
+        "mean_pr_auc": 0.05111524629651289,
+        "mean_auroc": 0.09357308960330801,
+        "mean_max_ji_top5": 0.10192652841974711,
+        "top5_hit_rate": 0.2243589743589744,
+        "top5_any_overlap_rate": 0.2820512820512821
+      },
+      "full_minus_clean": {
+        "mean_pr_auc": 0.026579928074186715,
+        "mean_auroc": 0.048658006593720216,
+        "mean_max_ji_top5": 0.0530017947782685,
+        "top5_hit_rate": 0.11666666666666668,
+        "top5_any_overlap_rate": 0.14666666666666667
+      },
+      "fpocket_volume_control_clean": {
+        "mean_pr_auc": 0.11997731192487038,
+        "mean_auroc": 0.6682648635736572,
+        "mean_max_ji_top5": 0.13133123348177111,
+        "top5_hit_rate": 0.3333333333333333,
+        "top5_any_overlap_rate": 0.5
+      },
+      "fpocket_volume_control_leaked": {
+        "mean_pr_auc": 0.12052320786627983,
+        "mean_auroc": 0.7281038685909955,
+        "mean_max_ji_top5": 0.17912396595966576,
+        "top5_hit_rate": 0.38461538461538464,
+        "top5_any_overlap_rate": 0.6923076923076923
+      },
+      "fpocket_volume_control_leaked_minus_clean": {
+        "mean_pr_auc": 0.000545895941409455,
+        "mean_auroc": 0.0598390050173383,
+        "mean_max_ji_top5": 0.047792732477894645,
+        "top5_hit_rate": 0.05128205128205132,
+        "top5_any_overlap_rate": 0.1923076923076923
+      }
+    }
+  ]
+}

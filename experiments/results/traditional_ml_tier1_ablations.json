@@ -1,0 +1,210 @@
+{
+  "schema_version": "1.0",
+  "harness_version": "0.3.0",
+  "git_commit_sha": "cfe291d",
+  "timestamp_utc": "2026-12-12T02:02:35Z",
+  "dataset_tier": "tier1_dev",
+  "manifest_sha256": "82b02316336d498f5a15328b18babc5283a1727d9c30dada02ce9bb862fcaa9c",
+  "eval_mode": "full",
+  "seed": 42,
+  "taxonomy_group": "traditional_ml",
+  "r1_to_r3_ablation": [
+    {
+      "solver_name": "fpocket",
+      "taxonomy_group": "traditional_ml",
+      "r3_policy": "unsupported",
+      "track": "B",
+      "family": "pocket_ml",
+      "r3_compatibility": "incompatible",
+      "n_targets_total": 25,
+      "r1_n_failed": 5,
+      "r3_n_ok": 0,
+      "r3_n_failed": 25,
+      "r3_failure_rate": 1.0,
+      "r1_mean_pr_auc": 0.0930893650800092,
+      "r3_mean_pr_auc": 0.0,
+      "delta_pr_auc": -0.0930893650800092,
+      "r1_mean_auroc": 0.6147358570035562,
+      "r3_mean_auroc": 0.5,
+      "delta_auroc": -0.11473585700355615,
+      "r1_mean_max_ji_top5": 0.10478791084019079,
+      "r3_mean_max_ji_top5": 0.0,
+      "delta_max_ji_top5": -0.10478791084019079,
+      "r1_top5_hit_rate": 0.2,
+      "r3_top5_hit_rate": 0.0,
+      "r3_preformed_pr_auc": 0.0,
+      "r3_cryptic_pr_auc": 0.0,
+      "wall_sec": 0.6,
+      "error_samples": [
+        "3ZZF_3ZZH_ARG: RuntimeError: FPocketPocketScoreSolver requires heavy-atom coordinates (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported.",
+        "4AVA_4AVB_CMP: RuntimeError: FPocketPocketScoreSolver requires heavy-atom coordinates (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
+      ]
+    },
+    {
+      "solver_name": "fpocket_drug_score",
+      "taxonomy_group": "traditional_ml",
+      "r3_policy": "unsupported",
+      "track": "B",
+      "family": "pocket_ml",
+      "r3_compatibility": "incompatible",
+      "n_targets_total": 25,
+      "r1_n_failed": 5,
+      "r3_n_ok": 0,
+      "r3_n_failed": 25,
+      "r3_failure_rate": 1.0,
+      "r1_mean_pr_auc": 0.1255105345752436,
+      "r3_mean_pr_auc": 0.0,
+      "delta_pr_auc": -0.1255105345752436,
+      "r1_mean_auroc": 0.7026244119323168,
+      "r3_mean_auroc": 0.5,
+      "delta_auroc": -0.20262441193231684,
+      "r1_mean_max_ji_top5": 0.1427760691183939,
+      "r3_mean_max_ji_top5": 0.0,
+      "delta_max_ji_top5": -0.1427760691183939,
+      "r1_top5_hit_rate": 0.32,
+      "r3_top5_hit_rate": 0.0,
+      "r3_preformed_pr_auc": 0.0,
+      "r3_cryptic_pr_auc": 0.0,
+      "wall_sec": 0.57,
+      "error_samples": [
+        "3ZZF_3ZZH_ARG: RuntimeError: FPocketDrugScoreSolver requires heavy-atom coordinates (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported.",
+        "4AVA_4AVB_CMP: RuntimeError: FPocketDrugScoreSolver requires heavy-atom coordinates (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
+      ]
+    },
+    {
+      "solver_name": "p2rank",
+      "taxonomy_group": "traditional_ml",
+      "r3_policy": "unsupported",
+      "track": "B",
+      "family": "pocket_ml",
+      "r3_compatibility": "incompatible",
+      "n_targets_total": 25,
+      "r1_n_failed": 5,
+      "r3_n_ok": 0,
+      "r3_n_failed": 25,
+      "r3_failure_rate": 1.0,
+      "r1_mean_pr_auc": 0.11802297554474825,
+      "r3_mean_pr_auc": 0.0,
+      "delta_pr_auc": -0.11802297554474825,
+      "r1_mean_auroc": 0.6944404146730213,
+      "r3_mean_auroc": 0.5,
+      "delta_auroc": -0.1944404146730213,
+      "r1_mean_max_ji_top5": 0.13340000285741116,
+      "r3_mean_max_ji_top5": 0.0,
+      "delta_max_ji_top5": -0.13340000285741116,
+      "r1_top5_hit_rate": 0.24,
+      "r3_top5_hit_rate": 0.0,
+      "r3_preformed_pr_auc": 0.0,
+      "r3_cryptic_pr_auc": 0.0,
+      "wall_sec": 0.57,
+      "error_samples": [
+        "3ZZF_3ZZH_ARG: RuntimeError: P2RankSolver requires heavy-atom coordinates (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported.",
+        "4AVA_4AVB_CMP: RuntimeError: P2RankSolver requires heavy-atom coordinates (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
+      ]
+    }
+  ],
+  "leakage_inflation": [
+    {
+      "solver_name": "fpocket",
+      "taxonomy_group": "traditional_ml",
+      "leakage_status": "undisclosed_split",
+      "n_total": 25,
+      "n_clean": null,
+      "n_leaked": null,
+      "full": {
+        "mean_pr_auc": 0.0930893650800092,
+        "mean_auroc": 0.6147358570035562,
+        "mean_max_ji_top5": 0.10478791084019079,
+        "top5_hit_rate": 0.2,
+        "top5_any_overlap_rate": 0.6
+      },
+      "clean": null,
+      "leaked": null,
+      "inflation_leaked_minus_clean": null,
+      "full_minus_clean": null
+    },
+    {
+      "solver_name": "fpocket_drug_score",
+      "taxonomy_group": "traditional_ml",
+      "leakage_status": "undisclosed_split",
+      "n_total": 25,
+      "n_clean": null,
+      "n_leaked": null,
+      "full": {
+        "mean_pr_auc": 0.1255105345752436,
+        "mean_auroc": 0.7026244119323168,
+        "mean_max_ji_top5": 0.1427760691183939,
+        "top5_hit_rate": 0.32,
+        "top5_any_overlap_rate": 0.52
+      },
+      "clean": null,
+      "leaked": null,
+      "inflation_leaked_minus_clean": null,
+      "full_minus_clean": null
+    },
+    {
+      "solver_name": "p2rank",
+      "taxonomy_group": "traditional_ml",
+      "leakage_status": "partial_overlap",
+      "n_total": 25,
+      "n_clean": 23,
+      "n_leaked": 2,
+      "full": {
+        "mean_pr_auc": 0.11802297554474825,
+        "mean_auroc": 0.6944404146730213,
+        "mean_max_ji_top5": 0.13340000285741116,
+        "top5_hit_rate": 0.24,
+        "top5_any_overlap_rate": 0.68
+      },
+      "clean": {
+        "mean_pr_auc": 0.1140360165067667,
+        "mean_auroc": 0.6832118825323609,
+        "mean_max_ji_top5": 0.12406851838384644,
+        "top5_hit_rate": 0.21739130434782608,
+        "top5_any_overlap_rate": 0.6521739130434783
+      },
+      "leaked": {
+        "mean_pr_auc": 0.16387300448153574,
+        "mean_auroc": 0.8235685342906165,
+        "mean_max_ji_top5": 0.24071207430340558,
+        "top5_hit_rate": 0.5,
+        "top5_any_overlap_rate": 1.0
+      },
+      "inflation_leaked_minus_clean": {
+        "mean_pr_auc": 0.04983698797476904,
+        "mean_auroc": 0.14035665175825562,
+        "mean_max_ji_top5": 0.11664355591955913,
+        "top5_hit_rate": 0.28260869565217395,
+        "top5_any_overlap_rate": 0.34782608695652173
+      },
+      "full_minus_clean": {
+        "mean_pr_auc": 0.003986959037981547,
+        "mean_auroc": 0.011228532140660441,
+        "mean_max_ji_top5": 0.009331484473564716,
+        "top5_hit_rate": 0.02260869565217391,
+        "top5_any_overlap_rate": 0.02782608695652178
+      },
+      "fpocket_volume_control_clean": {
+        "mean_pr_auc": 0.12075168500755859,
+        "mean_auroc": 0.6861054232777194,
+        "mean_max_ji_top5": 0.1552718706923293,
+        "top5_hit_rate": 0.34782608695652173,
+        "top5_any_overlap_rate": 0.6086956521739131
+      },
+      "fpocket_volume_control_leaked": {
+        "mean_pr_auc": 0.11462034509311739,
+        "mean_auroc": 0.8520519595896408,
+        "mean_max_ji_top5": 0.16666666666666666,
+        "top5_hit_rate": 0.5,
+        "top5_any_overlap_rate": 0.5
+      },
+      "fpocket_volume_control_leaked_minus_clean": {
+        "mean_pr_auc": -0.006131339914441203,
+        "mean_auroc": 0.16594653631192136,
+        "mean_max_ji_top5": 0.011394795974337346,
+        "top5_hit_rate": 0.15217391304347827,
+        "top5_any_overlap_rate": -0.10869565217391308
+      }
+    }
+  ]
+}

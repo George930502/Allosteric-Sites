@@ -1,313 +1,243 @@
-# Classical Physics, Graph Theory & Geometry Baselines — Certified Benchmark Report (`evalpipe Protocol v3.1`)
+# Classical Physics, Graph Theory & Geometry Baselines — Benchmark Report (`evalpipe Protocol v3.2`, `v1.0`)
 
-> **Status:** `CERTIFIED_V3.1_LOCKED` (`HARNESS_VERSION = 0.2.0` | `evalpipe Protocol v3.1` | Independent Red-Team `0 CRITICAL / 0 HIGH / 0 MODERATE` | `29 / 29` Solvers `SE(3) + Permutation` Invariant | `29 / 29` Zero-ML Pure Physics/Geometry `uses_external_ml = False`)  
-> **Scope & Provenance:** Complete unified benchmark of **17 peer-reviewed classical papers** (**29 solvers**: `7` standard + `4` detrended Track A, `2` Track A sanity controls, and `14` standard + `2` detrended Track B-Physics) spanning 5 semantic physics modules (`graph_diffusion`, `elastic_networks`, `percolation_rigidity`, `cavity_geometry`, `conformational_modes`). Evaluated strictly on `tier1_dev` (`n = 19`: `14` non-cryptic/preformed, `5` cryptic; `8` oligomeric dimers, `11` monomeric; `N_eff = 16` FBPase-collapsed; `eval_mode = full`, `beta = 0.5`, `seed = 42`, `verify_invariance = True`; `0` access to holdout tiers `tier2a`, `tier2b`, `tier3`).  
-> **Locked Manifest & Machine-Readable Results:** `tier1_dev` SHA-256 `cd9ecc7c4af0710871b8996f871026f1cfb4d008ff2726077177e6d5ac24c48b` | Compact Verified Results: [classical_tier1_summary.json](../results/classical_tier1_summary.json), [classical_tier1_comparisons.json](../results/classical_tier1_comparisons.json), [classical_tier1_ablations.json](../results/classical_tier1_ablations.json) | Protocol: [evaluation_protocol.md](../../docs/protocol/evaluation_protocol.md) | Negative-Results Ledger: [negative_results.md](../negative_results.md).  
-> **Raw Per-Solver Runs (local, gitignored):** `outputs/benchmarks/classical/` (`34` full `evalpipe` JSONs).
+> **Status:** `V1.0_LOCKED` (`HARNESS_VERSION = 0.3.0` | `evalpipe Protocol v3.2` | `29 / 30` Solvers `SE(3) + Permutation` Invariant¹ | `30 / 30` Pure Physics/Geometry `uses_external_ml = False`)  
+> **Scope & Provenance:** Complete unified benchmark of **18 peer-reviewed pure-classical papers** (**30 solvers**: `2` Track A sanity controls, `7` standard + `4` detrended Track A, and `15` standard + `2` detrended Track B Pure Classical) spanning 5 pure-classical physics modules (`graph_diffusion`, `elastic_networks`, `percolation_rigidity`, `cavity_geometry`, `conformational_modes`). Evaluated strictly on locked `v1.0` `tier1_dev` (`n = 25`, `N_eff = 25`: `7` cryptic, `18` preformed; `13` oligomeric, `12` monomeric; `20` all-atom `Tier R1`, `5` Cα-only `Tier R3`; `eval_mode = full`, `beta = 0.5`, `seed = 42`, `timeout_sec = 900.0`, `verify_invariance = True`; `0` access to holdout tiers `tier2_holdout` or `tier3_challenge`).  
+> **Locked Manifest & Machine-Readable Results:** `tier1_dev` SHA-256 `82b02316336d498f5a15328b18babc5283a1727d9c30dada02ce9bb862fcaa9c` (`git_commit_sha = cfe291d`) | Compact Verified Results (`<= 250 KB`): [classical_tier1_summary.json](../results/classical_tier1_summary.json), [classical_tier1_comparisons.json](../results/classical_tier1_comparisons.json), [classical_tier1_ablations.json](../results/classical_tier1_ablations.json) | Protocol: [evaluation_protocol.md](../../docs/protocol/evaluation_protocol.md) | Negative-Results Ledger: [negative_results.md](../negative_results.md).  
+> **Taxonomy Hygiene (`v1.0` D4/D5):** `fpocket` (`HEADER 0` PLS pocket score) was reclassified to Traditional ML (`experiments/benchmarks/traditional_ml.md`) and replaced here by pure geometric Voronoi alpha-sphere volume **`fpocket_volume`** (`uses_external_ml = False`). `covib_allatom_zigzag_fpocket` is quarantined per `NR-005` in [negative_results.md](../negative_results.md). Two pure-classical elastic-network methods—**Binding Leverage** (`binding_leverage_stress`, Mitternacht & Berezovsky 2011) and **GNM Transfer Entropy** (`gnm_transfer_entropy`, Hacisuleyman & Erman 2017; Hacisuleyman & Fasshauer 2026)—were onboarded in Wave 2.  
+> **Raw Per-Solver Runs (local, gitignored):** `outputs/benchmarks/classical/runs/{solver}_tier1_full.json` (`30` full `evalpipe` JSONs) and `outputs/benchmarks/classical/rigid_negatives_classical.json`.
+
+> ¹ `essa_prody` passed invariance on `4AVA_4AVB_CMP` with exact `0.0` drift (`max_abs_score_drift = 0.0`) but hit the internal `300 s` `run_essa.py` subprocess timeout on 4-chain tetramer `3ZZF_3ZZH_ARG`, yielding `invariance_passed = False`. All other `29 / 30` solvers passed with worst-case drift `<= 2.74e-10`.
 
 ---
 
 ## Executive Summary
 
-This living report consolidates the systematic literature selection, independent forensic fidelity audit, `evalpipe Protocol v3.1` certification, and full `tier1_dev` benchmark of **17 pure-classical papers (29 zero-ML solvers)**:
-
-1. **Certified Neutral Evaluation Harness (`0 CRITICAL / 0 HIGH / 0 MODERATE`):** Independent adversarial red-teaming certified all 7 Protocol v3.1 upgrades (`F-H1` through `F-H8`, `HARNESS_VERSION = 0.2.0`). Dense `N(0,1)` `Top-5 Hit Rate (JI >= 0.25)` dropped from `75.09%` (`JI > 0`) to **`0.70%` (`2/285`)**, heavy-zero tie-AP permutation drift is **`0.0`**, Track B/sanity `N1/N2` echo is eliminated (`evaluated = False`), `GraphBundle(beta = 0.5)` backbone-to-noncovalent median weight ratio is balanced at **`1.49x–1.87x`**, Control 2A contiguous-patch permutation null restores nominal FPR (**`2.81%`** on 80%-zero localized pockets, **`4.91%`** on dense noise), and `N_eff = 16` FBPase cluster-collapsed sensitivity is verified to `<= 1.39e-17`.
-2. **100% Day-1 Adversarial Fidelity, Invariance & Zero-ML Purity:** All **6 CRITICAL** and **5 MAJOR** baseline defects uncovered during independent code-vs-paper auditing were fixed and verified on non-holdout canonical reference proteins (`6GOD`, `2HBQ`, `1BE9`, `1BTL`, `3CHY`). All **29 / 29** solvers pass `SE(3) + Permutation` invariance (`26 / 29` at exact `0.00e+00`, worst `8.1e-11` on `sbsmma`), and **29 / 29** enforce `uses_external_ml = False` (replacing FPocket's supervised NRDLD `HEADER 1 Drug Score` with Le Guilloux 2009 geometric `HEADER 0 Pocket Score`).
-3. **Locked Track A Classical Ceiling (`0 / 11` `SUPERIOR`, `0.0%` `Top-5 JI >= 0.25`):** On the canonical `GraphBundle(beta = 0.5)`, unconditioned **`essa_track_a`** leads Track A at **`PR-AUC = 0.1074`**, **`AUROC = 0.5949`** (`OLS β₀ = +0.0608`, `p_Holm = 0.0258`, `r_rb = +0.579`; passing all 7 criteria of `pr_auc_gate`, blocked by `auroc_gate` BCa LCL `-0.0059` and `prevalence_ols p = 0.0977`). Restoring Amor & Barahona (2016) native conditional QR in `bond_to_bond_track_a` lifted its performance from `0.0281 / 0.2816` to **`0.0541 / 0.5072`**. Still, **`0 / 11`** Track A classical baselines achieve `SUPERIOR` against `random_noise` (`0.0466 / 0.5036`) or `naive_proximity` (`0.0361 / 0.3593`), and **`0 / 11`** achieve any `Top-5 Hit (JI >= 0.25)` (`0.0%`).
-4. **Certified Pure-Physics Track B Ceiling (`16` Solvers, `0 / 15` `SUPERIOR` vs `fpocket`):** Stripping ML `Drug Score` establishes the uncontaminated classical-physics hierarchy on `tier1_dev`:
-   - **#1 PR-AUC & #1 Top-5 (`JI >= 0.25`):** **`pykvfinder`** (`PR-AUC = 0.1304`, `AUROC = 0.6104`, `Top-5 = 21.1%`, `max-JI@5 = 0.1177`, `N_eff = 16: 0.1420 / 0.6327`, Cryptic `0.2336 / 0.7706`).
-   - **#2 PR-AUC, #2 AUROC & #1 `max-JI@5`:** **`autosite`** (`uses_force_field = True`, AutoGrid4 affinity grids: `PR-AUC = 0.1107`, `AUROC = 0.6485`, `max-JI@5 = 0.1206`, `Top-5 = 15.8%`, `N_eff = 16: 0.1186 / 0.6607`).
-   - **#3 PR-AUC (Track B Reference):** **`fpocket`** (pure geometric `Pocket Score`: `PR-AUC = 0.1106`, `AUROC = 0.6090`, `Top-5 = 15.8%`, `N_eff = 16: 0.1255 / 0.6434`).
-   - **#1 AUROC Across All 29 Solvers:** **`sbsmma`** (`25 Å` Hinsen Hessian + `11 Å` local potential + signed `+delta_h`: **`AUROC = 0.6717`**, `N_eff = 16: 0.6868`, `PR-AUC = 0.0791`).
-   - **#1 Median PR-AUC & #1 Monomeric PR-AUC (True All-Atom Flexing):** **`covib_allatom_zigzag_fpocket`** (OpenMM `amber14-all` + `OBC2` GB all-atom Lanczos HVP + 100 ZIG-ZAG conformers + geometric FPocket `Pocket Score`) completes **`19/19`** targets (`PR-AUC = 0.0938`, **median `0.0742`**, **monomeric `0.0909`**, `AUROC = 0.6132`, `max-JI@5 = 0.1184`, `Top-5 = 5.3%`, `0.0` invariance drift).
-5. **100% `Tier R3` Collapse of All-Atom Track B Leaders:** Under synthetic `R1 -> R3` Cα-only degradation, all **6** all-atom cavity/rigidity/frustration leaders (`pykvfinder`, `autosite`, `fpocket`, `ghecom`, `proflex_rigidity`, `frustratometer_awsem`) fail `100.0%` (`PR-AUC = 0.0000`), whereas graph-native **`essa_track_a`** (`0.1044 / 0.6077`) and Cα-native **`sbsmma`** (`0.0791 / 0.6717`) retain full signal at `0.0%` failure.
+1. **Locked Track A Classical Ceiling (`11` Solvers + `2` Controls, `0 / 11` `SUPERIOR`):** All 13 Track A solvers complete **`25 / 25`** targets (`0.0%` failure) on the identical canonical `GraphBundle(beta = 0.5)`. Unconditioned **`essa_track_a`** leads Track A at **`PR-AUC = 0.0618`**, **`AUROC = 0.6270`**, **`max-JI@5 = 0.0945`**, **`Top-5 (JI >= 0.25) = 4.0%`**, significantly outperforming `random_noise` (`0.0382 / 0.5157`) in Wilcoxon rank-sum (`p_Holm = 0.0416`, `r_rb = +0.6431`, `BCa 95% CI [+0.0102, +0.0582]`) and `AUROC` (`Δ = +0.1112`, `p_Holm = 0.0223`), yet falling short of the `evalpipe` `SUPERIOR` gate (`ΔPR-AUC = +0.0236 < 0.0300` minimum effect size). **`rin_betweenness`** ranks #2 (`PR-AUC = 0.0562`, `AUROC = 0.5865`, `max-JI@5 = 0.0786`, `Top-5 = 4.0%`). **`0 / 11`** Track A solvers achieve `SUPERIOR` against `random_noise` or `naive_proximity` (`0.0312 / 0.4800`).
+2. **Locked Track B Pure Classical Ceiling (`17` Solvers, `0 / 16` `SUPERIOR` vs `fpocket_volume`):** Across all 17 zero-ML Track B solvers evaluated on `v1.0` `tier1_dev` (`n = 25`, including `5` native `Tier R3` Cα-only targets):
+   - **#1 Pure Classical Leader (Track B Anchor):** **`fpocket_volume`** (`PR-AUC = 0.1203`, `AUROC = 0.6994`, `max-JI@5 = 0.1562`, `Top-5 JI>=0.25 = 36.0%`, `Preformed = 0.1394 / 0.7367`, `Cryptic = 0.0710 / 0.6035`, `ok = 20/25` with `5` expected `R3` failures).
+   - **#2 Pure Classical & #1 Cryptic / Monomeric Leader:** **`pykvfinder`** (`PR-AUC = 0.1100`, `AUROC = 0.6969`, `max-JI@5 = 0.1413`, `Top-5 = 28.0%`, **Cryptic `PR-AUC = 0.1167`**, **Monomeric `PR-AUC = 0.1683`**, `ok = 20/25`).
+   - **#3 Pure Classical:** **`autosite`** (`uses_force_field = True`, AutoGrid4 affinity grids: `PR-AUC = 0.0895`, `AUROC = 0.6433`, `max-JI@5 = 0.1092`, `Top-5 = 24.0%`, `ok = 20/25`).
+   - **#4 Pure Classical:** **`ghecom`** (`PR-AUC = 0.0660`, `AUROC = 0.6603`, `max-JI@5 = 0.0794`, `Top-5 = 12.0%`, `ok = 20/25`).
+   - **#5 Pure Classical (#1 Non-Cavity Physics Solver):** **`essa_prody`** (`PR-AUC = 0.0619`, `AUROC = 0.6083`, `max-JI@5 = 0.0819`, `Top-5 = 4.0%`, `ok = 21/25`, `4` large-assembly `R1` timeouts).
+   - **Wave 2 Newly Onboarded Solvers:** **`binding_leverage_stress`** ranks #6 Track B (`PR-AUC = 0.0559`, `AUROC = 0.4776`, `max-JI@5 = 0.0730`, `Top-5 = 8.0%`, `25/25 ok`), ahead of **`sbsmma`** (#7, `0.0530 / 0.5894`, `25/25 ok`); **`gnm_transfer_entropy`** ranks #12 (`PR-AUC = 0.0326`, `AUROC = 0.4034`, `25/25 ok`).
+3. **100% `Tier R3` Collapse of All-Atom Track B Leaders:** Under Protocol §3.6 synthetic `R1 -> R3` Cα-only degradation (`n = 25`), all **6** all-atom cavity/rigidity/frustration solvers (`fpocket_volume`, `pykvfinder`, `autosite`, `ghecom`, `proflex_rigidity`, `frustratometer_awsem`) fail `100.0%` (`PR-AUC = 0.0000`, `AUROC = 0.5000`). In contrast, graph/Cα-native **`rin_betweenness`** (`0.0736 / 0.6218`), **`essa_track_a`** / **`essa_prody`** (`0.0673 / 0.6296`), **`binding_leverage_stress`** (`0.0559 / 0.4776`), **`ohm`** (`0.0541 / 0.5287`), and **`sbsmma`** (`0.0530 / 0.5894`) maintain `0.0%` failure.
+4. **Distance-Detrending & `aux_rigid_negatives` (`n = 14`) Calibration Findings:** PAVA distance-detrending significantly improves raw orthosteric propagators (`ohm` `p_Holm = 0.0109`, `enm_prs_track_a` `p_Holm = 0.0135`, `enm_prs_anm` `p_Holm = 0.0185`), while `bond_to_bond_track_a` (`ΔPR-AUC = -0.0001`, `p_Holm = 1.0000`) confirms native conditional quantile regression already eliminates proximity bias. On `aux_rigid_negatives` (`n = 14`), unseeded cavity finders achieve strong separation (`pykvfinder` `Top1-AUROC = 0.7557`, `fpocket_volume` `0.7414`, `autosite` `0.7186`, all `FAR = 0.0%`), **but `random_noise` exposes a critical extreme-value protein-size confounder (`Top1-AUROC = 0.9343`, `FAR = 0.0%`)** because `tier1_dev` proteins are larger than the compact rigid-negative folds.
 
 ---
 
-## 1. Selection Criteria, Fairness Rules & 17-Paper Catalog
+## 1. Pure-Classical 18-Paper Catalog & Taxonomy Purity
 
-### 1.1 Systematic Literature Screening & Locked Fairness Rules
+Every solver in this report enforces `uses_external_ml = False`, zero MD at inference, single static apo structure input, and zero external MSA/conservation databases.
 
-Across two systematic PRISMA screening passes (`2,128` deduplicated records for core classical pillars + `2,421` deduplicated records for Track B-Physics expansion; `73` distinct methods live-audited via OpenAlex, GitHub, Bitbucket, PyPI, CRAN, and PDBj), every admitted baseline satisfied all **8 locked pure-classical fairness rules**:
-
-| Code | Locked Classical Baseline Fairness Rule | Protocol Grounding |
-| :--- | :--- | :--- |
-| **`EXCL-ML`** | **Zero ML/DL or Supervised Scoring:** Pure classical physics, graph theory, or geometry ONLY (`uses_external_ml = False`). Supervised models (`PocketMiner`, `PASSer`, `P2Rank`, `DeepAllo`, `AlloSitePro`, `CryptoSite`, `GeoAudit`) are deferred to future ML/DL benchmarks. | `src/evalpipe/contract.py` |
-| **`EXCL-MD`** | **Zero Molecular Dynamics:** No MD trajectories, mixed-solvent MD, or enhanced sampling (`AlloHubMat`, `CrypToth`, `POVME`, `MDpocket`, `CAVER 3.0` excluded). | Challenge Statement §4 |
-| **`EXCL-HOLO`** | **Single Static Apo PDB Only:** Zero two-endpoint (`apo + holo`) or ligand-bound inputs (`Two-State ANM` excluded). Every solver receives the identical ligand-stripped `CleanedStructure`. | Protocol v3.1 §1.2, §3 |
-| **`EXCL-MSA`** | **Zero External MSA / Evolutionary Databases:** No sequence alignments, PSSMs, or conservation scores (`SCA`, `PARS`, `LIGSITEcsc`, `DEPTH` excluded). | Protocol v3.1 §3 |
-| **`EXCL-WEBSERVER`** | **Local Batch Automation Required:** Must execute reproducibly in local batch over all `49` locked targets (`AlloSigMA`, `FTMap`, `FTSite`, `CASTp 3.0`, `CavityPlus`, `DoGSite` excluded). | Protocol v3.1 §2, §4 |
-| **`EXCL-DEAD-CODE`** | **Verified Live Code or Closed-Form Formulation:** Requires HTTP `200` open-source repo/package or exact closed-form analytical equations (`MCPath`, `SPACER`, `THEMATICS`, `SiteHound`, `NAPS` excluded). | Reproducibility invariant |
-| **`EXCL-LOW-CITE`** | **Two-Tier Venue & Citation Gate:** `ESTABLISHED_CLASSIC` (`<= 2023`) requires top peer-reviewed journal AND (`>= 50` live citations OR `>= 15` cites/yr); `FRONTIER_2024_2026` (`>= 2024`) exempt from cumulative cites and must not be retracted (`AlloPath 2026`, `10.1016/j.ijbiomac.2026.151961` caught as **RETRACTED**). | Scientific integrity gate |
-| **`EXCL-REDUNDANT`** | **Orthogonal Physical Coverage:** Non-redundant representation spanning 5 physical families (graph diffusion, elastic networks, percolation/rigidity, cavity geometry, conformational modes). | Protocol v3.1 Occam's Razor |
-
-### 1.2 Complete 17-Paper Classical Physics Catalog
-
-| # | Method (Author, Year) | Venue & DOI | Live Cites *(OpenAlex)* | Physics Module (`src/allostery/classical/`) | Track(s) | Seeded? | Force Field? | Code / Package Provenance & License |
-| :-: | :--- | :--- | :-: | :--- | :-: | :-: | :-: | :--- |
-| **1** | **STT / Kirchhoff** (Ciftci & Erman 2026) | *Phys. Biol.* — `10.1088/1478-3975/ae9e79` | `3` *(Frontier)* | [graph_diffusion.py](../../src/allostery/classical/graph_diffusion.py) | **A** | Yes / No | No | Closed-form $L_w^+$ verified vs `fatmasenguler/Spanning-Tree_Thermostatics_of_Allostery` (CC-BY-4.0 badge) |
-| **2** | **GNM-Markov Hitting & Commute** (Chennubhotla & Bahar 2007) | *PLoS Comput. Biol.* — `10.1371/journal.pcbi.0030172` | `219` | [graph_diffusion.py](../../src/allostery/classical/graph_diffusion.py) | **A** | Yes | No | Exact closed-form $H_{ij}/C_{ij}$ verified vs `ProDy` (MIT) |
-| **3** | **Bond-to-Bond / BagPype** (Amor & Barahona 2016) | *Nat. Commun.* — `10.1038/ncomms12477` | `113` | [graph_diffusion.py](../../src/allostery/classical/graph_diffusion.py) | **A & B** | Yes | No | Closed-form HiGHS LP QR (Track A) + `FlorianSong/BagPype 1.0` (GPL-3.0) |
-| **4** | **RIN Betweenness Centrality** (del Sol et al. 2006) | *Mol. Syst. Biol.* — `10.1038/msb4100063` | `370` | [graph_diffusion.py](../../src/allostery/classical/graph_diffusion.py) | **A** | No | No | Exact closed-form Brandes shortest-path BC (`NetworkX` / `SciPy`) |
-| **5** | **ENM-PRS / DFI** (Atilgan 2009; Gerek & Ozkan 2011) | *PLoS Comput. Biol.* — `10.1371/journal.pcbi.0050544` / `10.1371/journal.pcbi.1002154` | `247` / `205` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | **A & B** | Yes | No | Exact linear-response PRS (`ProDy 2.4.1`, MIT) |
-| **6** | **ESSA** (Kaynak, Bahar & Doruker 2020) | *Comput. Struct. Biotechnol. J.* — `10.1016/j.csbj.2020.06.020` | `69` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | **A & B** | No | No | First-order strain on `GraphBundle` (Track A) + `prody.ESSA 2.4.1` (MIT) |
-| **7** | **SBSMMA** (Guarnera & Berezovsky 2016) | *PLoS Comput. Biol.* — `10.1371/journal.pcbi.1004678` | `151` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | **B** | Yes | No | Closed-form Python 3 NumPy/SciPy (`25 Å` Hinsen Hessian + `11 Å` local potential) verified vs `eguarnera/AlloLab` |
-| **8** | **EnCoM / NRGTEN** (Frappier & Najmanovich 2014; Mailhot 2021) | *PLoS Comput. Biol.* — `10.1371/journal.pcbi.1003569`; *Bioinformatics* — `10.1093/bioinformatics/btab189` | `121` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | **B** | Yes | No | `gregorpatof/nrgten_package` (`nrgten 1.2.9` + `pyvcon 1.0.2`, MIT) |
-| **9** | **Bio3D NMA + CNA** (Grant 2006; Skjærven et al. 2014) | *BMC Bioinformatics* — `10.1186/s12859-014-0399-6` | `436` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | **B** | Yes | No | CRAN `bio3d 2.4.5` + `igraph 2.3.4` (`R 4.5.3`, GPL-2.0+) |
-| **10** | **Ohm** (Wang et al. 2020) | *Nat. Commun.* — `10.1038/s41467-020-17618-2` | `212` | [percolation_rigidity.py](../../src/allostery/classical/percolation_rigidity.py) | **B** | Yes | No | Bitbucket `dokhlab/ohm` C++20 binary (GPL-3.0) |
-| **11** | **Frustratometer / AWSEM** (Ferreiro 2007; Parra 2016; ParraLab 2026) | *PNAS* — `10.1073/pnas.0709915104`; *NAR* — `10.1093/nar/gkw304` | `393` / `276` | [percolation_rigidity.py](../../src/allostery/classical/percolation_rigidity.py) | **B** | No | **Yes** (`AWSEM`) | `ParraLab-ESBG/pytorch-frustratometer 0.1.0` (CC-BY-4.0, pure physics tensorized AWSEM) |
-| **12** | **FIRST / ProFlex** (Jacobs et al. 2001) | *Proteins* — `10.1002/prot.1081` | `794` | [percolation_rigidity.py](../../src/allostery/classical/percolation_rigidity.py) | **B** | No | No | `psa-lab/ProFlex 5.2` Fortran/C++ pebble game (GPL-2.0 academic) + `reduce -NOFLIP` |
-| **13** | **FPocket** (Le Guilloux et al. 2009) | *BMC Bioinformatics* — `10.1186/1471-2105-10-168` | `1,917` | [cavity_geometry.py](../../src/allostery/classical/cavity_geometry.py) | **B** | No | No | `Discngine/fpocket 4.2.3` (MIT; strictly `HEADER 0 Pocket Score`) |
-| **14** | **GHECOM** (Kawabata 2010) | *Proteins* — `10.1002/prot.22639` | `247` | [cavity_geometry.py](../../src/allostery/classical/cavity_geometry.py) | **B** | No | No | PDBj `ghecom` pure C multiscale morphology (`20260408`, LGPL-3.0) |
-| **15** | **pyKVFinder** (Guerra et al. 2021) | *BMC Bioinformatics* — `10.1186/s12859-021-04519-4` | `83` | [cavity_geometry.py](../../src/allostery/classical/cavity_geometry.py) | **B** | No | No | `LBC-LNBio/pyKVFinder 0.9.7` dual-probe SES grid (GPL-3.0-or-later) |
-| **16** | **AutoSite / AutoGrid4** (Ravindranath & Sanner 2016) | *Bioinformatics* — `10.1093/bioinformatics/btw367` | `133` | [cavity_geometry.py](../../src/allostery/classical/cavity_geometry.py) | **B** | No | **Yes** (`AD4`) | `sannerlab` `ADFRsuite 1.0` / `AutoGrid 4.2.7` (`C/OA/HD` affinity grids, LGPL-2.1 / GPL-2.0+) |
-| **17** | **COVIB** (Szalai et al. 2026) | *bioRxiv* — `10.64898/2026.10.07.757394` | `0` *(Frontier)* | [conformational_modes.py](../../src/allostery/classical/conformational_modes.py) | **B** | No | **Yes** (`ff14SB`) | OpenMM `8.6.1` (`amber14-all` + `OBC2` GB) all-atom Lanczos HVP + 100 ZIG-ZAG conformers + MIT `fpocket 4.2.3` (`HEADER 0 Pocket Score`) |
+| # | Method (Author, Year) | Venue & DOI | Module (`src/allostery/classical/`) | Track(s) | Seeded? | Force Field? | `R3` Policy | Code / Package Provenance |
+| :-: | :--- | :--- | :--- | :-: | :-: | :-: | :-: | :--- |
+| **1** | **STT / Kirchhoff** (Ciftci & Erman 2026) | *Phys. Biol.* — `10.1088/1478-3975/ae9e79` | [graph_diffusion.py](../../src/allostery/classical/graph_diffusion.py) | **A** | Yes / No | No | `native` | Closed-form $L_w^+$ (3 variants: raw, detrended, 1-body compliance) |
+| **2** | **GNM-Markov Hitting & Commute** (Chennubhotla & Bahar 2007) | *PLoS Comput. Biol.* — `10.1371/journal.pcbi.0030172` | [graph_diffusion.py](../../src/allostery/classical/graph_diffusion.py) | **A** | Yes | No | `native` | Exact closed-form $H_{ij}/C_{ij}$ verified vs `ProDy` |
+| **3** | **Bond-to-Bond / BagPype** (Amor & Barahona 2016) | *Nat. Commun.* — `10.1038/ncomms12477` | [graph_diffusion.py](../../src/allostery/classical/graph_diffusion.py) | **A & B** | Yes | No | `native` / `fallback` | HiGHS LP conditional QR (Track A) + `BagPype 1.0` (Track B) |
+| **4** | **RIN Betweenness Centrality** (del Sol et al. 2006) | *Mol. Syst. Biol.* — `10.1038/msb4100063` | [graph_diffusion.py](../../src/allostery/classical/graph_diffusion.py) | **A** | No | No | `native` | Brandes shortest-path betweenness centrality on `GraphBundle` |
+| **5** | **ENM-PRS / DFI** (Atilgan 2009; Gerek & Ozkan 2011) | *PLoS Comput. Biol.* — `10.1371/journal.pcbi.0050544` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | **A & B** | Yes | No | `native` | Linear-response PRS (`source_is_row=False`, Track A & ANM) |
+| **6** | **ESSA** (Kaynak, Bahar & Doruker 2020) | *Comput. Struct. Biotechnol. J.* — `10.1016/j.csbj.2020.06.020` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | **A & B** | No | No | `native` / `fallback` | Strain on `GraphBundle` (Track A) + `prody.ESSA 2.4.1` (Track B) |
+| **7** | **SBSMMA** (Guarnera & Berezovsky 2016) | *PLoS Comput. Biol.* — `10.1371/journal.pcbi.1004678` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | **B** | Yes | No | `native` | `25 Å` Hinsen Hessian + `11 Å` local potential + signed `+Δh` |
+| **8** | **EnCoM / NRGTEN** (Frappier & Najmanovich 2014; Mailhot 2021) | *PLoS Comput. Biol.* — `10.1371/journal.pcbi.1003569` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | **B** | Yes | No | `fallback` | `nrgten 1.2.9` + `pyvcon 1.0.2` (`ANM` fallback on `R3`) |
+| **9** | **Bio3D NMA + CNA** (Grant 2006; Skjærven et al. 2014) | *BMC Bioinformatics* — `10.1186/s12859-014-0399-6` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | **B** | Yes | No | `native` | CRAN `bio3d 2.4.5` + `igraph 2.3.4` (`R 4.5.3`) |
+| **10** | **Binding Leverage** *(New Wave 2)* (Mitternacht & Berezovsky 2011) | *PLoS Comput. Biol.* — `10.1371/journal.pcbi.1002148` | [conformational_modes.py](../../src/allostery/classical/conformational_modes.py) | **B** | No | No | `native` | Pure Cα-ANM probe-docking strain (`binding_leverage_stress`) |
+| **11** | **GNM Transfer Entropy** *(New Wave 2)* (Hacisuleyman & Erman 2017; Hacisuleyman & Fasshauer 2026) | *Proteins* 2017 — `10.1002/prot.25272`; *Proteins* 2026 — `10.1002/prot.70187` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | **B** | No | No | `native` | Analytical time-delayed Gaussian transfer entropy (`gnm_transfer_entropy`) |
+| **12** | **Ohm** (Wang et al. 2020) | *Nat. Commun.* — `10.1038/s41467-020-17618-2` | [percolation_rigidity.py](../../src/allostery/classical/percolation_rigidity.py) | **B** | Yes | No | `fallback` | `dokhlab/ohm` C++20 binary (`alpha = 4.5`, `-mdist` zeroing) |
+| **13** | **Frustratometer / AWSEM** (Ferreiro 2007; Parra 2016) | *PNAS* — `10.1073/pnas.0709915104` | [percolation_rigidity.py](../../src/allostery/classical/percolation_rigidity.py) | **B** | No | **Yes** (`AWSEM`) | `incompatible` | `pytorch-frustratometer 0.1.0` (`5adens` configurational) |
+| **14** | **FIRST / ProFlex** (Jacobs et al. 2001) | *Proteins* — `10.1002/prot.1081` | [percolation_rigidity.py](../../src/allostery/classical/percolation_rigidity.py) | **B** | No | No | `incompatible` | `psa-lab/ProFlex 5.2` pebble game + `reduce -NOFLIP` |
+| **15** | **FPocket Volume** (Le Guilloux et al. 2009) | *BMC Bioinformatics* — `10.1186/1471-2105-10-168` | [cavity_geometry.py](../../src/allostery/classical/cavity_geometry.py) | **B** | No | No | `incompatible` | `fpocket 4.2.3` pure Voronoi alpha-sphere volume (zero fitted weights) |
+| **16** | **GHECOM** (Kawabata 2010) | *Proteins* — `10.1002/prot.22639` | [cavity_geometry.py](../../src/allostery/classical/cavity_geometry.py) | **B** | No | No | `incompatible` | PDBj `ghecom` pure C multiscale morphology (`-M M`) |
+| **17** | **pyKVFinder** (Guerra et al. 2021) | *BMC Bioinformatics* — `10.1186/s12859-021-04519-4` | [cavity_geometry.py](../../src/allostery/classical/cavity_geometry.py) | **B** | No | No | `incompatible` | `pyKVFinder 0.9.7` dual-probe SES grid |
+| **18** | **AutoSite / AutoGrid4** (Ravindranath & Sanner 2016) | *Bioinformatics* — `10.1093/bioinformatics/btw367` | [cavity_geometry.py](../../src/allostery/classical/cavity_geometry.py) | **B** | No | **Yes** (`AD4`) | `incompatible` | `ADFRsuite 1.0` / `AutoGrid 4.2.7` (`C/OA/HD` affinity grids) |
 
 ---
 
-## 2. `evalpipe` Protocol v3.1 Certification & Day-1 Adversarial Fidelity Proof
+## 2. Locked `v1.0` `tier1_dev` Leaderboards (`n = 25`, `N_eff = 25`, `beta = 0.5`, `--mode full`)
 
-### 2.1 `evalpipe Protocol v3.1` Neutrality Certification (`HARNESS_VERSION = 0.2.0`)
+All numeric cells below match [classical_tier1_summary.json](../results/classical_tier1_summary.json) and [classical_tier1_comparisons.json](../results/classical_tier1_comparisons.json) verbatim. Failed targets (`R3` incompatibility or timeout) receive `PR-AUC = 0.0`, `AUROC = 0.5`, `max-JI@5 = 0.0` under Protocol v3.2 fixed-denominator accounting.
 
-An independent read-only adversarial red-team verified all 7 Protocol v3.1 upgrades in `src/evalpipe/` (verdict **`GATE1_PASS`**, **`0 CRITICAL / 0 HIGH / 0 MODERATE`** findings):
+### 2.1 Track A Leaderboard (`11` Classical + `2` Sanity Controls)
 
-| Upgrade ID | Target Modules | Protocol v3.1 Engineering Fix | Independent Red-Team Quantitative Proof | Status |
-| :---: | :--- | :--- | :--- | :---: |
-| **`F-H1`** | [metrics.py](../../src/evalpipe/metrics.py), [projection.py](../../src/evalpipe/projection.py), [runner.py](../../src/evalpipe/runner.py), [compare.py](../../src/evalpipe/compare.py) | Promoted `JI >= 0.25` as primary `top1/3/5_hit` (co-reporting `JI > 0` as `any_overlap`). Capped `k_cand = min(compute_k_cand(n_surf), n_positive)` and computed `sigma_surf` over strictly positive scores when `min >= 0` and `frac_zero >= 0.50` (eliminating Chain-A zero-tie bias). | Dense `N(0,1)` across `285` trials (`15 x 19` targets): `Top-5 (JI >= 0.25)` = **`0.70%` (`2/285`)** vs `75.09%` legacy `any_overlap`. Sparse-zero true pockets: **`100.0%`** Top-1/Top-5 (`mean max-JI = 0.7098`). Across all `8` dimers: `0` all-zero sites, `0` Chain-A leakage, `0/320` chain mismatches. | **PASS** |
-| **`F-H2`** | [runner.py](../../src/evalpipe/runner.py) | Gated graph-rewiring nulls `N1` (`Maslov-Sneppen`) and `N2` (`distance_shell_shuffle`) on `(not uses_custom_graph) and (paradigm != "sanity_control")`; otherwise emits `evaluated = False`, `not_applicable_reason = "ignores canonical GraphBundle"`. | Track B (`uses_custom_graph=True`) and `sanity_control` emit `evaluated = False` for `N1`/`N2`; `naive_proximity` evaluates `N4 = True`; Track A evaluates `N1`/`N2 = True`. | **PASS** |
-| **`F-H3`** | [hygiene.py](../../src/evalpipe/hygiene.py), [runner.py](../../src/evalpipe/runner.py), [cli.py](../../src/evalpipe/cli.py), [contract.py](../../src/evalpipe/contract.py) | Removed Tier R1 `-0.5` baseline double-count on covalent backbone edges, harmonized `eps_bb = -1.5` across R1/R2/R3, and harmonized default `beta = 0.5` across all modules and CLI entrypoints. | Backbone-to-noncovalent median weight ratio **`1.49x–1.87x`** across all `19/19` `tier1_dev` targets (down from `23.3x`); dimer inter-chain weight share `1.66%–4.03%` of total (`2.07%–4.99%` of non-covalent). | **PASS** |
-| **`F-H4`** | [controls.py](../../src/evalpipe/controls.py), [runner.py](../../src/evalpipe/runner.py), [compare.py](../../src/evalpipe/compare.py) | Added permutation-invariant contiguous BFS surface-patch empirical permutation null (`patch_z_score`, `p_empirical_contiguous_patch`) to Control 2A; added formal family-cluster-collapsed (`N_eff = 16`, collapsing 4 `FBPase_class1` homologs) summaries. | Contiguous-patch null FPR across `285` trials: **`2.81%`** on localized 80%-zero random pockets (down from `24.56%` legacy residue-level) and **`4.91%`** on dense `N(0,1)` noise (`0.0` permutation drift). `N_eff = 16` max error vs exact manual: **`0.0`** (`runner.py`) and **`1.39e-17`** (`compare.py`). | **PASS** |
-| **`F-H5`** | [metrics.py](../../src/evalpipe/metrics.py) | Upgraded `compute_pr_auc` to exact closed-form tie-averaged (expected-tie) Average Precision. | Exact `n = 8` enumeration error **`1.11e-16`**; **`0.0`** permutation drift across `PR-AUC`, `AUROC`, `EF@5%/10%`, and `projection.py`; max MC bias vs random-tie AP = **`3.24e-4`**. | **PASS** |
-| **`F-H6`** | [runner.py](../../src/evalpipe/runner.py) | Aligned `pi_p`, `n_distal_eligible`, and `n_allosteric_distal` with `distal_mask_arr` (exact scored PR-AUC/AUROC denominator), logging `n_surface_eligible` separately in `covariates`. | **`0 / 19`** mismatches across `tier1_dev`; max `pi_p` error = **`0.0`**. | **PASS** |
-| **`F-H8`** | [hygiene.py](../../src/evalpipe/hygiene.py), [_shared.py](../../src/allostery/classical/_shared.py) | Remapped `MSE -> MET` atom name `'SE' -> 'SD'` alongside element `'SE' -> 'S'` in both `evalpipe` hygiene and classical PDB serialization. | `2R98` (`4/4` MET) and `2GQ1` (`6/6` MET) have atom `'SD'` and element `'S'` with **`0` `'SE'` atoms remaining**. | **PASS** |
+All 13 Track A solvers execute on the identical canonical `GraphBundle(beta = 0.5)` with **`0 / 25`** failures and **`13 / 13`** `SE(3) + Permutation` invariance passes (`max_abs_score_drift <= 4.97e-14`).
 
-### 2.2 Day-1 Adversarial Fidelity Proof (All 17 Papers / 29 Solvers)
-
-Every classical solver was verified against non-holdout Layer B canonical reference proteins (`6GOD`, `2HBQ`, `1BE9`, `1BTL`, `3CHY`) and `SE(3) + Permutation` invariance (`<= 1e-6`), with deterministic PCA-frame serialization (`canonicalize_se3_structure` in [_shared.py](../../src/allostery/classical/_shared.py)) eliminating coordinate quantization drift in external tools.
-
-#### Before-vs-After Impact of Remediating All 6 CRITICAL & 5 MAJOR Defects (Papers #1–#12)
-
-| # | Paper / Baseline | Audit Severity | Key Code-vs-Paper Fix Applied | Layer B Reference Proof | `tier1_dev` Before (`v0.1`) -> After (`v3.1`) (`PR-AUC` / `AUROC`) | SE(3)+Perm Drift (`v3.1`) |
-| :-: | :--- | :-: | :--- | :--- | :--- | :-: |
-| **1** | **Bond-to-Bond** (Amor & Barahona 2016) | `CRITICAL` | Weak-bond-only summed propensity (`Π_R = Σ Π_b`) + HiGHS LP conditional QR `p_R` (Eq. 13–14); BagPype solves sparse atomistic `L_w^+` *before* residue aggregation + `canonicalize_se3_structure` + `SE->SD`. | `2HBQ` `E390` rank **`#1`** (Track A QR, AUROC `0.5953`, `ρ_dist=+0.0403`) & **`#8`** (BagPype QR, AUROC `0.5390`); `2R98`/`2GQ1` MSE `2/2` pass. | Track A: `0.0281 / 0.2816` -> **`0.0541 / 0.5072`**; BagPype: `0.0256 / 0.3076` (`2/19` fail) -> **`0.0526 / 0.5068`** (`0/19` fail) | `0.00e+00` *(was `6.71e-2`)* |
-| **2** | **STT / Kirchhoff** (Ciftci & Erman 2026) | `CRITICAL` | Retained seeded `stt_kirchhoff` + `_detrended` and added unconditioned 1-body compliance `stt_kirchhoff_compliance` (`L^+_ii`, zero orthosteric-distance leakage). | `6GOD` `stt_kirchhoff_compliance` AUROC **`0.6571`** vs seeded `0.3142`; Foster's theorem `Σ w_e R_e = 171.000000`. | Seeded: `0.0338 / 0.3616` -> `0.0333 / 0.3669`; Detrended: `0.0540 / 0.5458` -> `0.0535 / 0.5277`; **New `compliance`**: **`0.0537 / 0.5353`** | `0.00e+00` (`8.9e-16` det.) |
-| **3** | **GNM-Markov** (Chennubhotla & Bahar 2007) | `MAJOR` | Exact `H(i,j)`/`C(i,j)` verified (`<= 6.11e-16` vs ProDy); re-evaluated on balanced `GraphBundle(beta=0.5)` with `gnm_markov_detrended` as primary Track A Markov baseline. | `6GOD` AUROC `0.3275` (raw) / `0.2778` (detrended); exact Laplacian identity verified. | Raw: `0.0396 / 0.4024` -> `0.0393 / 0.3985`; Detrended: `0.0558 / 0.5623` -> `0.0528 / 0.5327` | `1.3e-18` (`1.1e-18` det.) |
-| **4** | **ENM-PRS / DFI** (Atilgan 2009; Gerek 2011) | `CRITICAL` | Flipped `source_is_row=False` (`prs_mat[j, ortho] = P[j, ortho]/P[j, j]`) so effectors modulating the orthosteric site are scored instead of unnormalized floppy sensors. | `1BE9` (PDZ3) `enm_prs_anm` AUROC **`0.2414 -> 0.8138` (`+0.5724`)**; `enm_prs_track_a` `0.5246`. | Track A det.: `0.0457 / 0.4805` -> **`0.0538 / 0.5218`**; ANM det.: `0.0389 / 0.4477` -> **`0.0468 / 0.5180`** | `0.00e+00` (A) / `2.6e-10` (ANM) |
-| **5** | **ESSA** (Kaynak et al. 2020) | `MAJOR` | Set `ESSAProDySolver` `r3_native=False` with clean `ResolutionTier.R3` fallback to `ESSATrackASolver` (`0%` R3 crash rate); re-evaluated `essa_track_a` on `beta=0.5`. | `1BTL` `essa_prody` AUROC **`0.6117`**, `essa_track_a` `0.4948` (`ρ = 0.6327`); `6TJJ` R3 fallback diff = `0.0`. | Track A: `0.0745 / 0.5567` -> **`0.1074 / 0.5949`**; ProDy: `0.0963 / 0.6147` (`100%` R3 fail -> **`0%`** R3 fail) | `0.00e+00` |
-| **6** | **SBSMMA** (Guarnera & Berezovsky 2016) | `CRITICAL` | Separated `25.0 Å` Hinsen (2000) Hessian from `11.0 Å` local allosteric potential `ε_{m,i}`, added `0.5*kT`, and returned **signed** `+delta_h` (removing destructive `np.abs`). | `1BTL` AUROC **`0.3461 -> 0.6034` (`+0.2573`)**. | `0.0671 / 0.5284` -> **`0.0791 / 0.6717`** (`+0.0120 / +0.1433`, **#1 AUROC** across all 29 solvers!) | `8.1e-11` |
-| **7** | **RIN Betweenness** (del Sol et al. 2006) | `MAJOR` | Retained fixed-graph Track A parity baseline on balanced `GraphBundle(beta=0.5)` with explicit documentation vs unweighted `5 Å` `ΔL_k`. | `6GOD` AUROC `0.4725`; `0.0` SE(3)+perm drift. | `0.0526 / 0.5021` -> `0.0515 / 0.4978` | `0.00e+00` |
-| **8** | **Ohm** (Wang et al. 2020) | `CRITICAL` | Deleted destructive `_zero_backbone_contacts_in_ohm_mat` (which wiped `54.3%` of contacts); set official `alpha = 4.5` (`alpha_eff = 0.50`); passed `-mdist apo.mdist` to zero unreached `1.0`-tie floods. | `3CHY` CheY `D57` rank `#97 -> #14/107` (AUROC **`0.8774`**); `2HBQ` AUROC `0.4526 -> 0.7553` (`ohm_detrended` **`0.8452`**). | Raw: `0.0426 / 0.5393` (`1.0`-tie artifact) -> `0.0309 / 0.3519` (true ACI); Detrended: `Δ=0.0000` -> **`0.0379 / 0.4574`** (`ΔAUROC = +0.1055`, `p_Holm = 2.67e-4`) | `0.00e+00` |
-| **9** | **COVIB** (Szalai et al. 2026) | `CRITICAL` | Replaced Cα-ANM proxy & ML Drug Score with **true OpenMM (`amber14-all` + `OBC2` GB) all-atom matrix-free Lanczos HVP** (`M=150` -> top 20 collective) + **100 ZIG-ZAG conformers** + pure geometric MIT FPocket `HEADER 0 Pocket Score` (`uses_external_ml=False`). | `1BTL` cryptic pocket AUROC jumps **`0.4266` (apo) -> `0.6000` (`+0.1734`)** in `132.46 s`. | `0.2030 / 0.7202` *(v0.1 ML Drug Score + Cα-ANM)* -> **`0.0938 / 0.6132`** *(v3.1 pure-physics OpenMM Lanczos + ZIG-ZAG + geometric Pocket Score; `19/19` ok)* | `0.00e+00` |
-| **10** | **Frustratometer** (Ferreiro 2007; Parra 2016) | `MAJOR` | Switched to official `*_configurational_5adens` (`nHighlyFrst` within `5 Å` sphere, `icode`-safe parser) while retaining `*_configurational` pairwise matrix. | `1BTL` cryptic AUROC `0.4806`; `4E43` AUROC `0.4883`; `0.0` drift. | `0.0446 / 0.4609` -> `0.0403 / 0.4335` | `0.00e+00` |
-| **11** | **FPocket** (Le Guilloux 2009) | `MAJOR` | Switched default from ML `HEADER 1 Drug Score` (Schmidtke 2010) to pure geometric Le Guilloux (2009) **`HEADER 0 Pocket Score`** (`uses_external_ml = False`). | `1BTL` static apo cryptic AUROC `0.4266`; `0.0` drift. | `0.1444 / 0.6448` *(ML Drug Score)* -> **`0.1106 / 0.6090`** *(pure geometric Pocket Score)* | `0.00e+00` |
-| **12** | **GHECOM** (Kawabata 2010) | `VERIFIED` | Preserved verified faithful `-M M` multiscale mode, Col 8 `pocketness`. | `1BTL` cryptic AUROC **`0.7841`**; `2HBQ` `0.5185`. | `0.0727 / 0.5841` -> **`0.0721 / 0.5841`** | `0.00e+00` |
-
-#### Layer B Reference Verification of Track B-Physics Expansion Solvers (Papers #13–#17)
-
-| # | Paper / Baseline | Solver Name | Physics Module | Layer B Proof (`1BTL` / `2HBQ` AUROC) | `R3` Behavior | SE(3)+Perm Drift |
-| :-: | :--- | :--- | :--- | :--- | :--- | :-: |
-| **13** | **EnCoM / NRGTEN** (Frappier 2014; Mailhot 2021) | `encom_nrgten` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | `1BTL: 0.5157` / `2HBQ: 0.3588` | Fallback (`nrgten.anm.ANM`) | `0.00e+00` |
-| **14** | **pyKVFinder** (Guerra et al. 2021) | `pykvfinder` | [cavity_geometry.py](../../src/allostery/classical/cavity_geometry.py) | `1BTL: 0.5739` / `2HBQ: 0.3275` | Incompatible (`RuntimeError`) | `0.00e+00` |
-| **15** | **AutoSite / AutoGrid4** (Ravindranath & Sanner 2016) | `autosite` | [cavity_geometry.py](../../src/allostery/classical/cavity_geometry.py) | `1BTL: 0.3677` / `2HBQ: 0.6137` | Incompatible (`RuntimeError`) | `0.00e+00` |
-| **16** | **FIRST / ProFlex** (Jacobs et al. 2001) | `proflex_rigidity` | [percolation_rigidity.py](../../src/allostery/classical/percolation_rigidity.py) | `1BTL: 0.4720` / `2HBQ: 0.4608` | Incompatible (`RuntimeError`) | `0.00e+00` |
-| **17** | **Bio3D NMA + CNA** (Grant 2006; Skjærven 2014) | `bio3d_nma_cna` | [elastic_networks.py](../../src/allostery/classical/elastic_networks.py) | `1BTL: 0.5512` / `2HBQ: 0.3343` | Native (`r3_native = True`) | `0.00e+00` |
+| Rank | Solver (`Track A`) | Seeded? | `ok / 25` | `PR-AUC` | `AUROC` | `max-JI@5` | `Top-5 (JI>=0.25 / >0)` | Cryptic `n=7` (`PR` / `AUC`) | Preformed `n=18` (`PR` / `AUC`) | Oligo `n=13` / Mono `n=12` `PR` | C2A Patch `z` (`p<0.05`) | Mean Runtime |
+| :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| **1** | **`essa_track_a`** | No | 25/25 | **0.0618** | **0.6270** | **0.0945** | **4.0%** / **80.0%** | 0.0331 / 0.5966 | **0.0730** / **0.6388** | **0.0594** / 0.0645 | **+0.5347** *(1/25)* | 0.33 s |
+| **2** | **`rin_betweenness`** | No | 25/25 | 0.0562 | 0.5865 | 0.0786 | **4.0%** / 68.0% | **0.0545** / 0.5811 | 0.0568 / 0.5886 | 0.0377 / **0.0762** | +0.3518 *(2/25)* | 16.55 s |
+| **3** | `gnm_markov_detrended` | Yes | 25/25 | 0.0390 | 0.5311 | 0.0520 | 0.0% / 72.0% | 0.0425 / 0.5879 | 0.0376 / 0.5089 | 0.0308 / 0.0479 | +0.0971 *(0/25)* | 1.11 s |
+| — | *`random_noise` (Control)* | No | *25/25* | *0.0382* | *0.5157* | *0.0556* | *4.0% / 60.0%* | *0.0286 / 0.4950* | *0.0419 / 0.5238* | *0.0291 / 0.0480* | *+0.0877 (2/25)* | *0.00 s* |
+| **4** | `stt_kirchhoff_detrended` | Yes | 25/25 | 0.0371 | 0.5145 | 0.0504 | 0.0% / 68.0% | 0.0414 / 0.5723 | 0.0355 / 0.4920 | 0.0313 / 0.0434 | +0.0593 *(0/25)* | 0.99 s |
+| **5** | `bond_to_bond_track_a` | Yes | 25/25 | 0.0366 | 0.4740 | 0.0494 | 0.0% / 52.0% | 0.0310 / 0.5238 | 0.0387 / 0.4546 | 0.0333 / 0.0401 | -0.1439 *(0/25)* | 3.89 s |
+| **6** | `bond_to_bond_track_a_detrended` | Yes | 25/25 | 0.0364 | 0.5012 | 0.0472 | **4.0%** / 40.0% | 0.0323 / 0.5463 | 0.0381 / 0.4837 | 0.0321 / 0.0411 | +0.0404 *(0/25)* | 1.20 s |
+| **7** | `gnm_markov` *(raw)* | Yes | 25/25 | 0.0364 | 0.5293 | 0.0475 | 0.0% / 56.0% | 0.0387 / **0.6130** | 0.0355 / 0.4967 | 0.0308 / 0.0425 | -0.1857 *(0/25)* | 0.27 s |
+| **8** | `enm_prs_track_a_detrended` | Yes | 25/25 | 0.0361 | 0.4209 | 0.0309 | 0.0% / 40.0% | 0.0266 / 0.3792 | 0.0398 / 0.4371 | 0.0268 / 0.0461 | -0.2818 *(0/25)* | 1.07 s |
+| **9** | `stt_kirchhoff_compliance` | No | 25/25 | 0.0342 | 0.4588 | 0.0325 | 0.0% / 44.0% | 0.0193 / 0.3539 | 0.0400 / 0.4996 | 0.0327 / 0.0358 | -0.0309 *(0/25)* | 0.26 s |
+| **10** | `stt_kirchhoff` *(raw)* | Yes | 25/25 | 0.0326 | 0.5045 | 0.0282 | 0.0% / 32.0% | 0.0325 / 0.5793 | 0.0327 / 0.4754 | 0.0294 / 0.0362 | -0.2609 *(0/25)* | 0.23 s |
+| — | *`naive_proximity` (Control)* | Yes | *25/25* | *0.0312* | *0.4800* | *0.0185* | *0.0% / 20.0%* | *0.0282 / 0.5590* | *0.0323 / 0.4492* | *0.0306 / 0.0317* | *-0.2284 (0/25)* | *0.01 s* |
+| **11** | `enm_prs_track_a` *(raw)* | Yes | 25/25 | 0.0294 | 0.3911 | 0.0229 | 0.0% / 28.0% | 0.0233 / 0.3521 | 0.0318 / 0.4063 | 0.0251 / 0.0341 | -0.3365 *(0/25)* | 0.42 s |
 
 ---
 
-## 3. Certified `tier1_dev` Leaderboards (`n = 19`, `beta = 0.5`, `--mode full`)
+### 2.2 Track B Pure Classical Leaderboard (`17` Solvers)
 
-All numbers below match [classical_tier1_summary.json](../results/classical_tier1_summary.json) and [classical_tier1_comparisons.json](../results/classical_tier1_comparisons.json) verbatim.
+All 17 Track B solvers enforce `uses_external_ml = False` and `uses_custom_graph = True`. The 5 native `Tier R3` Cα-only targets in `v1.0` `tier1_dev` (`9FJF_5LVX_79B`, `1A8I_2GJ4_2TH`, `1U7C_6B21_C9V`, `5J71_2BU5_TF1`, `8JXS_7LJC_G4C`) cause expected `5/25` failures on all-atom cavity finders (`fpocket_volume`, `pykvfinder`, `autosite`, `ghecom`), which achieve `20/20` (`100%`) completion on all-atom `Tier R1` targets.
 
-### 3.1 Track A Leaderboard (`7` Standard + `4` Detrended + `2` Controls)
+| Rank | Solver (`Track B Pure Classical`) | Seeded? | `ok / 25` | `PR-AUC` | `AUROC` | `max-JI@5` | `Top-5 (JI>=0.25 / >0)` | Cryptic `n=7` (`PR` / `AUC`) | Preformed `n=18` (`PR` / `AUC`) | Oligo `n=13` / Mono `n=12` `PR` | C2A Patch `z` (`p<0.05`) | Invariance | Mean Runtime |
+| :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| **1** | **`fpocket_volume`** *(Ref)* | No | 20/25 | **0.1203** | **0.6994** | **0.1562** | **36.0%** / 60.0% | 0.0710 / 0.6035 | **0.1394** / **0.7367** | **0.1019** / 0.1401 | **+1.4580** *(6/25)* | **PASS** (`0.0`) | 0.72 s |
+| **2** | **`pykvfinder`** | No | 20/25 | 0.1100 | 0.6969 | 0.1413 | 28.0% / 60.0% | **0.1167** / 0.6519 | 0.1074 / 0.7143 | 0.0562 / **0.1683** | +1.2681 *(**10/25**)* | **PASS** (`0.0`) | 1.43 s |
+| **3** | **`autosite`** | No | 20/25 | 0.0895 | 0.6433 | 0.1092 | 24.0% / 56.0% | 0.0456 / 0.5771 | 0.1066 / 0.6691 | 0.0854 / 0.0941 | +0.8981 *(6/25)* | **PASS** (`0.0`) | 18.90 s |
+| **4** | **`ghecom`** | No | 20/25 | 0.0660 | 0.6603 | 0.0794 | 12.0% / 64.0% | 0.0723 / **0.6582** | 0.0635 / 0.6611 | 0.0450 / 0.0886 | +1.0745 *(3/25)* | **PASS** (`0.0`) | 6.19 s |
+| **5** | **`essa_prody`**² | No | 21/25 | 0.0619 | 0.6083 | 0.0819 | 4.0% / **68.0%** | 0.0301 / 0.5964 | 0.0742 / 0.6129 | 0.0372 / 0.0886 | +0.5060 *(1/25)* | Timeout¹ (`0.0`) | 43.99 s |
+| **6** | **`binding_leverage_stress`** | No | 25/25 | 0.0559 | 0.4776 | 0.0730 | 8.0% / 44.0% | 0.0203 / 0.3040 | 0.0698 / 0.5451 | 0.0443 / 0.0685 | +0.1223 *(2/25)* | **PASS** (`2.2e-11`) | 8.34 s |
+| **7** | **`sbsmma`** | Yes | 25/25 | 0.0530 | 0.5894 | 0.0620 | 4.0% / 64.0% | 0.0310 / 0.5246 | 0.0615 / 0.6146 | 0.0341 / 0.0734 | +0.0810 *(1/25)* | **PASS** (`2.7e-10`) | 7.43 s |
+| **8** | `enm_prs_anm_detrended` | Yes | 25/25 | 0.0450 | 0.4631 | 0.0254 | 0.0% / 36.0% | 0.0777 / 0.5469 | 0.0323 / 0.4305 | 0.0322 / 0.0589 | -0.1747 *(0/25)* | **PASS** (`7.1e-13`) | 17.80 s |
+| **9** | `enm_prs_anm` *(raw)* | Yes | 25/25 | 0.0408 | 0.4054 | 0.0168 | 0.0% / 20.0% | 0.0766 / 0.5022 | 0.0269 / 0.3678 | 0.0267 / 0.0561 | -0.3444 *(0/25)* | **PASS** (`7.2e-13`) | 16.72 s |
+| **10** | `bond_to_bond_bagpype` | Yes | 25/25 | 0.0395 | 0.4872 | 0.0574 | 0.0% / 60.0% | 0.0342 / 0.4995 | 0.0415 / 0.4824 | 0.0364 / 0.0428 | -0.1013 *(0/25)* | **PASS** (`0.0`) | 13.51 s |
+| **11** | `ohm_detrended` | Yes | 25/25 | 0.0339 | 0.4246 | 0.0512 | 0.0% / 64.0% | 0.0265 / 0.4196 | 0.0367 / 0.4266 | 0.0267 / 0.0416 | -0.1220 *(0/25)* | **PASS** (`0.0`) | 33.43 s |
+| **12** | `gnm_transfer_entropy` | No | 25/25 | 0.0326 | 0.4034 | 0.0194 | 0.0% / 16.0% | 0.0180 / 0.3626 | 0.0382 / 0.4193 | 0.0362 / 0.0287 | -0.2134 *(1/25)* | **PASS** (`0.0`) | 0.30 s |
+| **13** | `frustratometer_awsem`³ | No | 18/25 | 0.0314 | 0.4848 | 0.0420 | 0.0% / 48.0% | 0.0354 / 0.4766 | 0.0298 / 0.4879 | 0.0153 / 0.0488 | -0.2549 *(0/25)* | **PASS** (`0.0`) | 2.37 s |
+| **14** | `proflex_rigidity`⁴ | No | 19/25 | 0.0277 | 0.4866 | 0.0364 | 0.0% / 36.0% | 0.0196 / 0.4453 | 0.0308 / 0.5027 | 0.0182 / 0.0379 | +0.0415 *(2/25)* | **PASS** (`0.0`) | 0.68 s |
+| **15** | `ohm` *(raw)* | Yes | 25/25 | 0.0274 | 0.4115 | 0.0300 | 0.0% / 32.0% | 0.0242 / 0.4234 | 0.0287 / 0.4069 | 0.0249 / 0.0302 | -0.3556 *(0/25)* | **PASS** (`0.0`) | 32.95 s |
+| **16** | `encom_nrgten` | Yes | 25/25 | 0.0268 | 0.4025 | 0.0090 | 0.0% / 24.0% | 0.0227 / 0.4531 | 0.0284 / 0.3828 | 0.0271 / 0.0264 | -0.1811 *(0/25)* | **PASS** (`0.0`) | 35.58 s |
+| **17** | `bio3d_nma_cna`⁵ | Yes | 19/25 | 0.0267 | 0.4210 | 0.0134 | 0.0% / 20.0% | 0.0295 / 0.4623 | 0.0256 / 0.4049 | 0.0231 / 0.0307 | -0.2982 *(0/25)* | **PASS** (`0.0`) | 29.74 s |
 
-All 13 Track A solvers consume the identical canonical `GraphBundle(beta = 0.5)` (`0 / 19` failures across all 13 solvers; `uses_custom_graph = False`, `uses_external_ml = False`).
-
-| Rank | Solver (`Track A`) | Module | Seeded? | `PR-AUC` *(Med.)* | `AUROC` | `OLS β₀` vs `random_noise` *(p)* | `max-JI@5` | `Top-5 (JI>=0.25 / >=0.10 / >0)` | `N_eff=16` (`PR-AUC` / `AUROC`) | Gate Verdict vs `random_noise` |
-| :-: | :--- | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| **1** | **`essa_track_a`** | `elastic_networks` | No | **0.1074** *(0.0665)* | **0.5949** | **+0.0608** *(0.0977)* | **0.0705** | `0.0% / 31.6% / 68.4%` | **0.1146 / 0.5763** | `NOT_SUPERIOR` *(PR gate PASS)* |
-| **2** | **`bond_to_bond_track_a`** | `graph_diffusion` | Yes | 0.0541 *(0.0378)* | 0.5072 | +0.0076 *(0.4382)* | 0.0537 | `0.0% / 15.8% / 68.4%` | 0.0573 / 0.5030 | `NOT_SUPERIOR` |
-| **3** | **`enm_prs_track_a_detrended`** | `elastic_networks` | Yes | 0.0538 *(0.0461)* | 0.5218 | +0.0072 *(0.2789)* | 0.0588 | `0.0% / 26.3% / 63.2%` | 0.0564 / 0.5230 | `NOT_SUPERIOR` |
-| **4** | **`stt_kirchhoff_compliance`** | `graph_diffusion` | No | 0.0537 *(0.0480)* | 0.5353 | +0.0072 *(0.1800)* | 0.0441 | `0.0% / 10.5% / 52.6%` | 0.0525 / 0.5080 | `NOT_SUPERIOR` |
-| **5** | **`stt_kirchhoff_detrended`** | `graph_diffusion` | Yes | 0.0535 *(0.0325)* | 0.5277 | +0.0069 *(0.4912)* | 0.0494 | `0.0% / 21.1% / 68.4%` | 0.0573 / 0.5374 | `NOT_SUPERIOR` |
-| **6** | **`gnm_markov_detrended`** | `graph_diffusion` | Yes | 0.0528 *(0.0345)* | 0.5327 | +0.0062 *(0.5405)* | 0.0480 | `0.0% / 15.8% / 52.6%` | 0.0569 / **0.5467** | `NOT_SUPERIOR` |
-| **7** | **`rin_betweenness`** | `graph_diffusion` | No | 0.0515 *(0.0443)* | 0.4978 | +0.0049 *(0.4728)* | 0.0500 | `0.0% / 15.8% / 63.2%` | 0.0559 / 0.5225 | `NOT_SUPERIOR` |
-| — | *`random_noise` (Control)* | `sanity_control` | No | *0.0466 (0.0392)* | *0.5036* | *0.0000 (ref)* | *0.0705* | *`0.0% / 21.1% / 89.5%`* | *0.0474 / 0.5010* | *Baseline* |
-| **8** | `bond_to_bond_track_a_detrended` | `graph_diffusion` | Yes | 0.0428 *(0.0347)* | 0.5243 | -0.0038 *(0.4127)* | 0.0118 | `0.0% / 5.3% / 21.1%` | 0.0448 / 0.5277 | `NOT_SUPERIOR` |
-| **9** | `gnm_markov` *(raw)* | `graph_diffusion` | Yes | 0.0393 *(0.0297)* | 0.3985 | -0.0073 *(0.3200)* | 0.0342 | `0.0% / 10.5% / 42.1%` | 0.0424 / 0.4202 | `NOT_SUPERIOR` |
-| **10** | `enm_prs_track_a` *(raw)* | `elastic_networks` | Yes | 0.0380 *(0.0305)* | 0.3901 | -0.0085 *(0.0586)* | 0.0364 | `0.0% / 15.8% / 42.1%` | 0.0394 / 0.3820 | `NOT_SUPERIOR` |
-| — | *`naive_proximity` (Control)* | `sanity_control` | Yes | *0.0361 (0.0273)* | *0.3593* | *-0.0105 (0.0539)* | *0.0136* | *`0.0% / 10.5% / 10.5%`* | *0.0386 / 0.3838* | `NOT_SUPERIOR` |
-| **11** | `stt_kirchhoff` *(raw)* | `graph_diffusion` | Yes | 0.0333 *(0.0277)* | 0.3669 | -0.0133 *(0.0039)* | 0.0125 | `0.0% / 5.3% / 21.1%` | 0.0355 / 0.3863 | `NOT_SUPERIOR` |
-
-> **Key Track A Findings:**
-> - **`essa_track_a`** passes all 7 criteria of `pr_auc_gate` vs `random_noise` (`p_Holm = 0.0258`, `r_rb = +0.579`, `ΔPR-AUC = +0.0608 >= 0.03`, `IPW > 0`, no stratum cancellation) and beats `naive_proximity` by `ΔPR-AUC = +0.0713`, `ΔAUROC = +0.2356` (`p_Holm = 0.0082`, `r_rb = +0.674`), yet misses `SUPERIOR` on `auroc_gate` BCa LCL (`-0.0059`) and `prevalence_ols` (`p = 0.0977`).
-> - **`Top-5 (JI >= 0.25)`** is **`0.0%`** across all 13 Track A solvers (including `random_noise`, whose `any_overlap` is `89.5%`), confirming no classical fixed-graph baseline achieves cohesive distal pocket localization.
-
-#### Track A Controls, Nulls (`N1`/`N2`/`N4`), 5-Axis Matrix, Invariance & Runtime
-
-| Solver (`Track A`) | Control 2A Patch `z` (`p<0.05`) | `N1` (`Maslov-Sneppen`) | `N2` (`Dist-Shell`) | `N4` (`Rand Seed`) | 5-Axis Matrix (`All` / `A1` / `A2` / `A3ap` / `A3` / `A4` / `ρ(-d)`) | SE(3)+Perm Invariance | Mean Runtime |
-| :--- | :-: | :-: | :-: | :-: | :--- | :-: | :-: |
-| **`essa_track_a`** | **+0.57** *(2/19)* | 0.0567 | 0.1053 | N/A | — *(no matrix)* | **PASS** (`0.0e+00`) | 0.04 s |
-| **`bond_to_bond_track_a`** | -0.04 *(0/19)* | 0.0561 | 0.0533 | 0.0567 | `0/19` (`19 / 19 / 1 / 0 / 19`, `ρ=+0.909`) | **PASS** (`0.0e+00`) | 1.02 s |
-| **`enm_prs_track_a_detrended`** | -0.01 *(0/19)* | 0.0600 | 0.0533 | 0.0574 | **`1/19`** (`19 / 6 / 19 / 3 / 19`, `ρ=-0.553`) | **PASS** (`0.0e+00`) | 0.17 s |
-| **`stt_kirchhoff_compliance`** | +0.37 *(3/19)* | 0.0575 | 0.0594 | N/A | `0/19` (`19 / 0 / 19 / 1 / 19`, `ρ=+0.652`) | **PASS** (`0.0e+00`) | 0.05 s |
-| **`stt_kirchhoff_detrended`** | -0.01 *(2/19)* | 0.0688 | 0.0504 | 0.0463 | `0/19` (`19 / 0 / 19 / 1 / 19`, `ρ=+0.020`) | **PASS** (`8.9e-16`) | 0.15 s |
-| **`gnm_markov_detrended`** | +0.03 *(1/19)* | 0.0602 | 0.0489 | 0.0476 | `0/19` (`19 / 0 / 19 / 1 / 19`, `ρ=+0.020`) | **PASS** (`1.1e-18`) | 0.16 s |
-| **`rin_betweenness`** | -0.07 *(0/19)* | 0.0486 | 0.0531 | N/A | `0/19` (`19 / 0 / 1 / 0 / 19`, `ρ=+0.920`) | **PASS** (`0.0e+00`) | 2.92 s |
-| *`random_noise` (Control)* | *-0.12 (1/19)* | *N/A* | *N/A* | *N/A* | — | **PASS** (`0.0e+00`) | 0.00 s |
-| `bond_to_bond_track_a_detrended` | -0.10 *(0/19)* | 0.0593 | 0.0426 | 0.0575 | **`1/19`** (`19 / 19 / 19 / 1 / 19`, `ρ=-0.214`) | **PASS** (`6.9e-18`) | 0.20 s |
-| `gnm_markov` *(raw)* | -0.59 *(1/19)* | 0.0465 | 0.0355 | 0.0478 | `0/19` (`19 / 0 / 19 / 1 / 19`, `ρ=+0.652`) | **PASS** (`1.3e-18`) | 0.05 s |
-| `enm_prs_track_a` *(raw)* | -0.52 *(0/19)* | 0.0456 | 0.0383 | 0.0600 | `0/19` (`19 / 6 / 19 / 3 / 19`, `ρ=-0.256`) | **PASS** (`0.0e+00`) | 0.05 s |
-| *`naive_proximity` (Control)* | *-0.52 (0/19)* | *N/A* | *N/A* | *0.0645* | `0/19` (`19 / 4 / 0 / 0 / 19`, `ρ=+1.000`) | **PASS** (`2.8e-14`) | 0.00 s |
-| `stt_kirchhoff` *(raw)* | -0.72 *(1/19)* | 0.0470 | 0.0317 | 0.0520 | `0/19` (`19 / 0 / 19 / 1 / 19`, `ρ=+0.652`) | **PASS** (`0.0e+00`) | 0.05 s |
+> ² `essa_prody`: `4` large-assembly `R1` timeouts (`9MN8_7A8P_R4Q`, `1PVD_2VK8_2OP`, `4F91_5URJ_8LS`, `5OEY_5OFU_AMP`); all `5` `R3` targets completed via `essa_track_a` fallback.  
+> ³ `frustratometer_awsem`: `5` `R3` failures + `2` large-assembly `R1` `failed_degenerate` (`9MN8_7A8P_R4Q`, `4F91_5URJ_8LS`).  
+> ⁴ `proflex_rigidity`: `5` `R3` failures + `1` `R1` timeout (`2FYT_3SMQ_TDU`).  
+> ⁵ `bio3d_nma_cna`: `6` timeouts on large assemblies (`3ZZF_3ZZH_ARG`, `9FJF_5LVX_79B`, `1A8I_2GJ4_2TH`, `4F91_5URJ_8LS`, `7DY4_2D60_L35`, `8JXS_7LJC_G4C`).
 
 ---
 
-### 3.2 Track B-Physics Leaderboard (`14` Standard + `2` Detrended)
+## 3. Pre-Registered W3-4 `evalpipe compare` Families (`n = 25`)
 
-All **16** Track B-Physics solvers enforce `uses_external_ml = False` (100% pure physics/geometry), `uses_custom_graph = True`, and `N1 = N2 = N/A` (`evaluated = False`). Paired comparisons are anchored against pure geometric `fpocket` (`HEADER 0 Pocket Score`); **`0 / 15`** candidates achieve `SUPERIOR` vs `fpocket`.
+All paired statistical tests use `evalpipe compare` with exact Holm-Bonferroni correction across the pre-registered family size `m`, two-sided Wilcoxon signed-rank `p`, rank-biserial correlation `r_rb`, and `10,000`-resample BCa `95% CI` (verbatim from [classical_tier1_comparisons.json](../results/classical_tier1_comparisons.json)). Pairs that differ in `uses_orthosteric_seed` or Track are flagged `CROSS_TRACK_UNCOMPARABLE` by Protocol v3.2 strict parity enforcement.
 
-| Rank | Solver (`Track B-Physics`) | Module | Seeded? | Force Field? | Fail Rate | `PR-AUC` *(Med.)* | `AUROC` | `OLS β₀` vs `fpocket` *(p)* | `max-JI@5` | `Top-5 (JI>=0.25 / >=0.10 / >0)` | `N_eff=16` (`PR-AUC` / `AUROC`) |
-| :-: | :--- | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| **1** | **`pykvfinder`** | `cavity_geometry` | No | No | 0.0% (0/19) | **0.1304** *(0.0724)* | 0.6104 | **+0.0198** *(0.1266)* | 0.1177 | **`21.1%` / 47.4% / 57.9%** | **0.1420** / 0.6327 |
-| **2** | **`autosite`** | `cavity_geometry` | No | **Yes** (`AD4`) | 0.0% (0/19) | 0.1107 *(0.0562)* | 0.6485 | +0.0002 *(0.9906)* | **0.1206** | `15.8% / 47.4% / 63.2%` | 0.1186 / 0.6607 |
-| **3** | **`fpocket`** *(Ref, Geom.)* | `cavity_geometry` | No | No | 0.0% (0/19) | 0.1106 *(0.0539)* | 0.6090 | *0.0000 (ref)* | 0.0906 | `15.8% / 31.6% / 47.4%` | 0.1255 / 0.6434 |
-| **4** | **`essa_prody`** | `elastic_networks` | No | No | 0.0% (0/19) | 0.0963 *(0.0612)* | 0.6147 | -0.0143 *(0.6929)* | 0.1074 | `10.5% / 42.1% / 89.5%` | 0.1025 / 0.6057 |
-| **5** | **`covib_allatom_zigzag_fpocket`** | `conformational_modes` | No | **Yes** (`ff14SB`) | 0.0% (0/19) | 0.0938 *(**0.0742**)* | 0.6132 | -0.0167 *(0.6017)* | 0.1184 | `5.3% / 63.2% / 78.9%` | 0.0929 / 0.5928 |
-| **6** | **`sbsmma`** | `elastic_networks` | Yes | No | 0.0% (0/19) | 0.0791 *(0.0675)* | **0.6717** | -0.0315 *(0.1422)* | 0.0790 | `0.0% / 36.8% / 68.4%` | 0.0836 / **0.6868** |
-| **7** | **`ghecom`** | `cavity_geometry` | No | No | 0.0% (0/19) | 0.0721 *(0.0514)* | 0.5841 | -0.0385 *(0.0362)* | 0.0974 | `10.5% / 31.6% / 68.4%` | 0.0776 / 0.6033 |
-| **8** | **`proflex_rigidity`** | `percolation_rigidity` | No | No | 5.3% (1/19)¹ | 0.0630 *(0.0518)* | 0.5298 | -0.0475 *(0.1345)* | 0.0479 | `0.0% / 15.8% / 63.2%` | 0.0579 / 0.5012 |
-| **9** | **`bond_to_bond_bagpype`** | `graph_diffusion` | Yes | No | 0.0% (0/19) | 0.0526 *(0.0394)* | 0.5068 | -0.0580 *(0.0119)* | 0.0612 | `0.0% / 26.3% / 73.7%` | 0.0549 / 0.5038 |
-| **10** | `enm_prs_anm_detrended` | `elastic_networks` | Yes | No | 0.0% (0/19) | 0.0468 *(0.0368)* | 0.5180 | -0.0638 *(0.0058)* | 0.0588 | `0.0% / 31.6% / 52.6%` | 0.0489 / 0.5275 |
-| **11** | `frustratometer_awsem` | `percolation_rigidity` | No | **Yes** (`AWSEM`) | 0.0% (0/19) | 0.0403 *(0.0306)* | 0.4335 | -0.0703 *(0.0053)* | 0.0292 | `0.0% / 0.0% / 42.1%` | 0.0432 / 0.4466 |
-| **12** | `ohm_detrended` | `percolation_rigidity` | Yes | No | 0.0% (0/19) | 0.0379 *(0.0326)* | 0.4574 | -0.0726 *(0.0074)* | 0.0239 | `0.0% / 5.3% / 26.3%` | 0.0388 / 0.4572 |
-| **13** | `encom_nrgten` | `elastic_networks` | Yes | No | 0.0% (0/19) | 0.0333 *(0.0295)* | 0.3745 | -0.0772 *(0.0062)* | 0.0197 | `0.0% / 10.5% / 21.1%` | 0.0354 / 0.3971 |
-| **14** | `enm_prs_anm` *(raw)* | `elastic_networks` | Yes | No | 0.0% (0/19) | 0.0320 *(0.0250)* | 0.3757 | -0.0786 *(0.0031)* | 0.0104 | `0.0% / 0.0% / 21.1%` | 0.0334 / 0.3834 |
-| **15** | `ohm` *(raw)* | `percolation_rigidity` | Yes | No | 0.0% (0/19) | 0.0309 *(0.0265)* | 0.3519 | -0.0797 *(0.0049)* | 0.0119 | `0.0% / 5.3% / 15.8%` | 0.0313 / 0.3496 |
-| **16** | `bio3d_nma_cna` | `elastic_networks` | Yes | No | 21.1% (4/19)² | 0.0244 *(0.0195)* | 0.3578 | -0.0862 *(0.0032)* | 0.0069 | `0.0% / 0.0% / 15.8%` | 0.0248 / 0.3769 |
+### 3.1 Track A vs `random_noise` (`m = 11`) and `naive_proximity` (`m = 11`)
 
-> ¹ `proflex_rigidity` timed out (`180 s`) on `1/19` target (`2FYT_4HSG_KTD`, `n_res = 311`).  
-> ² `bio3d_nma_cna` timed out (`180 s`) on `4/19` large targets (`2R98_3D2P_ARG` `424` res, `6CZL_6CZM_HIS` `672` res, `9AYI_1GZ3_FUM` `1106` res, `1LLQ_1O0S_TTN` `1191` res); per Protocol v3.1 fixed-denominator accounting, failed targets score `PR-AUC = 0.0`, `AUROC = 0.5`.
+| Candidate (`Track A`) | vs `random_noise`: `ΔPR-AUC` (`p_Wilc` / `p_Holm`, `r_rb`) | `BCa 95% CI` (`ΔPR`) | `ΔAUROC` (`p_Holm`) | Verdict (`vs rand`) | vs `naive_proximity`: `ΔPR-AUC` (`p_Holm`, `r_rb`) | Verdict (`vs prox`) |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: |
+| **`essa_track_a`** | **+0.0236** (`0.0038` / **`0.0416`**, `+0.6431`) | `[+0.0102, +0.0582]` | **+0.1112** (`0.0223`) | `NOT_SUPERIOR` | +0.0307 (`2.17e-04`, `+0.7908`) | `CROSS_TRACK_UNCOMPARABLE` |
+| **`rin_betweenness`** | +0.0180 (`0.0255` / `0.2551`, `+0.5077`) | `[+0.0043, +0.0311]` | +0.0708 (`0.2748`) | `NOT_SUPERIOR` | +0.0250 (`2.17e-04`, `+0.7908`) | `CROSS_TRACK_UNCOMPARABLE` |
+| `gnm_markov_detrended` | +0.0008 (`0.5602` / `0.5602`, `+0.1385`) | `[-0.0096, +0.0083]` | +0.0153 (`0.6150`) | `CROSS_TRACK_UNCOMPARABLE` | +0.0078 (`0.2191`, `+0.5200`) | `NOT_SUPERIOR` |
+| `stt_kirchhoff_detrended` | -0.0010 (`0.8740` / `0.8740`, `+0.0400`) | `[-0.0124, +0.0059]` | -0.0013 (`0.7112`) | `CROSS_TRACK_UNCOMPARABLE` | +0.0060 (`0.3076`, `+0.4831`) | `NOT_SUPERIOR` |
+| `bond_to_bond_track_a` | -0.0016 (`0.7712` / `0.7712`, `-0.0708`) | `[-0.0119, +0.0056]` | -0.0418 (`0.5249`) | `CROSS_TRACK_UNCOMPARABLE` | +0.0054 (`1.0000`, `+0.2615`) | `NOT_SUPERIOR` |
+| `bond_to_bond_track_a_detrended` | -0.0017 (`0.6150` / `0.6150`, `-0.1200`) | `[-0.0116, +0.0074]` | -0.0145 (`1.0000`) | `CROSS_TRACK_UNCOMPARABLE` | +0.0053 (`0.3861`, `+0.4523`) | `NOT_SUPERIOR` |
+| `gnm_markov` | -0.0018 (`0.8949` / `0.8949`, `-0.0338`) | `[-0.0119, +0.0068]` | +0.0136 (`0.7310`) | `CROSS_TRACK_UNCOMPARABLE` | +0.0052 (`0.1371`, `+0.5631`) | `NOT_SUPERIOR` |
+| `enm_prs_track_a_detrended` | -0.0021 (`0.1073` / `0.1073`, `-0.3723`) | `[-0.0104, +0.0117]` | -0.0948 (`0.0451`) | `CROSS_TRACK_UNCOMPARABLE` | +0.0049 (`1.0000`, `+0.0523`) | `NOT_SUPERIOR` |
+| `stt_kirchhoff_compliance` | -0.0040 (`0.2099` / `1.0000`, `-0.2923`) | `[-0.0105, +0.0039]` | -0.0569 (`1.0000`) | `NOT_SUPERIOR` | +0.0031 (`0.8325`, `+0.0523`) | `CROSS_TRACK_UNCOMPARABLE` |
+| `stt_kirchhoff` | -0.0056 (`0.2635` / `0.2635`, `-0.2615`) | `[-0.0158, +0.0021]` | -0.0112 (`0.7712`) | `CROSS_TRACK_UNCOMPARABLE` | +0.0015 (`0.5284`, `+0.4092`) | `NOT_SUPERIOR` |
+| `enm_prs_track_a` | -0.0088 (`0.0136` / `0.0136`, `-0.5569`) | `[-0.0169, -0.0011]` | -0.1246 (`0.0051`) | `CROSS_TRACK_UNCOMPARABLE` | -0.0017 (`1.0000`, `-0.2246`) | `NOT_SUPERIOR` |
 
-#### Track B-Physics Controls, Nulls (`N1/N2 = N/A`, `N4`), 5-Axis Matrix, Invariance & Runtime
+### 3.2 Track B Pure Classical vs `fpocket_volume` (`m = 16`) & vs `random_noise` (`m = 17`)
 
-| Solver (`Track B-Physics`) | Control 2A Patch `z` (`p<0.05`) | `N1` / `N2` | `N4` (`Rand Seed`) | 5-Axis Matrix (`All` / `A1` / `A2` / `A3ap` / `A3` / `A4` / `ρ(-d)`) | SE(3)+Perm Invariance | Mean Runtime |
-| :--- | :-: | :-: | :-: | :--- | :-: | :-: |
-| **`pykvfinder`** | +0.85 *(**5/19**)* | `N/A` / `N/A` | N/A | — *(no matrix)* | **PASS** (`0.0e+00`) | 1.31 s |
-| **`autosite`** | **+1.05** *(4/19)* | `N/A` / `N/A` | N/A | — *(no matrix)* | **PASS** (`0.0e+00`) | 10.56 s |
-| **`fpocket`** *(Geom.)* | +0.89 *(**5/19**)* | `N/A` / `N/A` | N/A | — *(no matrix)* | **PASS** (`0.0e+00`) | 0.57 s |
-| **`essa_prody`** | +0.56 *(3/19)* | `N/A` / `N/A` | N/A | — *(no matrix)* | **PASS** (`0.0e+00`) | 44.70 s |
-| **`covib_allatom_zigzag_fpocket`** | +0.84 *(3/19)* | `N/A` / `N/A` | N/A | — *(no matrix)* | **PASS** (`0.0e+00`) | 296.52 s |
-| **`sbsmma`** | +0.55 *(0/19)* | `N/A` / `N/A` | 0.0605 | — *(no matrix)* | **PASS** (`8.1e-11`) | 1.21 s |
-| **`ghecom`** | +0.51 *(3/19)* | `N/A` / `N/A` | N/A | — *(no matrix)* | **PASS** (`0.0e+00`) | 3.78 s |
-| **`proflex_rigidity`** | +0.47 *(3/18)* | `N/A` / `N/A` | N/A | — *(no matrix)* | **PASS** (`0.0e+00`) | 0.43 s |
-| **`bond_to_bond_bagpype`** | -0.02 *(2/19)* | `N/A` / `N/A` | 0.0591 | — *(no matrix)* | **PASS** (`0.0e+00`) | 6.33 s |
-| `enm_prs_anm_detrended` | -0.03 *(0/19)* | `N/A` / `N/A` | 0.0624 | **`2/19`** (`19 / 5 / 19 / 2 / 19`, `ρ=-0.341`) | **PASS** (`2.6e-10`) | 5.03 s |
-| `frustratometer_awsem` | -0.39 *(0/19)* | `N/A` / `N/A` | N/A | `0/19` (`19 / 0 / 19 / 0 / 19`, `ρ=+0.097`) | **PASS** (`0.0e+00`) | 4.20 s |
-| `ohm_detrended` | -0.31 *(0/19)* | `N/A` / `N/A` | 0.0570 | `0/19` (`19 / 12 / 17 / 0 / 19`, `ρ=-0.743`) | **PASS** (`0.0e+00`) | 1.92 s |
-| `encom_nrgten` | -0.52 *(0/19)* | `N/A` / `N/A` | 0.0602 | `0/19` (`19 / 0 / 19 / 2 / 19`, `ρ=+0.143`) | **PASS** (`0.0e+00`) | 7.81 s |
-| `enm_prs_anm` *(raw)* | -0.59 *(0/19)* | `N/A` / `N/A` | 0.0610 | **`2/19`** (`19 / 5 / 19 / 2 / 19`, `ρ=-0.163`) | **PASS** (`2.6e-10`) | 4.69 s |
-| `ohm` *(raw)* | -0.81 *(0/19)* | `N/A` / `N/A` | 0.0545 | `0/19` (`19 / 0 / 19 / 0 / 19`, `ρ=+0.125`) | **PASS** (`0.0e+00`) | 2.00 s |
-| `bio3d_nma_cna` | -0.70 *(0/15)* | `N/A` / `N/A` | 0.0582 | `0/15` (`15 / 0 / 15 / 2 / 15`, `ρ=+0.119`) | **PASS** (`0.0e+00`) | 3.69 s |
+**`0 / 16`** Track B candidates achieve `SUPERIOR` against pure-geometric **`fpocket_volume`** (`PR-AUC = 0.1203`, `AUROC = 0.6994`). Against `random_noise` (descriptive cross-track comparison, `CROSS_TRACK_UNCOMPARABLE`), **`fpocket_volume`** (`ΔPR-AUC = +0.0821`, `p = 0.0160`, `ΔAUROC = +0.1837`, `p = 4.30e-04`) and **`pykvfinder`** (`ΔPR-AUC = +0.0718`, `p = 0.0088`, `ΔAUROC = +0.1811`, `p = 1.40e-04`) lead decisively.
+
+| Candidate (`Track B`) | vs `fpocket_volume`: `ΔPR-AUC` (`p_Wilc` / `p_Holm`, `r_rb`) | `BCa 95% CI` (`ΔPR` vs `fpv`) | `ΔAUROC` (`p_Holm`) | Verdict (`vs fpv`) | Descriptive vs `random_noise`: `ΔPR-AUC` (`ΔAUROC`) |
+| :--- | :-: | :-: | :-: | :-: | :-: |
+| **`fpocket_volume`** *(Ref)* | *0.0000 (anchor)* | *—* | *0.0000* | *Anchor* | **+0.0821** (**+0.1837**) |
+| **`pykvfinder`** | **-0.0103** (`0.7089` / `1.0000`, `-0.0952`) | `[-0.0566, +0.0564]` | -0.0025 (`1.0000`) | `NOT_SUPERIOR` | +0.0718 (+0.1811) |
+| **`autosite`** | -0.0307 (`0.0276` / `0.3591`, `-0.5619`) | `[-0.0613, -0.0064]` | -0.0561 (`0.2026`) | `NOT_SUPERIOR` | +0.0514 (+0.1276) |
+| **`ghecom`** | -0.0543 (`0.0620` / `0.7434`, `-0.4762`) | `[-0.1152, -0.0062]` | -0.0391 (`1.0000`) | `NOT_SUPERIOR` | +0.0278 (+0.1445) |
+| **`essa_prody`** | -0.0584 (`0.1199` / `1.0000`, `-0.3600`) | `[-0.1327, -0.0111]` | -0.0911 (`0.6058`) | `NOT_SUPERIOR` | +0.0237 (+0.0926) |
+| **`binding_leverage_stress`** | -0.0644 (`0.0710` / `0.7808`, `-0.4154`) | `[-0.1450, -0.0083]` | -0.2218 (`0.0134`) | `NOT_SUPERIOR` | +0.0177 (-0.0382) |
+| `sbsmma` | -0.0673 (`0.0516` / `0.0516`, `-0.4462`) | `[-0.1479, -0.0137]` | -0.1100 (`0.0187`) | `CROSS_TRACK_UNCOMPARABLE` | +0.0148 (+0.0736) |
+| `enm_prs_anm_detrended` | -0.0752 (`0.0173` / `0.0173`, `-0.5385`) | `[-0.1455, -0.0101]` | -0.2363 (`4.89e-04`) | `CROSS_TRACK_UNCOMPARABLE` | +0.0068 (-0.0526) |
+| `enm_prs_anm` | -0.0794 (`0.0115` / `0.0115`, `-0.5692`) | `[-0.1507, -0.0140]` | -0.2939 (`1.03e-04`) | `CROSS_TRACK_UNCOMPARABLE` | +0.0026 (-0.1103) |
+| `bond_to_bond_bagpype` | -0.0808 (`0.0105` / `0.0105`, `-0.5754`) | `[-0.1515, -0.0340]` | -0.2122 (`3.76e-04`) | `CROSS_TRACK_UNCOMPARABLE` | +0.0013 (-0.0285) |
+| `ohm_detrended` | -0.0864 (`0.0025` / `0.0025`, `-0.6677`) | `[-0.1608, -0.0419]` | -0.2748 (`2.98e-07`) | `CROSS_TRACK_UNCOMPARABLE` | -0.0043 (-0.0911) |
+| `gnm_transfer_entropy` | -0.0877 (`0.0038` / `0.0529`, `-0.6431`) | `[-0.1610, -0.0349]` | -0.2960 (`0.0010`) | `NOT_SUPERIOR` | -0.0056 (-0.1123) |
+| `frustratometer_awsem` | -0.0889 (`0.0017` / `0.0257`, `-0.8000`) | `[-0.1604, -0.0411]` | -0.2146 (`0.0125`) | `NOT_SUPERIOR` | -0.0068 (-0.0309) |
+| `proflex_rigidity` | -0.0926 (`5.17e-04` / `0.0083`, `-0.8857`) | `[-0.1650, -0.0465]` | -0.2127 (`0.0067`) | `NOT_SUPERIOR` | -0.0105 (-0.0291) |
+| `ohm` | -0.0928 (`0.0012` / `0.0012`, `-0.7108`) | `[-0.1665, -0.0468]` | -0.2878 (`1.13e-06`) | `CROSS_TRACK_UNCOMPARABLE` | -0.0108 (-0.1042) |
+| `encom_nrgten` | -0.0935 (`0.0012` / `0.0012`, `-0.7108`) | `[-0.1690, -0.0459]` | -0.2969 (`7.50e-05`) | `CROSS_TRACK_UNCOMPARABLE` | -0.0114 (-0.1132) |
+| `bio3d_nma_cna` | -0.0936 (`0.0017` / `0.0017`, `-0.7628`) | `[-0.1647, -0.0460]` | -0.2784 (`6.92e-04`) | `CROSS_TRACK_UNCOMPARABLE` | -0.0115 (-0.0948) |
 
 ---
 
-## 4. Subgroup Breakdowns (Cryptic, Non-Cryptic, Oligomeric, Monomeric & `N_eff = 16`)
+## 4. Ablations & Calibration (`Detrending`, `R1 -> R3`, `aux_rigid_negatives`)
 
-Subgroup stratification across `tier1_dev` (`5` cryptic vs `14` non-cryptic/preformed; `8` oligomeric `obligate_dimer_ppi` vs `11` monomeric; `N_eff = 16` FBPase-collapsed) reveals sharp mechanistic specialization across classical paradigms (all values exact from [classical_tier1_summary.json](../results/classical_tier1_summary.json)):
+All values below match [classical_tier1_comparisons.json](../results/classical_tier1_comparisons.json) and [classical_tier1_ablations.json](../results/classical_tier1_ablations.json) verbatim.
 
-| Solver | Track | Overall (`PR-AUC` / `AUROC`) | Cryptic `n=5` (`PR-AUC` / `AUROC`) | Non-Cryptic `n=14` (`PR-AUC` / `AUROC`) | Oligomeric `n=8` (`PR-AUC` / `AUROC`) | Monomeric `n=11` (`PR-AUC` / `AUROC`) | `N_eff=16` (`PR-AUC` / `AUROC`) |
-| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| **`pykvfinder`** | B | **0.1304** / 0.6104 | **0.2336** / **0.7706** | 0.0935 / 0.5532 | **0.1963** / 0.6832 | 0.0824 / 0.5574 | **0.1420** / 0.6327 |
-| **`autosite`** | B | 0.1107 / 0.6485 | 0.1521 / 0.7249 | **0.0960** / 0.6213 | 0.1791 / **0.7653** | 0.0611 / 0.5636 | 0.1186 / 0.6607 |
-| **`fpocket`** | B | 0.1106 / 0.6090 | 0.1971 / 0.6748 | 0.0797 / 0.5854 | 0.1887 / 0.6685 | 0.0538 / 0.5657 | 0.1255 / 0.6434 |
-| **`essa_track_a`** | **A** | **0.1074** / 0.5949 | 0.0974 / 0.6397 | **0.1109** / 0.5790 | 0.1843 / 0.6888 | 0.0514 / 0.5267 | 0.1146 / 0.5763 |
-| **`essa_prody`** | B | 0.0963 / 0.6147 | 0.0972 / 0.6591 | **0.0960** / 0.5989 | 0.1374 / 0.7110 | 0.0664 / 0.5447 | 0.1025 / 0.6057 |
-| **`covib_allatom_zigzag_fpocket`** | B | 0.0938 / 0.6132 | 0.1061 / 0.6377 | 0.0895 / 0.6045 | 0.0978 / 0.6645 | **0.0909** / 0.5759 | 0.0929 / 0.5928 |
-| **`sbsmma`** | B | 0.0791 / **0.6717** | 0.1141 / 0.7213 | 0.0666 / **0.6540** | 0.0918 / 0.7286 | 0.0698 / **0.6303** | 0.0836 / **0.6868** |
-| **`ghecom`** | B | 0.0721 / 0.5841 | 0.1227 / 0.6901 | 0.0540 / 0.5462 | 0.0955 / 0.6624 | 0.0551 / 0.5271 | 0.0776 / 0.6033 |
-| **`proflex_rigidity`** | B | 0.0630 / 0.5298 | 0.0600 / 0.5115 | 0.0641 / 0.5363 | 0.0846 / 0.5148 | 0.0473 / 0.5407 | 0.0579 / 0.5012 |
-| **`bond_to_bond_track_a`** | **A** | 0.0541 / 0.5072 | 0.0604 / 0.4745 | 0.0519 / 0.5189 | 0.0550 / 0.5431 | 0.0535 / 0.4812 | 0.0573 / 0.5030 |
-| **`enm_prs_track_a_detrended`** | **A** | 0.0538 / 0.5218 | 0.0537 / 0.4261 | 0.0538 / 0.5560 | 0.0411 / 0.4372 | 0.0631 / 0.5833 | 0.0564 / 0.5230 |
-| **`stt_kirchhoff_compliance`** | **A** | 0.0537 / 0.5353 | 0.0636 / 0.4273 | 0.0502 / 0.5739 | 0.0646 / 0.5251 | 0.0459 / 0.5427 | 0.0525 / 0.5080 |
-| *`random_noise` (Control)* | **A** | *0.0466 / 0.5036* | *0.0607 / 0.4983* | *0.0415 / 0.5055* | *0.0456 / 0.4788* | *0.0473 / 0.5217* | *0.0474 / 0.5010* |
+### 4.1 Paired Raw vs. PAVA Distance-Detrended Ablation (`6` Pairs, `n = 25`)
 
-> **Subgroup Insights:**
-> 1. **Oligomeric Interface Amplification:** Static cavity finders (`pykvfinder` `0.1963`, `fpocket` `0.1887`, `autosite` `0.1791`) and `essa_track_a` (`0.1843`) derive much of their headline `PR-AUC` from deep inter-chain dimer clefts (`n = 8`), but drop sharply on monomeric proteins (`n = 11`: `fpocket` `0.0538`, `essa_track_a` `0.0514`).
-> 2. **Monomeric Resilience of Dynamic & Mechanical Solvers:** On the harder monomeric subset (`n = 11`), all-atom dynamic flexing **`covib_allatom_zigzag_fpocket`** achieves the **#1 monomeric PR-AUC (`0.0909`)** and **#1 overall median PR-AUC (`0.0742`)**, while **`sbsmma`** achieves the **#1 monomeric AUROC (`0.6303`)** and **#1 non-cryptic AUROC (`0.6540`)**.
-> 3. **Homolog-Cluster Robustness (`N_eff = 16`):** Collapsing the 4 `FBPase_class1` homologs preserves the top-tier ordering on both tracks (`pykvfinder 0.1420`, `fpocket 0.1255`, `autosite 0.1186`, `essa_track_a 0.1146`, `sbsmma 0.6868 AUROC`).
+| Track | Raw -> Detrended Pair | `PR-AUC` (`Raw -> Det.`) | `ΔPR-AUC` (`p_Wilc` / `p_Holm`) | `AUROC` (`Raw -> Det.`) | `ΔAUROC` | `Δmax-JI@5` | Control 2A Patch `Δz` |
+| :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: |
+| **A** | `stt_kirchhoff` -> `_detrended` | `0.0326 -> 0.0371` | +0.0045 (`0.0367` / `0.2201`) | `0.5045 -> 0.5145` | +0.0100 | +0.0222 | +0.3201 |
+| **A** | `gnm_markov` -> `_detrended` | `0.0364 -> 0.0390` | +0.0026 (`0.1135` / `0.6809`) | `0.5293 -> 0.5311` | +0.0018 | +0.0045 | +0.2828 |
+| **A** | `bond_to_bond_track_a` -> `_detrended` | `0.0366 -> 0.0364` | -0.0001 (`0.8325` / `1.0000`) | `0.4740 -> 0.5012` | +0.0273 | -0.0022 | +0.1843 |
+| **A** | `enm_prs_track_a` -> `_detrended` | `0.0294 -> 0.0361` | **+0.0067** (`0.0023` / **`0.0135`**) | `0.3911 -> 0.4209` | +0.0298 | +0.0080 | +0.0547 |
+| **B** | `enm_prs_anm` -> `_detrended` | `0.0408 -> 0.0450` | **+0.0042** (`0.0031` / **`0.0185`**) | `0.4054 -> 0.4631` | **+0.0577** | +0.0086 | +0.1697 |
+| **B** | `ohm` -> `_detrended` | `0.0274 -> 0.0339` | **+0.0065** (`0.0018` / **`0.0109`**) | `0.4115 -> 0.4246` | +0.0131 | +0.0211 | +0.2336 |
+
+### 4.2 Protocol §3.6 Synthetic `R1 -> R3` (All-Atom to Cα-Only) Degradation (`22` Standard Solvers, `n = 25`)
+
+| Solver | Track | `R3` Compat. | `R3` Fail Rate | `PR-AUC` (`R1 -> R3`) | `ΔPR-AUC` | `AUROC` (`R1 -> R3`) | `ΔAUROC` | `max-JI@5` (`R1 -> R3`) |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| **`rin_betweenness`** | A | `native` | 0.0% | `0.0562 -> 0.0736` | **+0.0175** | `0.5865 -> 0.6218` | +0.0353 | `0.0786 -> 0.0821` |
+| **`essa_track_a`** | A | `native` | 0.0% | `0.0618 -> 0.0673` | +0.0055 | `0.6270 -> 0.6296` | +0.0027 | `0.0945 -> 0.0958` |
+| **`essa_prody`** | B | `fallback` | 0.0% | `0.0619 -> 0.0673` | +0.0055 | `0.6083 -> 0.6296` | +0.0214 | `0.0819 -> 0.0958` |
+| **`binding_leverage_stress`** | B | `native` | 0.0% | `0.0559 -> 0.0559` | +0.0000 | `0.4776 -> 0.4776` | +0.0000 | `0.0730 -> 0.0714` |
+| **`ohm`** | B | `fallback` | 0.0% | `0.0274 -> 0.0541` | +0.0267 | `0.4115 -> 0.5287` | +0.1172 | `0.0300 -> 0.0655` |
+| **`sbsmma`** | B | `native` | 0.0% | `0.0530 -> 0.0530` | +0.0000 | `0.5894 -> 0.5894` | +0.0000 | `0.0620 -> 0.0554` |
+| `enm_prs_anm` | B | `native` | 0.0% | `0.0408 -> 0.0408` | +0.0000 | `0.4054 -> 0.4054` | +0.0000 | `0.0168 -> 0.0161` |
+| `gnm_markov` | A | `native` | 0.0% | `0.0364 -> 0.0374` | +0.0011 | `0.5293 -> 0.5393` | +0.0100 | `0.0475 -> 0.0354` |
+| `stt_kirchhoff` | A | `native` | 0.0% | `0.0326 -> 0.0331` | +0.0005 | `0.5045 -> 0.5116` | +0.0071 | `0.0282 -> 0.0150` |
+| `gnm_transfer_entropy` | B | `native` | 0.0% | `0.0326 -> 0.0331` | +0.0005 | `0.4034 -> 0.4132` | +0.0097 | `0.0194 -> 0.0264` |
+| `stt_kirchhoff_compliance` | A | `native` | 0.0% | `0.0342 -> 0.0330` | -0.0012 | `0.4588 -> 0.4461` | -0.0127 | `0.0325 -> 0.0325` |
+| `bond_to_bond_track_a` | A | `native` | 0.0% | `0.0366 -> 0.0312` | -0.0054 | `0.4740 -> 0.4673` | -0.0067 | `0.0494 -> 0.0362` |
+| `bond_to_bond_bagpype` | B | `fallback` | 0.0% | `0.0395 -> 0.0312` | -0.0083 | `0.4872 -> 0.4673` | -0.0199 | `0.0574 -> 0.0362` |
+| `enm_prs_track_a` | A | `native` | 0.0% | `0.0294 -> 0.0303` | +0.0008 | `0.3911 -> 0.3962` | +0.0051 | `0.0229 -> 0.0201` |
+| `encom_nrgten` | B | `partial` | 4.0% | `0.0268 -> 0.0297` | +0.0030 | `0.4025 -> 0.4210` | +0.0184 | `0.0090 -> 0.0140` |
+| `bio3d_nma_cna` | B | `partial` | 24.0% | `0.0267 -> 0.0267` | +0.0000 | `0.4210 -> 0.4210` | +0.0000 | `0.0134 -> 0.0130` |
+| `fpocket_volume` | B | `incompatible` | **100.0%** | `0.1203 -> 0.0000` | -0.1203 | `0.6994 -> 0.5000` | -0.1994 | `0.1562 -> 0.0000` |
+| `pykvfinder` | B | `incompatible` | **100.0%** | `0.1100 -> 0.0000` | -0.1100 | `0.6969 -> 0.5000` | -0.1969 | `0.1413 -> 0.0000` |
+| `autosite` | B | `incompatible` | **100.0%** | `0.0895 -> 0.0000` | -0.0895 | `0.6433 -> 0.5000` | -0.1433 | `0.1092 -> 0.0000` |
+| `ghecom` | B | `incompatible` | **100.0%** | `0.0660 -> 0.0000` | -0.0660 | `0.6603 -> 0.5000` | -0.1603 | `0.0794 -> 0.0000` |
+| `frustratometer_awsem` | B | `incompatible` | **100.0%** | `0.0314 -> 0.0000` | -0.0314 | `0.4848 -> 0.5000` | +0.0152 | `0.0420 -> 0.0000` |
+| `proflex_rigidity` | B | `incompatible` | **100.0%** | `0.0277 -> 0.0000` | -0.0277 | `0.4866 -> 0.5000` | +0.0134 | `0.0364 -> 0.0000` |
+
+### 4.3 `aux_rigid_negatives` (`n = 14`) Calibration (`24` Solvers)
+
+All 24 standard solvers + controls executed `14 / 14` (`0` failures) on `aux_rigid_negatives` (`mode = fast`, `seed = 42`). Cross-Protein Top-1 Site Separation AUROC compares `tier1_dev` (`n = 25`) vs `aux_rigid_negatives` (`n = 14`) Top-1 projected site scores; Adaptive False-Alarm Rate (FAR) measures the fraction of rigid negatives exceeding the solver's `tier1_dev` median true-hit Top-1 score (`thr`).
+
+> **Critical Methodological Caution (Two Confounders Exposed by Controls):**
+> 1. **Extreme-Value Protein-Size Confounder:** `random_noise` achieves `Top1-AUROC = 0.9343` (`FAR = 0.0%`) purely because `tier1_dev` proteins contain substantially more surface residues than the compact `aux_rigid_negatives` folds (`median Top-1 = 2.3044` vs `1.5651` for `max(N(0,1))`). Raw cross-protein Top-1 AUROC must therefore be interpreted relative to `random_noise` and size-normalized in downstream analyses.
+> 2. **Unseeded-Only Validity:** Because `aux_rigid_negatives` carry no orthosteric seed (`orthosteric_residues = []`), seeded propagators (`sbsmma`, `ohm`, `bond_to_bond_*`) emit zero/near-zero scores on rigid negatives (artifactual `Top1-AUROC = 1.0000`, `FAR = 0.0%`), whereas `encom_nrgten` and `bio3d_nma_cna` invert scale (`Top1-AUROC = 0.0000`, `FAR = 100.0%`). Only **unseeded** (`Seeded = No`) solvers yield physically meaningful rigid-negative calibration.
+
+| Solver | Track | Seeded? | `ok / 14` | `tier1_dev` Top-1 Med. | Rigid-Neg Top-1 Med. | Adaptive `thr` (`n_hits`) | Cross-Protein `Top1-AUROC` | Adaptive `FAR` (`n/14`) |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| **`essa_track_a`** | A | No | 14/14 | 4.9533 | 2.9233 | 4.5302 (`20`) | 0.8943 | **0.0%** (`0/14`) |
+| **`stt_kirchhoff_compliance`** | A | No | 14/14 | 0.2782 | 0.1932 | 0.2620 (`11`) | 0.8314 | **0.0%** (`0/14`) |
+| **`pykvfinder`** | B | No | 14/14 | 536.7600 | 36.4000 | 603.7200 (`15`) | 0.7557 | **0.0%** (`0/14`) |
+| **`gnm_transfer_entropy`** | B | No | 14/14 | 0.2680 | 0.1735 | 0.1306 (`4`) | 0.7457 | 64.3% (`9/14`) |
+| **`fpocket_volume`** | B | No | 14/14 | 564.8973 | 72.1320 | 650.4332 (`15`) | 0.7414 | **0.0%** (`0/14`) |
+| **`autosite`** | B | No | 14/14 | 53.7370 | 29.4414 | 55.4267 (`14`) | 0.7186 | **0.0%** (`0/14`) |
+| **`essa_prody`** | B | No | 14/14 | 3.2176 | 2.7813 | 3.2176 (`17`) | 0.6829 | 21.4% (`3/14`) |
+| **`ghecom`** | B | No | 14/14 | 91.5820 | 65.2600 | 93.2780 (`16`) | 0.6571 | 14.3% (`2/14`) |
+| **`frustratometer_awsem`** | B | No | 14/14 | 13.8000 | 8.8000 | 14.3000 (`12`) | 0.6157 | 7.1% (`1/14`) |
+| **`rin_betweenness`** | A | No | 14/14 | 0.1403 | 0.1235 | 0.1420 (`17`) | 0.5714 | 7.1% (`1/14`) |
+| **`proflex_rigidity`** | B | No | 14/14 | 0.6689 | 0.6608 | 0.6689 (`9`) | 0.5571 | 35.7% (`5/14`) |
+| **`binding_leverage_stress`** | B | No | 14/14 | 611.2216 | 550.4243 | 699.0402 (`11`) | 0.3743 | 35.7% (`5/14`) |
+| *`random_noise` (Control)* | *A* | *No* | *14/14* | *2.3044* | *1.5651* | *2.3044 (`15`)* | *0.9343* | *0.0% (`0/14`)* |
+| *`bond_to_bond_track_a`* *(Seeded)* | A | Yes | 14/14 | 0.9885 | 0.0278 | 0.9834 (`13`) | 1.0000* | 0.0%* (`0/14`) |
+| *`bond_to_bond_bagpype`* *(Seeded)* | B | Yes | 14/14 | 0.9877 | 0.1304 | 0.9870 (`15`) | 1.0000* | 0.0%* (`0/14`) |
+| *`sbsmma`* *(Seeded)* | B | Yes | 14/14 | 0.8774 | 0.0000 | 0.8874 (`16`) | 1.0000* | 0.0%* (`0/14`) |
+| *`ohm`* *(Seeded)* | B | Yes | 14/14 | 1.3656 | 0.0000 | 1.4128 (`8`) | 1.0000* | 0.0%* (`0/14`) |
+| *`enm_prs_track_a`* *(Seeded)* | A | Yes | 14/14 | 0.0717 | 0.0397 | 0.0807 (`7`) | 0.7343* | 14.3%* (`2/14`) |
+| *`enm_prs_anm`* *(Seeded)* | B | Yes | 14/14 | 0.0169 | 0.0133 | 0.0202 (`5`) | 0.5743* | 21.4%* (`3/14`) |
+| *`stt_kirchhoff`* *(Seeded)* | A | Yes | 14/14 | 8.8301 | 8.3514 | 8.8564 (`8`) | 0.5571* | 7.1%* (`1/14`) |
+| *`naive_proximity` (Control)* | *A* | *Yes* | *14/14* | *-7.6497* | *-5.4785* | *-7.6497 (`5`)* | *0.1229** | *100.0%* (`14/14`)* |
+| *`gnm_markov`* *(Seeded)* | A | Yes | 14/14 | 0.0021 | 0.0089 | 0.0025 (`14`) | 0.0343* | 100.0%* (`14/14`) |
+| *`encom_nrgten`* *(Seeded)* | B | Yes | 14/14 | 0.3165 | 8.7460 | 0.3235 (`6`) | 0.0000* | 100.0%* (`14/14`) |
+| *`bio3d_nma_cna`* *(Seeded)* | B | Yes | 14/14 | 0.1906 | 3.5922 | 0.2938 (`5`) | 0.0000* | 100.0%* (`14/14`) |
+
+> `*` Seeded solver evaluated with empty orthosteric seed on `aux_rigid_negatives` — not comparable to unseeded calibration.
 
 ---
 
-## 5. Distance-Detrending & Synthetic `R1 -> R3` Degradation Ablations
+## 5. Implications for ML/DL Benchmarks & Stage 2 Quantum Design
 
-All values below match [classical_tier1_ablations.json](../results/classical_tier1_ablations.json) verbatim.
-
-### 5.1 Paired Raw vs. PAVA Distance-Detrended Impact (`6` Pairs)
-
-| Track | Raw -> Detrended Pair | `PR-AUC` (`Raw -> Det.`) | `ΔPR-AUC` *(p_Holm, r_rb)* | `AUROC` (`Raw -> Det.`) | `ΔAUROC` *(p_Holm, r_rb)* | `OLS β₀` *(p)* | `Δmax-JI@5` | Control 2A Patch `Δz` |
-| :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| **A** | `stt_kirchhoff` -> `_detrended` | `0.0333 -> 0.0535` | **+0.0202** *(4.20e-4, +0.853)* | `0.3669 -> 0.5277` | **+0.1608** *(1.17e-3, +0.800)* | +0.0202 *(8.10e-3)* | +0.0368 | +0.71 |
-| **A** | `gnm_markov` -> `_detrended` | `0.0393 -> 0.0528` | **+0.0136** *(4.20e-4, +0.853)* | `0.3985 -> 0.5327` | **+0.1342** *(3.34e-3, +0.737)* | +0.0136 *(8.49e-4)* | +0.0138 | +0.62 |
-| **A** | `bond_to_bond_track_a` -> `_detrended`¹ | `0.0541 -> 0.0428` | **-0.0113** *(0.1447, -0.389)* | `0.5072 -> 0.5243` | +0.0171 *(0.3736, +0.242)* | -0.0113 *(0.0568)* | -0.0418 | -0.05 |
-| **A** | `enm_prs_track_a` -> `_detrended` | `0.0380 -> 0.0538` | **+0.0158** *(2.67e-5, +0.958)* | `0.3901 -> 0.5218` | **+0.1317** *(7.63e-6, +0.989)* | +0.0158 *(1.87e-4)* | +0.0224 | +0.51 |
-| **B** | `enm_prs_anm` -> `_detrended` | `0.0320 -> 0.0468` | **+0.0148** *(1.26e-4, +0.905)* | `0.3757 -> 0.5180` | **+0.1423** *(5.34e-5, +0.937)* | +0.0148 *(3.73e-4)* | +0.0485 | +0.56 |
-| **B** | `ohm` -> `_detrended` | `0.0309 -> 0.0379` | **+0.0070** *(3.82e-6, +1.000)* | `0.3519 -> 0.4574` | **+0.1055** *(2.67e-4, +0.874)* | +0.0070 *(2.43e-6)* | +0.0120 | +0.50 |
-
-> ¹ **Validation of Native Conditional QR:** `bond_to_bond_track_a` already applies Amor & Barahona (2016) conditional quantile regression (`p_R`) natively; a second PAVA detrending pass over-smooths its quantile residuals (`ΔPR-AUC = -0.0113`). Conversely, all 5 un-detrended orthosteric propagators (`stt_kirchhoff`, `gnm_markov`, `enm_prs_track_a`, `enm_prs_anm`, and `ohm`) exhibit highly significant detrending gains (`ΔAUROC = +0.1055` to `+0.1608`, `p_Holm <= 3.34e-3`, `r_rb >= +0.737`), proving classical equilibrium diffusion/percolation suffers structural proximity anti-bias on distal allosteric sites.
-
-### 5.2 Synthetic `R1 -> R3` (All-Atom to Cα-Only) Degradation (`21` Standard Solvers)
-
-All **21** standard solvers (`7` Track A + `14` Track B-Physics) were evaluated on synthetic Cα-only `ResolutionTier.R3` structures stripped from `tier1_dev` (`n = 19`, `beta = 0.5`, `seed = 42`):
-
-| Solver | Track | `R3` Compat. | `R3` Fail Rate | `PR-AUC` (`R1 -> R3`) | `ΔPR-AUC` | `AUROC` (`R1 -> R3`) | `ΔAUROC` | `max-JI@5` (`R1 -> R3`) | `Top-5 JI>=0.25` (`R1 -> R3`) |
-| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| **`essa_track_a`** | A | **Native** | 0.0% | `0.1074 -> 0.1044` | -0.0029 | `0.5949 -> 0.6077` | +0.0127 | `0.0705 -> 0.0693` | `0.0% -> 0.0%` |
-| **`essa_prody`** | B | Fallback *(Track A)* | **0.0%** | `0.0963 -> 0.1044` | +0.0081 | `0.6147 -> 0.6077` | -0.0071 | `0.1074 -> 0.0693` | `10.5% -> 0.0%` |
-| **`sbsmma`** | B | **Native** | 0.0% | `0.0791 -> 0.0791` | +0.0000 | `0.6717 -> 0.6717` | +0.0000 | `0.0790 -> 0.0748` | `0.0% -> 0.0%` |
-| **`covib_allatom_zigzag_fpocket`** | B | Fallback *(Cα-ANM)* | 0.0% | `0.0938 -> 0.0747` | -0.0191 | `0.6132 -> 0.5721` | -0.0411 | `0.1184 -> 0.0621` | `5.3% -> 5.3%` |
-| **`rin_betweenness`** | A | **Native** | 0.0% | `0.0515 -> 0.0689` | +0.0174 | `0.4978 -> 0.5603` | +0.0626 | `0.0500 -> 0.0830` | `0.0% -> 5.3%` |
-| **`stt_kirchhoff_compliance`** | A | **Native** | 0.0% | `0.0537 -> 0.0648` | +0.0110 | `0.5353 -> 0.5676` | +0.0323 | `0.0441 -> 0.0739` | `0.0% -> 0.0%` |
-| **`ohm`** | B | Fallback *(Cα-MC)* | 0.0% | `0.0309 -> 0.0558` | +0.0249 | `0.3519 -> 0.4688` | +0.1169 | `0.0119 -> 0.0339` | `0.0% -> 5.3%` |
-| `bond_to_bond_track_a` | A | **Native** | 0.0% | `0.0541 -> 0.0483` | -0.0058 | `0.5072 -> 0.5052` | -0.0020 | `0.0537 -> 0.0505` | `0.0% -> 0.0%` |
-| `bond_to_bond_bagpype` | B | Fallback *(Track A)* | 0.0% | `0.0526 -> 0.0483` | -0.0043 | `0.5068 -> 0.5052` | -0.0016 | `0.0612 -> 0.0505` | `0.0% -> 0.0%` |
-| `enm_prs_track_a` | A | **Native** | 0.0% | `0.0380 -> 0.0371` | -0.0010 | `0.3901 -> 0.3721` | -0.0180 | `0.0364 -> 0.0349` | `0.0% -> 0.0%` |
-| `encom_nrgten` | B | Fallback *(ANM)* | 0.0% | `0.0333 -> 0.0331` | -0.0002 | `0.3745 -> 0.3571` | -0.0174 | `0.0197 -> 0.0401` | `0.0% -> 0.0%` |
-| `gnm_markov` | A | **Native** | 0.0% | `0.0393 -> 0.0321` | -0.0072 | `0.3985 -> 0.3653` | -0.0332 | `0.0342 -> 0.0051` | `0.0% -> 0.0%` |
-| `enm_prs_anm` | B | **Native** | 0.0% | `0.0320 -> 0.0320` | +0.0000 | `0.3757 -> 0.3757` | +0.0000 | `0.0104 -> 0.0091` | `0.0% -> 0.0%` |
-| `stt_kirchhoff` | A | **Native** | 0.0% | `0.0333 -> 0.0301` | -0.0033 | `0.3669 -> 0.3300` | -0.0369 | `0.0125 -> 0.0030` | `0.0% -> 0.0%` |
-| `bio3d_nma_cna` | B | Partial *(4 timeouts)* | 21.1% | `0.0244 -> 0.0244` | +0.0000 | `0.3578 -> 0.3578` | +0.0000 | `0.0069 -> 0.0093` | `0.0% -> 0.0%` |
-| `pykvfinder` | B | **Incompatible** | **100.0%** | `0.1304 -> 0.0000` | -0.1304 | `0.6104 -> 0.5000` | -0.1104 | `0.1177 -> 0.0000` | `21.1% -> 0.0%` |
-| `autosite` | B | **Incompatible** | **100.0%** | `0.1107 -> 0.0000` | -0.1107 | `0.6485 -> 0.5000` | -0.1485 | `0.1206 -> 0.0000` | `15.8% -> 0.0%` |
-| `fpocket` | B | **Incompatible** | **100.0%** | `0.1106 -> 0.0000` | -0.1106 | `0.6090 -> 0.5000` | -0.1090 | `0.0906 -> 0.0000` | `15.8% -> 0.0%` |
-| `ghecom` | B | **Incompatible** | **100.0%** | `0.0721 -> 0.0000` | -0.0721 | `0.5841 -> 0.5000` | -0.0841 | `0.0974 -> 0.0000` | `10.5% -> 0.0%` |
-| `proflex_rigidity` | B | **Incompatible** | **100.0%** | `0.0630 -> 0.0000` | -0.0630 | `0.5298 -> 0.5000` | -0.0298 | `0.0479 -> 0.0000` | `0.0% -> 0.0%` |
-| `frustratometer_awsem` | B | **Incompatible** | **100.0%** | `0.0403 -> 0.0000` | -0.0403 | `0.4335 -> 0.5000` | +0.0665 | `0.0292 -> 0.0000` | `0.0% -> 0.0%` |
-
----
-
-## 6. Toolchain Provenance & Implications for ML/DL Baselines and Stage 2 Quantum Design
-
-### 6.1 Pinned Local Toolchain Provenance (`osx-arm64`, `.tools/versions_manifest.json`)
-
-| Tool / Environment | Source / Channel | Exact Version / Commit SHA | License |
-| :--- | :--- | :--- | :--- |
-| **micromamba / biophys env** | `conda-forge` (`osx-arm64`) | `micromamba 2.10.0` / Python `3.11.18` / NumPy `1.26.4` / SciPy `1.17.1` / PyTorch `2.15.0` | BSD-3-Clause |
-| **OpenMM + PDBFixer** | `conda-forge` | `openmm 8.6.1` + `pdbfixer 1.12` (`amber14-all` + `implicit/obc2`) | MIT / LGPL |
-| **AmberTools** | `conda-forge` | `26.0` (`tleap`, `sander`, `cpptraj`, `mmpbsa_py_nabnmode`) | GPL-2.0 / LGPL / BSD |
-| **ProDy** | `conda-forge` | `2.4.1` (`setuptools 80.10.2`) | MIT |
-| **FPocket** | `conda-forge` | `4.2.3` (`HEADER 0 Pocket Score` only) | MIT |
-| **BagPype** | GitHub `FlorianSong/BagPype` | `1.0` @ `52ab9df7f94ee64a057672a7c25135aeb159df2f` | GPL-3.0 |
-| **PyTorch Frustratometer** | GitHub `ParraLab-ESBG/pytorch-frustratometer` | `0.1.0` @ `56cd8adfd170d8116143716bf901786b8f0f497b` | CC-BY-4.0 |
-| **Ohm (C++20)** | Bitbucket `dokhlab/ohm` | `462a3b1318e24ebe2061137fe88af719ef89c0ae` (`clang++ -std=c++20 -O3 -lz`) | GPL-3.0 |
-| **GHECOM (C)** | PDBj `ghecom-src-20260408.tar.gz` | `20260408` (`gcc -O3 -Wall`) | LGPL-3.0 |
-| **EnCoM / NRGTEN** | PyPI (`biophys` env) | `nrgten 1.2.9` + `pyvcon 1.0.2` | MIT |
-| **pyKVFinder** | PyPI (`osx-arm64` wheel) | `0.9.7` | GPL-3.0-or-later |
-| **AutoSite / AutoGrid4** | GitHub `sannerlab` `ADFRsuite 1.0` (Rosetta 2) | `AutoSite 1.0.0` / `AutoGrid 4.2.7.x.2019-07-11` | LGPL-2.1 / GPL-2.0+ |
-| **FIRST / ProFlex** | GitHub `psa-lab/ProFlex` (`gfortran 16.2.0`) | `5.2` @ `580863671f56ae216118a6c1e15e78423c219b86` | GPL-2.0 (academic) |
-| **Bio3D + igraph (R)** | Isolated `r_bio3d` env (`R 4.5.3`) | `bio3d 2.4.5` + `igraph 2.3.4` | GPL-2.0-or-later |
-
-### 6.2 Classical Physics Ceiling Takeaways for ML/DL Baselines & Stage 2 Quantum Design
-
-1. **Overcoming Monotonic Distance Decay (`AUROC 0.35–0.40` on Raw Seeded Classical Propagators):** Every classical equilibrium propagator (`stt_kirchhoff`, `gnm_markov`, `enm_prs_*`, `ohm`, `encom_nrgten`, `bio3d_nma_cna`) suffers severe proximity anti-bias because classical Green's functions ($L_w^+$, $H^{-1}$) decay monotonically with graph distance from the orthosteric seed. Stage 2 coherent continuous-time quantum walks (CTQW) and **Environment-Assisted Quantum Transport (ENAQT)** with controlled Lindblad dephasing ($\gamma_\phi$) must explicitly target **non-monotonic constructive wave interference** at distal resonances—tested strictly via Track A parity against `essa_track_a` (`PR-AUC = 0.1074`, `AUROC = 0.5949`) and `random_noise` (`0.0466 / 0.5036`) without post-hoc distance cheating.
-2. **Bridging the Unconditioned Local-Excitability Gap (`essa_track_a = 0.1074`, `sbsmma AUROC = 0.6717`):** The strongest non-pocket physics signals—`essa_track_a` (local mode-frequency perturbation strain on `GraphBundle`) and `sbsmma` (signed `+Δh` conformational work under `25 Å` Hinsen elasticity)—both measure **local structural excitability / chemical-mechanical susceptibility** rather than passive diffusion. Encoding chemical/energetic on-site potentials $V_i$ directly into $H_{\text{chem}} = L_w + \alpha V_{\text{chem}}$ enables resonant energy-matching between the orthosteric site and distal allosteric pockets while retaining `0%` failure on Cα-only `Tier R3` cryo-EM structures.
-3. **Cohesive Pocket Localization & ML/DL Reference Bar:** Zero Track A classical baselines achieve `Top-5 (JI >= 0.25) > 0%` (vs `21.1%` for `pykvfinder` and `15.8%` for `autosite`/`fpocket`), and static cavity finders lose over half their `PR-AUC` on monomeric targets (`0.0538–0.0824` vs `0.1791–0.1963` on dimers). Companion Track B-ML baselines (`11` papers across `M1`–`M4`; [ml_dl.md](ml_dl.md)) evaluated under this exact `evalpipe Protocol v3.1` harness (`uses_external_ml = True`, Full + Zero-Leakage dual reporting) confirm that learned all-atom pocket priors collapse `100%` on Cα-only `Tier R3`, establishing the unified classical + ML ceiling for Stage 2–6 quantum and hybrid methods.
+1. **Clear Classical Bar (`fpocket_volume = 0.1203 / 0.6994`, `essa_track_a = 0.0618 / 0.6270`):** Pure-geometric Voronoi cavity volume (`fpocket_volume`) and dual-probe SES (`pykvfinder`, `0.1100 / 0.6969`, #1 cryptic `0.1167`) establish the locked `v1.0` Track B Pure Classical ceiling against which Traditional ML (`experiments/benchmarks/traditional_ml.md`) and Deep Learning (`experiments/benchmarks/deep_learning.md`) models must be compared via `evalpipe compare`.
+2. **Track A Fixed-Graph Opportunity (`0 / 11` `SUPERIOR`):** On `GraphBundle(beta = 0.5)`, classical equilibrium propagators (`stt_kirchhoff`, `gnm_markov`, `enm_prs_track_a`, `bond_to_bond_track_a`) cannot beat `random_noise` (`0.0382 / 0.5157`) due to monotonic distance decay. Stage 2 coherent continuous-time quantum walks (CTQW) and ENAQT must target non-monotonic distal resonance against `essa_track_a` (`0.0618 / 0.6270`) and `random_noise` (`0.0382 / 0.5157`).
+3. **Cryo-EM / `Tier R3` Resilience Gap:** All top-4 classical cavity finders fail `100%` on Cα-only `Tier R3` targets, whereas graph-native and Cα-native physics methods (`rin_betweenness` `0.0736`, `essa_track_a` `0.0673`, `binding_leverage_stress` `0.0559`, `sbsmma` `0.0530`) retain `0.0%` failure — highlighting `Tier R3` cryo-EM as a prime operational regime for graph-native quantum and hybrid solvers.
