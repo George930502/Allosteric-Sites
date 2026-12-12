@@ -16,7 +16,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import shortest_path
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
-from scipy.stats import rankdata
+from scipy.stats import norm, rankdata
 
 from evalpipe.models import ProjectedSite, ProjectionResult
 
@@ -54,7 +54,7 @@ def _score_prioritized_cohesive_clusters(
     cluster seed canonical key. If no cluster qualifies, ``u`` opens a new cluster ``[u]``.
 
     This eliminates unweighted background-noise bridging and fringe-satellite splitting
-    (Protocol v0.2.1 ``F-05``) while guaranteeing ``max_diameter_A`` strictly on every
+    (Protocol v3.2 ``F-05``) while guaranteeing ``max_diameter_A`` strictly on every
     emitted cluster and preserving exact SE(3) and residue-order permutation invariance.
     """
     m = cand_dmat.shape[0]
@@ -355,7 +355,7 @@ def build_surface_and_distal_mask(
 
 
 def compute_k_cand(n_surf: int) -> int:
-    """Step P3a: Adaptive surface-area-scaled candidate pool size with small-protein <=25% cap (v0.3.0).
+    """Step P3a: Adaptive surface-area-scaled candidate pool size with small-protein <=25% cap (Protocol v3.2).
 
     For ``n_surf < 15``, returns ``n_surf``. Otherwise:
     :math:`k_{\\text{cand}}(N_{\\text{surf}}) = \\min(N_{\\text{surf}}, \\min(\\max(15, \\lfloor 0.25 N_{\\text{surf}} \\rfloor), \\max(30, \\lceil 1.3 \\cdot N_{\\text{surf}}^{2/3} \\rceil)))`.
@@ -470,9 +470,9 @@ def project_to_top5_sites(
         or auto-detect elongated coiled-coils (``None``, default).
     max_diameter_A:
         Hard cluster diameter cap in Ångströms (default ``24.0 Å``,
-        per Protocol v0.3.0 Score-Prioritized Cohesive Core Clustering).
+        per Protocol v3.2 Score-Prioritized Cohesive Core Clustering).
     linkage_method:
-        Retained for backward API compatibility (unused by v0.3.0 cohesive core clustering).
+        Retained for backward API compatibility (unused by Protocol v3.2 cohesive core clustering).
     min_cluster_size:
         Minimum residues required per emitted site (default ``3``).
     min_centroid_sep_A:
@@ -521,18 +521,22 @@ def project_to_top5_sites(
     n_surf = int(eligible_idx.size)
     elig_scores = score_arr[eligible_idx] if n_surf > 0 else np.zeros(0, dtype=np.float64)
 
-    # Protocol v3.1 (F-H1 / F-H5): for non-negative sparse-zero solvers (>=50% exact zeros),
-    # never admit strictly-zero background residues into k_cand (eliminating Chain-A
-    # lexicographical tie bias), and compute sigma_surf over strictly positive scores.
-    is_sparse_nonneg = (
-        n_surf > 0
-        and float(np.min(elig_scores)) >= 0.0
-        and float(np.mean(elig_scores == 0.0)) >= 0.50
+    # Protocol v3.2 (F-RT-06): Floor-relative sparsity check (>=50% at/within 1e-12
+    # of minimum eligible score) eliminates the 0.0 vs 1e-6 discontinuity cliff and
+    # never admits constant-floor background residues into k_cand.
+    s_min_elig = float(np.min(elig_scores)) if n_surf > 0 else 0.0
+    is_sparse_floor = (
+        n_surf > 0 and float(np.mean(elig_scores <= s_min_elig + 1e-12)) >= 0.50
     )
-    k_cand = compute_k_cand(n_surf)
-    if is_sparse_nonneg:
-        n_positive = int(np.sum(elig_scores > 0.0))
-        k_cand = min(k_cand, n_positive)
+    base_k_cand = compute_k_cand(n_surf)
+    if is_sparse_floor:
+        above_floor_mask = elig_scores > s_min_elig + 1e-12
+        n_above_floor = int(np.sum(above_floor_mask))
+        k_cand = min(base_k_cand, n_above_floor)
+    else:
+        above_floor_mask = np.ones(n_surf, dtype=bool)
+        n_above_floor = n_surf
+        k_cand = base_k_cand
 
     used_geodesic = (
         bool(use_geodesic)
@@ -542,11 +546,56 @@ def project_to_top5_sites(
 
     sites: list[ProjectedSite] = []
     if k_cand >= min_cluster_size:
-        # Canonical tie-breaking by (-score, residue_key) for strict permutation invariance.
-        elig_sorted = sorted(
+        # Protocol v3.2 (F-RT-12): Chain-interleaved canonical tie-breaking eliminates
+        # Chain-A lexicographical dominance on symmetric homodimers while preserving
+        # strict permutation invariance. Within each exact score tie, residues are
+        # ordered round-robin across chains by (rank_within_chain, chain, key).
+        elig_canon = sorted(
             (int(i) for i in eligible_idx),
             key=lambda i: (-float(score_arr[i]), str(residue_keys[i])),
         )
+        elig_sorted: list[int] = []
+        pos_cursor = 0
+        while pos_cursor < len(elig_canon):
+            tie_score = float(score_arr[elig_canon[pos_cursor]])
+            end_cursor = pos_cursor + 1
+            while (
+                end_cursor < len(elig_canon)
+                and abs(float(score_arr[elig_canon[end_cursor]]) - tie_score) <= 1e-12
+            ):
+                end_cursor += 1
+            block = elig_canon[pos_cursor:end_cursor]
+            if len(block) > 1:
+                by_chain: dict[str, list[int]] = {}
+                for idx_r in block:
+                    rk = str(residue_keys[idx_r])
+                    ch = rk.split(":", 1)[0] if ":" in rk else ""
+                    by_chain.setdefault(ch, []).append(idx_r)
+                if len(by_chain) > 1:
+                    chain_names = sorted(by_chain.keys())
+                    max_len = max(len(by_chain[c]) for c in chain_names)
+                    interleaved: list[int] = []
+                    for r_pos in range(max_len):
+                        for ch in chain_names:
+                            if r_pos < len(by_chain[ch]):
+                                interleaved.append(by_chain[ch][r_pos])
+                    block = interleaved
+            elig_sorted.extend(block)
+            pos_cursor = end_cursor
+
+        # Protocol v3.2 (F-RT-12): When a tied score block straddles k_cand, admit the
+        # full tied boundary block (capped at min(n_above_floor, 2 * base_k_cand)) so
+        # symmetric homodimer chains are not truncated mid-tie.
+        eff_k = k_cand
+        max_tie_k = min(n_above_floor if is_sparse_floor else n_surf, 2 * base_k_cand)
+        if eff_k < max_tie_k:
+            boundary_score = float(score_arr[elig_sorted[eff_k - 1]])
+            while (
+                eff_k < max_tie_k
+                and abs(float(score_arr[elig_sorted[eff_k]]) - boundary_score) <= 1e-12
+            ):
+                eff_k += 1
+        k_cand = eff_k
         cand_idx = np.asarray(elig_sorted[:k_cand], dtype=np.int64)
 
         if used_geodesic:
@@ -558,29 +607,46 @@ def project_to_top5_sites(
         cand_dmat = 0.5 * (cand_dmat + cand_dmat.T)
         np.fill_diagonal(cand_dmat, 0.0)
 
-        scale_scores = elig_scores[elig_scores > 0.0] if is_sparse_nonneg else elig_scores
+        # Protocol v3.2 (F-RT-06): Van der Waerden probit normal-scores over the active
+        # scale pool guarantee exact 0.00e+00 invariance to strictly monotone score
+        # transforms (eliminating the -31% heavy-tailed penalty) while preserving
+        # sigma_surf ~ 1.0 so the 1.4*sigma cohesion guard remains 100% active.
+        z_full = np.full(n, -10.0, dtype=np.float64)
+        scale_global_idx = eligible_idx[above_floor_mask]
+        scale_scores = score_arr[scale_global_idx]
         if scale_scores.size > 0:
-            med_surf = float(np.median(scale_scores))
-            mad_scale = 1.4826 * float(np.median(np.abs(scale_scores - med_surf)))
-            sigma_surf = max(mad_scale, float(np.std(scale_scores)))
+            if float(np.ptp(scale_scores)) <= 1e-12:
+                z_scale = np.zeros(scale_scores.size, dtype=np.float64)
+            else:
+                ranks = rankdata(scale_scores, method="average")
+                u_prob = np.clip(
+                    (ranks - 0.5) / float(scale_scores.size),
+                    1e-6,
+                    1.0 - 1e-6,
+                )
+                z_scale = np.asarray(norm.ppf(u_prob), dtype=np.float64)
+            z_full[scale_global_idx] = z_scale
+            med_surf = float(np.median(z_scale))
+            mad_scale = 1.4826 * float(np.median(np.abs(z_scale - med_surf)))
+            sigma_surf = max(mad_scale, float(np.std(z_scale)))
         else:
             sigma_surf = 0.0
 
-        cand_scores = score_arr[cand_idx]
+        cand_z_scores = z_full[cand_idx]
         cand_keys = [str(residue_keys[i]) for i in cand_idx]
 
         cluster_groups = _score_prioritized_cohesive_clusters(
             cand_dmat,
-            cand_scores,
+            cand_z_scores,
             sigma_surf=sigma_surf,
             max_diameter_A=max_diameter_A,
             cand_keys=cand_keys,
             ca_coords=ca[cand_idx],
             top_m_score_mean=top_m_score_mean,
-            score_cohesion_sigma=1.4,
+            score_cohesion_sigma=1.0,
         )
 
-        raw_clusters: list[tuple[float, int, str, np.ndarray, float, list[int]]] = []
+        raw_clusters: list[tuple[float, float, int, str, np.ndarray, float, list[int]]] = []
         for local_list in cluster_groups:
             local_members = np.asarray(local_list, dtype=np.int64)
             if local_members.size < min_cluster_size:
@@ -588,9 +654,11 @@ def project_to_top5_sites(
             global_members = [int(cand_idx[m]) for m in local_members]
             sorted_members = sorted(
                 global_members,
-                key=lambda m: (-float(score_arr[m]), str(residue_keys[m])),
+                key=lambda m: (-float(z_full[m]), str(residue_keys[m])),
             )
 
+            top_z = [float(z_full[m]) for m in sorted_members[:top_m_score_mean]]
+            rank_score = float(np.mean(top_z))
             top_scores = [float(score_arr[m]) for m in sorted_members[:top_m_score_mean]]
             cluster_score = float(np.mean(top_scores))
             centroid = ca[sorted_members].mean(axis=0)
@@ -598,6 +666,7 @@ def project_to_top5_sites(
             max_diam = float(sub_dmat.max()) if sub_dmat.size > 0 else 0.0
             raw_clusters.append(
                 (
+                    rank_score,
                     cluster_score,
                     len(sorted_members),
                     str(residue_keys[sorted_members[0]]),
@@ -607,11 +676,11 @@ def project_to_top5_sites(
                 )
             )
 
-        # Deterministic ranking: highest size-normalized top-5 mean score, then larger cluster, then canonical key.
-        raw_clusters.sort(key=lambda item: (-item[0], -item[1], item[2]))
+        # Deterministic monotone-invariant ranking: highest top-5 mean probit score, then larger cluster, then canonical key.
+        raw_clusters.sort(key=lambda item: (-item[0], -item[2], item[3]))
 
         selected_centroids: list[np.ndarray] = []
-        for cluster_score, n_mem, _lead_key, centroid, max_diam, sorted_members in raw_clusters:
+        for _rank_score, cluster_score, n_mem, _lead_key, centroid, max_diam, sorted_members in raw_clusters:
             if len(sites) >= top_k_sites:
                 break
             if any(

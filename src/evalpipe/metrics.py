@@ -35,7 +35,7 @@ def compute_pr_auc(
     """Compute exact tie-averaged (expected-tie) Area Under Precision-Recall Curve.
 
     Computes the closed-form expected Average Precision under uniform random
-    tie-breaking within each unique descending score block (Protocol v3.1, F-H5).
+    tie-breaking within each unique descending score block (Protocol v3.2, F-H5).
     Matches ``sklearn.metrics.average_precision_score`` identically when scores
     have no ties, has 0.0 permutation drift, and eliminates pessimistic step-function
     bias on heavy zero-tied pocket solvers. Always returns a finite float in ``[0, 1]``.
@@ -212,16 +212,21 @@ def evaluate_top5_hits(
     holo_ligand_atoms: np.ndarray | Sequence[Sequence[float]] | None = None,
     *,
     hit_ji_threshold: float = 0.25,
+    true_sites: Sequence[Iterable[str]] | None = None,
 ) -> dict[str, Any]:
     """Evaluate Top-5 projected sites against canonical ground-truth residues & optional holo ligand.
 
-    Protocol v3.1 (F-H1): Primary hit indicators ``top1_hit``, ``top3_hit``, ``top5_hit``
-    require ``JI >= hit_ji_threshold`` (default ``0.25``), while ``top1_any_overlap``,
-    ``top3_any_overlap``, ``top5_any_overlap`` (``JI > 0``) are co-reported as explicit
-    diagnostics. Atomic-holo-only metrics ``dca_min`` (<= 4.0 Å) and ``dcc_min`` (<= 10.0 Å)
-    MUST return ``None`` (N/A) whenever ``holo_ligand_atoms is None``.
+    Protocol v3.2 (F-H1, F-RT-10): Primary hit indicators ``top1_hit``,
+    ``top3_hit``, ``top5_hit`` require ``JI >= hit_ji_threshold`` (default ``0.25``),
+    while ``top1_any_overlap``, ``top3_any_overlap``, ``top5_any_overlap`` (``JI > 0``)
+    are co-reported as explicit diagnostics. When ``true_sites`` (per-site residue lists
+    for multi-site v1.0 targets) is supplied, each predicted site is scored against its
+    best-matching ground-truth site ``max_{S_m} JI(pred, S_m)`` so multi-site oracles
+    are never capped at ``1/k``. Atomic-holo-only metrics ``dca_min`` (<= 4.0 Å) and
+    ``dcc_min`` (<= 10.0 Å) MUST return ``None`` (N/A) whenever ``holo_ligand_atoms is None``.
     """
     true_set = set(true_residue_keys)
+    site_sets = [set(s) for s in true_sites if s] if true_sites else []
     top_sites = list(sites)[:5]
 
     per_site_ji: list[float] = []
@@ -233,7 +238,11 @@ def evaluate_top5_hits(
         else:
             keys = s.residue_keys
             c_xyz = s.centroid_xyz
-        per_site_ji.append(jaccard_index(keys, true_set))
+        if site_sets:
+            ji_val = max(jaccard_index(keys, ts) for ts in site_sets)
+        else:
+            ji_val = jaccard_index(keys, true_set)
+        per_site_ji.append(ji_val)
         centroids.append(np.asarray(c_xyz, dtype=np.float64).reshape(3))
 
     max_ji_top5 = float(max(per_site_ji)) if per_site_ji else 0.0

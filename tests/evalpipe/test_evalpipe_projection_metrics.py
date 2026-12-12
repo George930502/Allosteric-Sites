@@ -176,7 +176,7 @@ def test_compute_k_cand_scaling() -> None:
     assert compute_k_cand(14) == 14
     assert compute_k_cand(15) == 15
     assert compute_k_cand(30) == 15
-    # Small-protein <= 25% cap on 4E43 (n_surf=77 -> 19, 24.7% <= 25%)
+    # Small-protein <= 25% cap (e.g., n_surf=77 -> 19, 24.7% <= 25%)
     assert compute_k_cand(77) == 19
     assert compute_k_cand(77) / 77.0 <= 0.25
     assert compute_k_cand(120) == 30
@@ -593,7 +593,7 @@ def test_regression_f05_planted_signal_recovery_and_zero_percolation() -> None:
 
 @pytest.mark.requires_structures
 def test_regression_f05_10seed_gaussian_noise_cohesive_clustering() -> None:
-    """F-05 v0.2.1 regression lock: Score-Prioritized Cohesive Core Clustering recovers
+    """F-05 regression lock: Score-Prioritized Cohesive Core Clustering recovers
     4OBE distal (min Top-1 JI >= 0.80), 4OBE full (min >= 0.70), and 1OPL Myristoyl
     (min >= 0.75) across 10 independent N(0,1) background noise seeds + N(5.0,0.2) hotspot,
     with zero percolation (max_diam <= 24.0 A) on 5TBY and 0 NaN/Inf on constant scores."""

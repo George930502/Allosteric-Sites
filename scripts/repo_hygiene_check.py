@@ -22,7 +22,9 @@ Enforces six non-negotiable repository invariants in CI:
       - Flags relocated/removed identifiers (litpipe, curation_outputs, trackb_expansion,
         stage1_v31, v31_hardening, run_stage1_baselines, experiments/runs/stage1_,
         experiments/notes/stage1_, legacy phase2b/prestage1/gate0/docs/0X_*, deleted
-        stage0 & internal filenames) outside the explicit whitelist
+        stage0 & internal filenames, plus retired v0.2.1/v0.3.0 identifiers:
+        tier2a_checkpoint, tier2b_holdout, ml_dl.md, run_ml_baselines, pocket_ml,
+        geometric_dl, discovery_workflow.md) outside the explicit historical whitelist
   (f) Canonical bibliography sanity:
       - docs/references.bib exists, is non-empty, contains at least one BibTeX @entry,
         and has balanced curly braces
@@ -104,7 +106,6 @@ STALE_REFERENCE_WHITELIST: set[str] = {
     "scripts/repo_hygiene_check.py",
     "CHANGELOG.md",
     "experiments/negative_results.md",
-    "AGENTS.md",
 }
 
 STALE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -174,6 +175,34 @@ STALE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             r"frontier_science_ops(?:_v2_addendum|_evidence)\.md"
             r")\b"
         ),
+    ),
+    (
+        "obsolete 'tier2a_checkpoint' split reference (replaced by v1.0 tier2_holdout)",
+        re.compile(r"tier2a_checkpoint", re.IGNORECASE),
+    ),
+    (
+        "obsolete 'tier2b_holdout' split reference (replaced by v1.0 tier2_holdout)",
+        re.compile(r"tier2b_holdout", re.IGNORECASE),
+    ),
+    (
+        "replaced 'ml_dl.md' report reference (use traditional_ml.md, deep_learning.md, cross_paradigm_reference.md)",
+        re.compile(r"\bml_dl\.md\b", re.IGNORECASE),
+    ),
+    (
+        "renamed 'run_ml_baselines' script reference (use scripts/run_learned_baselines.py)",
+        re.compile(r"run_ml_baselines", re.IGNORECASE),
+    ),
+    (
+        "refactored 'pocket_ml' module reference (use allostery.ml.pocket_descriptors)",
+        re.compile(r"(?:allostery\.ml\.|src/allostery/ml/|test_ml_)pocket_ml|\bpocket_ml\.py\b", re.IGNORECASE),
+    ),
+    (
+        "refactored 'geometric_dl' module reference (use allostery.dl.geometric_gnn)",
+        re.compile(r"\bgeometric_dl\b", re.IGNORECASE),
+    ),
+    (
+        "relocated 'discovery_workflow.md' reference (moved to gitignored .local/discovery_workflow.md)",
+        re.compile(r"discovery_workflow\.md", re.IGNORECASE),
     ),
 ]
 

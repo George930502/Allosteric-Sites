@@ -41,9 +41,13 @@ class TemplateSolver:
             family="template_reference",
             # Valid paradigms: "classical_physics", "ml_dl", "quantum_propagator",
             # "coarse_grained", "hardware_nisq", "hybrid_prior", "sanity_control".
-            # For ML/DL solvers (track="B", uses_external_ml=True), also populate
+            # Valid D4 taxonomy_group values: "classical", "traditional_ml",
+            # "deep_learning", "cross_paradigm", "quantum_propagator",
+            # "coarse_grained", "hardware_nisq", "sanity_control".
+            # For ML/DL/hybrid solvers (track="B", uses_external_ml=True), also populate
             # training_source="..." and leakage_clean_targets=[...].
             paradigm="classical_physics",
+            taxonomy_group="classical",
             # Track A locks the canonical GraphBundle (uses_custom_graph=False, uses_external_ml=False).
             # For Track B, change track="B" and set uses_custom_graph=True and/or uses_external_ml=True.
             track="A",

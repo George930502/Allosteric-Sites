@@ -313,13 +313,16 @@ def test_load_solver_module_file_and_errors(tmp_path: Path) -> None:
 
 def test_holdout_anti_peeking_guard(tmp_path: Path) -> None:
     rnd = RandomNoiseSolver()
-    for locked_tier in ("tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"):
+    for locked_tier in ("tier2_holdout", "tier3_challenge"):
         with pytest.raises(PermissionError):
             evaluate_solver(rnd, tier=locked_tier, mode="fast")  # type: ignore[arg-type]
         with pytest.raises(PermissionError):
             export_tier_inputs(tier=locked_tier, output_dir=tmp_path)  # type: ignore[arg-type]
         with pytest.raises(PermissionError):
             evaluate_predictions_file(tmp_path / "dummy.json", tier=locked_tier)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="Unknown tier"):
+        evaluate_solver(rnd, tier="unknown_tier", mode="fast")  # type: ignore[arg-type]
 
 
 def test_scaffold_solver_track_a_and_b(tmp_path: Path) -> None:
@@ -437,11 +440,11 @@ def test_evaluate_solver_tier1_fast_invariance_and_compare_cli(tmp_path: Path) -
     )
     assert res_rnd.exit_code == 0, res_rnd.output
     rep_rnd = EvaluationRunReport.model_validate_json(rnd_json.read_text(encoding="utf-8"))
-    assert rep_rnd.n_targets_total == 19
+    assert rep_rnd.n_targets_total == 25
     assert rep_rnd.n_failed == 0
     assert rep_rnd.invariance_check is not None
     assert rep_rnd.invariance_check["passed"] is True
-    assert rep_rnd.covariate_breakdowns["FBPase_class1"]["in_cluster"]["n"] == 4
+    assert "FBPase_class1" in rep_rnd.covariate_breakdowns
 
     res_prox = cli_runner.invoke(
         app,
@@ -511,12 +514,12 @@ def test_fixed_full_denominator_on_crashing_and_mismatched_solver() -> None:
             return SolverOutput(
                 target_id=structure.pdb_id,
                 residue_keys=keys,
-                residue_scores=[0.0] * len(keys),
+                residue_scores=[float(i) for i in range(len(keys))],
                 metadata=self.metadata,
             )
 
     rep = evaluate_solver(_FlakySolver(), tier="tier1_dev", mode="fast", seed=42)
-    assert rep.n_targets_total == 19
+    assert rep.n_targets_total == 25
     assert rep.n_failed == 2
     assert rep.records[0].status == "failed"
     assert rep.records[0].pr_auc == 0.0
@@ -552,7 +555,7 @@ def test_tier3_blind_1nkp_handling() -> None:
 def test_export_inputs_zero_leakage_and_evaluate_predictions_parity(tmp_path: Path) -> None:
     export_dir = export_tier_inputs(tier="tier1_dev", output_dir=tmp_path / "exported", beta=1.0)
     index_data = json.loads((export_dir / "index.json").read_text(encoding="utf-8"))
-    assert index_data["n_targets"] == 19
+    assert index_data["n_targets"] == 25
 
     rnd = RandomNoiseSolver()
     rep_direct = evaluate_solver(rnd, tier="tier1_dev", mode="fast", beta=1.0, seed=42)
@@ -598,7 +601,7 @@ def test_export_inputs_zero_leakage_and_evaluate_predictions_parity(tmp_path: Pa
         encoding="utf-8",
     )
     rep_missing = evaluate_predictions_file(pred_missing, tier="tier1_dev", mode="fast", beta=1.0, seed=42)
-    assert rep_missing.n_targets_total == 19
+    assert rep_missing.n_targets_total == 25
     assert rep_missing.n_failed == 1
     assert rep_missing.records[0].status == "failed"
     assert rep_missing.records[0].pr_auc == 0.0
@@ -618,12 +621,12 @@ def _make_sphere_points(n: int, radius: float = 20.0) -> np.ndarray:
 
 
 def test_harness_version_and_beta_defaults() -> None:
-    """Protocol v3.1 + 0.2.1 ML/DL upgrade: HARNESS_VERSION='0.2.1' and default beta=0.5."""
-    assert HARNESS_VERSION == "0.2.1"
+    """Protocol v3.2 (0.3.0): HARNESS_VERSION='0.3.0' and default beta=0.5."""
+    assert HARNESS_VERSION == "0.3.0"
     assert EvalTaskInput.model_fields["beta"].default == 0.5
     assert EvaluationRunReport.model_fields["beta"].default == 0.5
-    assert EvaluationRunReport.model_fields["harness_version"].default == "0.2.1"
-    assert ComparisonReport.model_fields["harness_version"].default == "0.2.1"
+    assert EvaluationRunReport.model_fields["harness_version"].default == "0.3.0"
+    assert ComparisonReport.model_fields["harness_version"].default == "0.3.0"
 
     assert inspect.signature(build_structural_graph).parameters["beta"].default == 0.5
     assert inspect.signature(downgrade_structure_to_r3_synthetic).parameters["beta"].default == 0.5
@@ -770,18 +773,18 @@ def test_fh2_nulls_n1_n2_gated_for_custom_graph_and_sanity_controls() -> None:
 
 
 def test_fh4_family_cluster_collapsed_summary_and_compare(tmp_path: Path) -> None:
-    """F-H4: 4 FBPase homologs + 15 unique targets collapse into N_eff=16 in runner & compare."""
-    fbp_pdbs = ["2FBP", "2GQ1", "5ET5", "5LDZ"]
+    """F-H4: 4 homolog-cluster targets + 16 unique targets collapse into N_eff=17 in runner & compare."""
+    cluster_pdbs = ["FAM1", "FAM2", "FAM3", "FAM4"]
 
-    def _make_report(name: str, boost_unique: float, boost_fbp: float) -> EvaluationRunReport:
+    def _make_report(name: str, boost_unique: float, boost_cluster: float) -> EvaluationRunReport:
         recs: list[TargetEvalRecord] = []
-        for idx in range(19):
-            is_fbp = idx < 4
-            pdb = fbp_pdbs[idx] if is_fbp else f"U{idx:03d}"
-            cluster = "FBPase_class1" if is_fbp else f"UNIPROT_{idx:03d}"
+        for idx in range(20):
+            is_cluster = idx < 4
+            pdb = cluster_pdbs[idx] if is_cluster else f"U{idx:03d}"
+            cluster = "FBPase_class1" if is_cluster else f"UNIPROT_{idx:03d}"
             stratum = "preformed" if idx < 14 else "cryptic"
-            pr = (0.10 + boost_fbp) if is_fbp else (0.20 + boost_unique)
-            au = (0.55 + boost_fbp) if is_fbp else (0.65 + boost_unique)
+            pr = (0.10 + boost_cluster) if is_cluster else (0.20 + boost_unique)
+            au = (0.55 + boost_cluster) if is_cluster else (0.65 + boost_unique)
             recs.append(
                 TargetEvalRecord(
                     target_id=f"{pdb}_T{idx}",
@@ -797,10 +800,10 @@ def test_fh4_family_cluster_collapsed_summary_and_compare(tmp_path: Path) -> Non
                     auroc=au,
                     ef_5pct=2.0,
                     ef_10pct=1.5,
-                    max_ji_top5=0.30 if not is_fbp else 0.10,
-                    top1_hit=not is_fbp,
-                    top3_hit=not is_fbp,
-                    top5_hit=not is_fbp,
+                    max_ji_top5=0.30 if not is_cluster else 0.10,
+                    top1_hit=not is_cluster,
+                    top3_hit=not is_cluster,
+                    top5_hit=not is_cluster,
                     top1_any_overlap=True,
                     top3_any_overlap=True,
                     top5_any_overlap=True,
@@ -827,8 +830,8 @@ def test_fh4_family_cluster_collapsed_summary_and_compare(tmp_path: Path) -> Non
                 track="A",
                 uses_orthosteric_seed=False,
             ),
-            n_targets_total=19,
-            n_evaluated=19,
+            n_targets_total=20,
+            n_evaluated=20,
             aggregate_summary=agg,
             covariate_breakdowns=cov,
             records=recs,
@@ -838,11 +841,11 @@ def test_fh4_family_cluster_collapsed_summary_and_compare(tmp_path: Path) -> Non
     rep_cand = _make_report("cand_solver", 0.08, 0.02)
 
     cc_base = rep_base.aggregate_summary["cluster_collapsed"]
-    assert cc_base["n_clusters"] == 16
-    assert cc_base["n_targets"] == 19
-    assert cc_base["multi_member_clusters"] == {"FBPase_class1": 4}
-    # Expected cluster-collapsed mean PR-AUC = (1 * 0.10 + 15 * 0.20) / 16 = 3.10 / 16
-    assert cc_base["mean_pr_auc"] == pytest.approx(3.10 / 16.0, abs=1e-12)
+    assert cc_base["n_clusters"] == 17
+    assert cc_base["n_targets"] == 20
+    assert cc_base["multi_member_clusters"] == {"FBPase_class1::preformed": 4}
+    # Expected cluster-collapsed mean PR-AUC = (1 * 0.10 + 16 * 0.20) / 17 = 3.30 / 17
+    assert cc_base["mean_pr_auc"] == pytest.approx(3.30 / 17.0, abs=1e-12)
 
     p_base = tmp_path / "base.json"
     p_cand = tmp_path / "cand.json"
@@ -851,10 +854,10 @@ def test_fh4_family_cluster_collapsed_summary_and_compare(tmp_path: Path) -> Non
 
     comp_rep = compare_runs(p_base, [p_cand], n_resamples=200, seed=42)
     cc_pair = comp_rep.comparisons[0].cluster_collapsed_summary
-    assert cc_pair["n_clusters"] == 16
-    assert cc_pair["n_paired_targets"] == 19
-    # Expected cluster-collapsed delta PR-AUC = (1 * 0.02 + 15 * 0.08) / 16 = 1.22 / 16
-    assert cc_pair["delta_pr_auc"] == pytest.approx(1.22 / 16.0, abs=1e-12)
+    assert cc_pair["n_clusters"] == 17
+    assert cc_pair["n_paired_targets"] == 20
+    # Expected cluster-collapsed delta PR-AUC = (1 * 0.02 + 16 * 0.08) / 17 = 1.30 / 17
+    assert cc_pair["delta_pr_auc"] == pytest.approx(1.30 / 17.0, abs=1e-12)
     assert cc_pair["neutral_superiority_gate"] is not None
     md = render_comparison_markdown(comp_rep)
     assert "Family-Cluster-Collapsed Summary" in md
@@ -961,7 +964,7 @@ def test_fh6_runner_distal_mask_denominator_alignment(tmp_path: Path) -> None:
 
 
 def test_ml_dl_solver_metadata_and_track_a_guard() -> None:
-    """0.2.1: SolverMetadata supports paradigm='ml_dl', training_source, and leakage_clean_targets."""
+    """Protocol v3.2: SolverMetadata supports paradigm='ml_dl', training_source, and leakage_clean_targets."""
     meta_ml = SolverMetadata(
         solver_name="pas_ser_v2",
         family="ml_pocket_ranker",
@@ -1002,9 +1005,9 @@ def test_ml_dl_solver_metadata_and_track_a_guard() -> None:
         )
 
 
-def test_backwards_compatible_v020_report_deserialization() -> None:
-    """0.2.1: 0.2.0 JSON reports without new optional fields validate cleanly."""
-    v020_run_payload: dict[str, Any] = {
+def test_backwards_compatible_legacy_report_deserialization() -> None:
+    """Protocol v3.2: Minimal legacy JSON reports without optional fields validate cleanly."""
+    legacy_run_payload: dict[str, Any] = {
         "harness_version": "0.2.0",
         "timestamp_utc": "2026-12-06T00:00:00Z",
         "git_commit_sha": "deadbeef",
@@ -1045,12 +1048,12 @@ def test_backwards_compatible_v020_report_deserialization() -> None:
             }
         ],
     }
-    parsed_run = EvaluationRunReport.model_validate_json(json.dumps(v020_run_payload))
+    parsed_run = EvaluationRunReport.model_validate_json(json.dumps(legacy_run_payload))
     assert parsed_run.harness_version == "0.2.0"
     assert parsed_run.solver_metadata.training_source is None
     assert parsed_run.solver_metadata.leakage_clean_targets is None
 
-    v020_cmp_payload: dict[str, Any] = {
+    legacy_cmp_payload: dict[str, Any] = {
         "harness_version": "0.2.0",
         "timestamp_utc": "2026-12-06T00:00:00Z",
         "tier": "tier1_dev",
@@ -1078,14 +1081,14 @@ def test_backwards_compatible_v020_report_deserialization() -> None:
         ],
         "comparisons": [],
     }
-    parsed_cmp = ComparisonReport.model_validate_json(json.dumps(v020_cmp_payload))
+    parsed_cmp = ComparisonReport.model_validate_json(json.dumps(legacy_cmp_payload))
     assert parsed_cmp.harness_version == "0.2.0"
     assert parsed_cmp.target_subset_applied is None
     assert "B (Physics)" in render_comparison_markdown(parsed_cmp)
 
 
 def test_compare_runs_target_subset_and_cli_options(tmp_path: Path) -> None:
-    """0.2.1: target_ids / exclude_targets filter paired stats & record target_subset_applied."""
+    """Protocol v3.2: target_ids / exclude_targets filter paired stats & record target_subset_applied."""
     # 12 targets: T00..T05 preformed, T06..T11 cryptic.
     # Make candidate beat baseline strongly on T02..T11, but lose on T00..T01.
     base_pr = [0.40, 0.40] + [0.10] * 10
@@ -1228,7 +1231,7 @@ def test_compare_runs_target_subset_and_cli_options(tmp_path: Path) -> None:
 
 
 def test_track_b_physics_vs_ml_leaderboard_rendering_and_parity(tmp_path: Path) -> None:
-    """0.2.1: Render B (Physics) vs B (ML) clearly while preserving same_track_B comparability."""
+    """Protocol v3.2: Render B (Physics) vs B (ML) clearly while preserving same_track_B comparability."""
     from rich.console import Console
 
     rng = np.random.default_rng(11)
@@ -1305,5 +1308,232 @@ def test_track_b_physics_vs_ml_leaderboard_rendering_and_parity(tmp_path: Path) 
     rendered_rich = console.export_text()
     assert "B (Physics)" in rendered_rich
     assert "B (ML)" in rendered_rich
+
+
+def test_v32_holm_bonferroni_and_d4_quarantine_and_order_invariance(tmp_path: Path) -> None:
+    """Protocol v3.2 (F-RT-01, F-RT-02, F-RT-14): Two-pass Holm-Bonferroni, D4 quarantine, seed parity & order invariance."""
+    n = 12
+    base_pr = [0.10] * n
+    base_au = [0.55] * n
+    base_ji = [0.10] * n
+
+    cand1_pr = [0.22 + 0.01 * (i % 3) for i in range(n)]
+    cand1_au = [0.72 + 0.01 * (i % 3) for i in range(n)]
+    cand1_ji = [0.35] * n
+
+    cand2_pr = [0.12 + 0.01 * (i % 2) for i in range(n)]
+    cand2_au = [0.58 + 0.01 * (i % 2) for i in range(n)]
+    cand2_ji = [0.15] * n
+
+    base_rep = _make_synthetic_run_report(
+        solver_name="fpocket_volume", track="B", pr_aucs=base_pr, aurocs=base_au, max_jis=base_ji
+    )
+    cand1_rep = _make_synthetic_run_report(
+        solver_name="pure_dl_a", track="B", pr_aucs=cand1_pr, aurocs=cand1_au, max_jis=cand1_ji
+    )
+    cand2_rep = _make_synthetic_run_report(
+        solver_name="pure_dl_b", track="B", pr_aucs=cand2_pr, aurocs=cand2_au, max_jis=cand2_ji
+    )
+    hybrid_rep = _make_synthetic_run_report(
+        solver_name="deepallo_hybrid", track="B", pr_aucs=cand1_pr, aurocs=cand1_au, max_jis=cand1_ji
+    )
+    hybrid_rep = hybrid_rep.model_copy(
+        update={
+            "solver_metadata": hybrid_rep.solver_metadata.model_copy(
+                update={"paradigm": "ml_dl", "taxonomy_group": "cross_paradigm", "uses_external_ml": True}
+            )
+        }
+    )
+    seeded_rep = _make_synthetic_run_report(
+        solver_name="seeded_b", track="B", pr_aucs=cand1_pr, aurocs=cand1_au, max_jis=cand1_ji
+    )
+    seeded_rep = seeded_rep.model_copy(
+        update={
+            "solver_metadata": seeded_rep.solver_metadata.model_copy(
+                update={"uses_orthosteric_seed": True}
+            )
+        }
+    )
+
+    p_base = tmp_path / "base.json"
+    p_c1 = tmp_path / "c1.json"
+    p_c2 = tmp_path / "c2.json"
+    p_hyb = tmp_path / "hyb.json"
+    p_seed = tmp_path / "seed.json"
+    for p, rep in [(p_base, base_rep), (p_c1, cand1_rep), (p_c2, cand2_rep), (p_hyb, hybrid_rep), (p_seed, seeded_rep)]:
+        p.write_text(rep.model_dump_json(), encoding="utf-8")
+
+    # Compare in both orders: BCa CI and Holm p-values must be strictly order-invariant
+    cmp1 = compare_runs(p_base, [p_c1, p_c2, p_hyb, p_seed], n_resamples=300, seed=42)
+    cmp2 = compare_runs(p_base, [p_c2, p_c1, p_hyb, p_seed], n_resamples=300, seed=42)
+
+    by_name1 = {c.candidate_name: c for c in cmp1.comparisons}
+    by_name2 = {c.candidate_name: c for c in cmp2.comparisons}
+
+    # F-RT-01: Holm-Bonferroni applied across comparable family (m=2: pure_dl_a, pure_dl_b)
+    c1 = by_name1["pure_dl_a"]
+    assert c1.n_family_tests == 2
+    raw_p = c1.neutral_superiority_gate["pr_auc_gate"]["wilcoxon"]["p_two_sided"]
+    holm_p = c1.neutral_superiority_gate["pr_auc_gate"]["p_holm"]
+    assert holm_p == pytest.approx(min(1.0, raw_p * 2.0), abs=1e-12)
+    # Cluster-collapsed gate also gets Holm-Bonferroni
+    cc_gate = c1.cluster_collapsed_summary["neutral_superiority_gate"]
+    cc_raw = cc_gate["pr_auc_gate"]["wilcoxon"]["p_two_sided"]
+    cc_holm = cc_gate["pr_auc_gate"]["p_holm"]
+    assert cc_holm == pytest.approx(min(1.0, cc_raw * 2.0), abs=1e-12)
+
+    # F-RT-14: Order-invariant BCa CI
+    assert (
+        c1.neutral_superiority_gate["pr_auc_gate"]["bca_ci"]["ci_low"]
+        == by_name2["pure_dl_a"].neutral_superiority_gate["pr_auc_gate"]["bca_ci"]["ci_low"]
+    )
+
+    # F-RT-02: Cross-paradigm quarantined out of main leaderboard & seed mismatch blocked
+    assert by_name1["deepallo_hybrid"].parity_status == "cross_paradigm_quarantined"
+    assert by_name1["deepallo_hybrid"].verdict == "QUARANTINED_CROSS_PARADIGM"
+    assert all(r["solver_name"] != "deepallo_hybrid" for r in cmp1.leaderboard)
+    assert len(cmp1.quarantined_leaderboard) == 1
+    assert by_name1["seeded_b"].parity_status == "seed_mismatch_warning"
+    assert by_name1["seeded_b"].verdict == "CROSS_TRACK_UNCOMPARABLE"
+
+
+def test_v32_probit_monotone_invariance_and_homodimer_tie_symmetry() -> None:
+    """Protocol v3.2 (F-RT-06, F-RT-12): Monotone-invariant probit projection & homodimer tie symmetry."""
+    from evalpipe.metrics import evaluate_top5_hits
+    from evalpipe.projection import project_to_top5_sites
+
+    rng = np.random.default_rng(123)
+    n = 120
+    ca = _make_sphere_points(n, radius=20.0)
+    keys = [f"A:{i + 1}" for i in range(60)] + [f"B:{i + 1}" for i in range(60)]
+    rsasa = np.full(n, 0.5)
+    neigh = np.full(n, 5.0)
+
+    # F-RT-06: Monotone transform exp(1.5*z) vs z must yield identical Top-5 sites
+    z = rng.normal(0.0, 1.0, size=n)
+    z[10:20] += 2.5
+    ht = np.exp(np.clip(1.5 * z, -10.0, 10.0))
+    p_z = project_to_top5_sites(z, ca, keys, rsasa=rsasa, ca_neighbors_10a=neigh, ortho_indices=[0, 1, 2])
+    p_ht = project_to_top5_sites(ht, ca, keys, rsasa=rsasa, ca_neighbors_10a=neigh, ortho_indices=[0, 1, 2])
+    assert [s.residue_keys for s in p_z.sites] == [s.residue_keys for s in p_ht.sites]
+
+    # F-RT-06: Exact 0.0 vs 1e-6 background must yield identical sites
+    sp0 = np.zeros(n)
+    sp0[10:20] = 2.0
+    sp0[70:80] = 1.5
+    speps = np.where(sp0 == 0.0, 1e-6, sp0)
+    p_0 = project_to_top5_sites(sp0, ca, keys, rsasa=rsasa, ca_neighbors_10a=neigh, ortho_indices=[0, 1, 2])
+    p_eps = project_to_top5_sites(speps, ca, keys, rsasa=rsasa, ca_neighbors_10a=neigh, ortho_indices=[0, 1, 2])
+    assert [s.residue_keys for s in p_0.sites] == [s.residue_keys for s in p_eps.sites]
+
+    # F-RT-12: Tied homodimer Chain A & B scores must admit both chains symmetrically
+    tied = np.zeros(n)
+    tied[10:35] = 1.0  # 25 Chain A
+    tied[70:95] = 1.0  # 25 Chain B (total 50 tied, > base k_cand=30)
+    p_tied = project_to_top5_sites(tied, ca, keys, rsasa=rsasa, ca_neighbors_10a=neigh, ortho_indices=[0, 1, 2])
+    emitted_keys = [k for s in p_tied.sites for k in s.residue_keys]
+    n_a = sum(1 for k in emitted_keys if k.startswith("A:"))
+    n_b = sum(1 for k in emitted_keys if k.startswith("B:"))
+    assert n_a > 0 and n_b > 0
+
+    # F-RT-10: Multi-site allosteric_sites evaluates max JI over sites (oracle = 1.0, not 1/k)
+    site1 = {"residue_keys": [f"A:{i}" for i in range(1, 16)], "centroid_xyz": (0.0, 0.0, 0.0)}
+    site2 = {"residue_keys": [f"B:{i}" for i in range(1, 16)], "centroid_xyz": (30.0, 0.0, 0.0)}
+    hits_multi = evaluate_top5_hits(
+        [site1, site2],
+        site1["residue_keys"] + site2["residue_keys"],
+        true_sites=[site1["residue_keys"], site2["residue_keys"]],
+    )
+    assert hits_multi["max_ji_top5"] == pytest.approx(1.0)
+    assert hits_multi["top1_hit"] is True
+
+
+def test_v32_degenerate_constant_zero_loophole_and_r3_rsasa() -> None:
+    """Protocol v3.2 (F-RT-07, F-RT-11): Constant-zero vector scored as failed_degenerate; R3 rsasa=0.0."""
+    n = 20
+    coords = _make_sphere_points(n, radius=15.0)
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    residues = [
+        ResidueInfo(
+            key=f"A:{i + 1}",
+            chain="A",
+            auth_seq_id=i + 1,
+            comp="ALA",
+            ca_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            cb_or_centroid_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            rsasa=0.5,
+            ca_neighbors_10a=5,
+        )
+        for i in range(n)
+    ]
+    struct = CleanedStructure(
+        pdb_id="SYN0",
+        cif_path="synthetic.cif",
+        chains=["A"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=2.0,
+        title="Synthetic",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="ok",
+        stripped_het_counts={},
+        residues=residues,
+        ca_coords=coords,
+        cb_coords=coords.copy(),
+        rsasa_array=np.full(n, 0.5),
+        ca_neighbors_10a_array=np.full(n, 5, dtype=np.int64),
+        z_b_array=np.zeros(n),
+        ca_dmat=dmat,
+        key_to_idx={r.key: i for i, r in enumerate(residues)},
+        heavy_atoms_by_idx=[[("CA", "C", coords[i])] for i in range(n)],
+    )
+    # F-RT-07: R3 downgrade sets rsasa_array to 0.0
+    r3_s, _ = downgrade_structure_to_r3_synthetic(struct, beta=0.5)
+    assert np.all(r3_s.rsasa_array == 0.0)
+
+    # F-RT-11: Constant [0.0]*N output is flagged failed_degenerate with pr_auc=0.0, ef=0.0
+    graph = build_structural_graph(struct, beta=0.5)
+    entry = BenchmarkEntry(
+        target_id="SYN0_T",
+        tier="tier1_dev",
+        stratum="preformed",
+        archetype="compact_globular",
+        uniprot_id="P00000",
+        apo_pdb="SYN0",
+        apo_chains=["A"],
+        apo_cif_path="synthetic.cif",
+        apo_resolution_A=2.0,
+        orthosteric_residues=["A:1", "A:2"],
+        allosteric_residues=["A:15", "A:16", "A:17"],
+        n_residues_apo=n,
+    )
+    meta = SolverMetadata(
+        solver_name="zero_loophole",
+        family="test",
+        paradigm="classical_physics",
+        track="A",
+        uses_orthosteric_seed=False,
+    )
+    zero_out = SolverOutput(
+        target_id="SYN0",
+        residue_keys=[r.key for r in residues],
+        residue_scores=[0.0] * n,
+        metadata=meta,
+    )
+    rec = _evaluate_single_target(
+        entry,
+        struct,
+        graph,
+        zero_out,
+        error_message=None,
+        mode="fast",
+        seed=42,
+        base_dir=Path("."),
+    )
+    assert rec.status == "failed_degenerate"
+    assert rec.pr_auc == 0.0
+    assert rec.ef_5pct == 0.0
+    assert rec.auroc == 0.5
+
 
 

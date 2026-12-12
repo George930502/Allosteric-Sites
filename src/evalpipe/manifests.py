@@ -6,7 +6,7 @@ import hashlib
 import json
 import shlex
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -284,13 +284,17 @@ def compute_tm_score(
     coords_b: np.ndarray,
     seq_a: str | None = None,
     seq_b: str | None = None,
+    *,
+    normalize: Literal["min", "avg", "max"] = "min",
 ) -> float:
-    """Vectorized C-alpha TM-score normalized by ``L_min = min(L_a, L_b)``.
+    """Vectorized C-alpha TM-score normalized by ``L_min``, ``L_avg``, or ``L_max``.
 
     Uses sequence-aligned (if provided) + gapless shifts + multi-length (12, 24, 48 aa)
-    dense fragment Kabsch SVD initializations screened by ``L_min``-normalized
+    dense fragment Kabsch SVD initializations screened by normalized
     order-preserving monotone DP, followed by 12 TM-weighted Kabsch refinement iterations.
     """
+    if normalize not in ("min", "avg", "max"):
+        raise ValueError(f"Invalid normalize='{normalize}'. Expected 'min', 'avg', or 'max'.")
     A = np.asarray(coords_a, dtype=np.float64)
     B = np.asarray(coords_b, dtype=np.float64)
     if A.ndim != 2 or B.ndim != 2 or A.shape[1] != 3 or B.shape[1] != 3:
@@ -300,7 +304,14 @@ def compute_tm_score(
     if L_min == 0:
         return 0.0
 
-    d0 = max(0.5, 1.24 * ((L_min - 15) ** (1.0 / 3.0)) - 1.8) if L_min > 15 else 0.5
+    if normalize == "min":
+        L_norm = float(L_min)
+    elif normalize == "avg":
+        L_norm = 0.5 * float(L_a + L_b)
+    else:
+        L_norm = float(max(L_a, L_b))
+
+    d0 = max(0.5, 1.24 * ((L_norm - 15.0) ** (1.0 / 3.0)) - 1.8) if L_norm > 15.0 else 0.5
     d0_sq = d0 * d0
     d0_search = max(d0, 4.5)
     d0_search_sq = d0_search * d0_search
@@ -376,11 +387,16 @@ def compute_tm_score(
     if not init_transforms:
         init_transforms.append((np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64)))
 
-    # Screen all initial transforms using L_min-normalized strided order-preserving monotone DP
+    # Screen all initial transforms using normalized strided order-preserving monotone DP
     stride = max(1, L_min // 80)
     A_sub = A[::stride]
     B_sub = B[::stride]
-    L_sub_min = float(min(len(A_sub), len(B_sub)))
+    if normalize == "min":
+        L_sub_norm = float(min(len(A_sub), len(B_sub)))
+    elif normalize == "avg":
+        L_sub_norm = 0.5 * float(len(A_sub) + len(B_sub))
+    else:
+        L_sub_norm = float(max(len(A_sub), len(B_sub)))
     B_sub_sq = np.sum(B_sub * B_sub, axis=1)[None, :]
     scored_seeds: list[tuple[float, np.ndarray, np.ndarray]] = []
     for R, t in init_transforms:
@@ -388,7 +404,7 @@ def compute_tm_score(
         A_sq = np.sum(A_rot * A_rot, axis=1)[:, None]
         d2 = np.maximum(0.0, A_sq + B_sub_sq - 2.0 * (A_rot @ B_sub.T))
         smat_sub = 1.0 / (1.0 + d2 / d0_search_sq)
-        proxy = _order_preserving_tm_dp_score_only(smat_sub) / L_sub_min
+        proxy = _order_preserving_tm_dp_score_only(smat_sub) / L_sub_norm
         scored_seeds.append((proxy, R, t))
 
     scored_seeds.sort(key=lambda x: x[0], reverse=True)
@@ -405,7 +421,7 @@ def compute_tm_score(
             d2 = np.maximum(0.0, A_sq + B_sq - 2.0 * (A_rot @ B.T))
             score_mat = 1.0 / (1.0 + d2 / d0_sq)
             total_s, pairs = _order_preserving_tm_dp(score_mat)
-            tm = total_s / float(L_min)
+            tm = total_s / L_norm
             best_tm = max(best_tm, tm)
             if it == 0 and d0_search_sq > d0_sq:
                 search_mat = 1.0 / (1.0 + d2 / d0_search_sq)
@@ -543,7 +559,7 @@ def audit_cross_tier_leakage(
     max_tm_score: float = 0.50,
     base_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Compute ALL cross-tier pairwise (seq_id, tm_score) across Tiers 1, 2A, 2B, and 3.
+    """Compute ALL cross-tier pairwise (seq_id, tm_score) across locked benchmark tiers.
 
     Flags any cross-tier pair with ``seq_id >= max_seq_id`` OR ``tm_score >= max_tm_score``.
     """
@@ -580,7 +596,18 @@ def audit_cross_tier_leakage(
                     coords_b, seq_b = extracted[(t_b, eb.target_id)]
                     n_pairs += 1
                     sid = compute_sequence_identity(seq_a, seq_b)
-                    tm = compute_tm_score(coords_a, coords_b, seq_a=seq_a, seq_b=seq_b)
+                    tm_min = compute_tm_score(
+                        coords_a, coords_b, seq_a=seq_a, seq_b=seq_b, normalize="min"
+                    )
+                    tm_avg = compute_tm_score(
+                        coords_a, coords_b, seq_a=seq_a, seq_b=seq_b, normalize="avg"
+                    )
+                    l_a, l_b = len(coords_a), len(coords_b)
+                    len_ratio = float(min(l_a, l_b)) / float(max(1, max(l_a, l_b)))
+                    tm_violation = (tm_avg >= max_tm_score) or (
+                        tm_min >= max_tm_score and len_ratio >= 0.50
+                    )
+                    tm_eff = tm_min if len_ratio >= 0.50 else tm_avg
 
                     if sid > max_sid:
                         max_sid = sid
@@ -590,20 +617,26 @@ def audit_cross_tier_leakage(
                             "tier_b": t_b,
                             "target_b": eb.target_id,
                             "seq_id": round(sid, 4),
-                            "tm_score": round(tm, 4),
+                            "tm_score": round(tm_eff, 4),
+                            "tm_min": round(tm_min, 4),
+                            "tm_avg": round(tm_avg, 4),
+                            "len_ratio": round(len_ratio, 4),
                         }
-                    if tm > max_tm:
-                        max_tm = tm
+                    if tm_eff > max_tm:
+                        max_tm = tm_eff
                         max_tm_pair = {
                             "tier_a": t_a,
                             "target_a": ea.target_id,
                             "tier_b": t_b,
                             "target_b": eb.target_id,
                             "seq_id": round(sid, 4),
-                            "tm_score": round(tm, 4),
+                            "tm_score": round(tm_eff, 4),
+                            "tm_min": round(tm_min, 4),
+                            "tm_avg": round(tm_avg, 4),
+                            "len_ratio": round(len_ratio, 4),
                         }
 
-                    if sid >= max_seq_id or tm >= max_tm_score:
+                    if sid >= max_seq_id or tm_violation:
                         violations.append(
                             {
                                 "tier_a": t_a,
@@ -611,10 +644,13 @@ def audit_cross_tier_leakage(
                                 "tier_b": t_b,
                                 "target_b": eb.target_id,
                                 "seq_id": round(sid, 4),
-                                "tm_score": round(tm, 4),
+                                "tm_score": round(tm_eff, 4),
+                                "tm_min": round(tm_min, 4),
+                                "tm_avg": round(tm_avg, 4),
+                                "len_ratio": round(len_ratio, 4),
                                 "reason": (
                                     "both"
-                                    if (sid >= max_seq_id and tm >= max_tm_score)
+                                    if (sid >= max_seq_id and tm_violation)
                                     else ("seq_id" if sid >= max_seq_id else "tm_score")
                                 ),
                             }

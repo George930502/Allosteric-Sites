@@ -661,7 +661,7 @@ def evaluate_strict_and_gate(
     max_stratum_regression: float = 0.03,
     enforce_stratum_guard: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate the Strict AND superiority gate with blocking IPW stratum guard (§6.3, v0.3.0).
+    """Evaluate the Strict AND superiority gate with blocking IPW stratum guard (§6.3, Protocol v3.2).
 
     A superiority claim passes ONLY IF ALL core conditions hold simultaneously:
     1. ``p_holm < alpha``
@@ -912,7 +912,7 @@ def evaluate_neutral_superiority_gate(
     n_resamples: int = 4000,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Prevalence-neutral superiority gate combining PR-AUC, AUROC co-gate, and OLS check (v0.3.0).
+    """Prevalence-neutral superiority gate combining PR-AUC, AUROC co-gate, and OLS check (Protocol v3.2).
 
     Passes ONLY IF ALL THREE hold simultaneously:
     1. ``evaluate_strict_and_gate`` on ``PR-AUC`` passes (including blocking stratum guard)

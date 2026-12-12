@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.table import Table
 
 from evalpipe.compare import compare_runs, render_comparison_rich_table
+from evalpipe.contract import BenchmarkTier
 from evalpipe.hygiene import build_structural_graph, load_and_clean_structure
 from evalpipe.manifests import verify_manifest_hashes
 from evalpipe.runner import (
@@ -126,7 +127,7 @@ def evaluate_cmd(
         ),
     ],
     tier: Annotated[
-        Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"],
+        BenchmarkTier,
         typer.Option("--tier", "-t", help="Locked benchmark tier to evaluate."),
     ] = "tier1_dev",
     mode: Annotated[
@@ -141,19 +142,19 @@ def evaluate_cmd(
         int,
         typer.Option("--seed", help="Deterministic random seed."),
     ] = 42,
+    timeout_sec: Annotated[
+        float,
+        typer.Option("--timeout-sec", help="Uniform per-target wall-clock timeout in seconds (default 900.0)."),
+    ] = 900.0,
     verify_invariance: Annotated[
         bool,
         typer.Option("--verify-invariance", help="Run SE(3) + permutation invariance spot-check."),
-    ] = False,
-    unlock_tier2a: Annotated[
-        bool,
-        typer.Option("--unlock-tier2a", help="Explicitly unlock tier2a_checkpoint."),
     ] = False,
     confirm_one_shot_holdout: Annotated[
         bool,
         typer.Option(
             "--confirm-one-shot-holdout",
-            help="Explicitly confirm one-shot blind evaluation on tier2b_holdout.",
+            help="Explicitly confirm one-shot blind evaluation on tier2_holdout.",
         ),
     ] = False,
     unlock_tier3: Annotated[
@@ -175,8 +176,8 @@ def evaluate_cmd(
             mode=mode,
             beta=beta,
             seed=seed,
+            timeout_sec=timeout_sec,
             verify_invariance=verify_invariance,
-            unlock_tier2a=unlock_tier2a,
             confirm_one_shot_holdout=confirm_one_shot_holdout,
             unlock_tier3=unlock_tier3,
             base_dir=root,
@@ -283,6 +284,27 @@ def compare_cmd(
             help="Comma-separated target IDs or path to a JSON list / newline-delimited file to exclude.",
         ),
     ] = None,
+    taxonomy_group: Annotated[
+        str | None,
+        typer.Option(
+            "--taxonomy-group",
+            help="Filter candidates by D4 taxonomy group (all|classical|traditional_ml|deep_learning|cross_paradigm).",
+        ),
+    ] = None,
+    include_quarantined: Annotated[
+        bool,
+        typer.Option(
+            "--include-quarantined",
+            help="Include quarantined cross_paradigm rows in the main leaderboard display (still marked QUARANTINED_CROSS_PARADIGM).",
+        ),
+    ] = False,
+    holm_family_size: Annotated[
+        int | None,
+        typer.Option(
+            "--holm-family-size",
+            help="Optional explicit Holm-Bonferroni family size m (defaults to number of comparable candidates).",
+        ),
+    ] = None,
     out_md: Annotated[
         Path | None,
         typer.Option("--out-md", help="Optional Markdown leaderboard output path."),
@@ -305,6 +327,9 @@ def compare_cmd(
             candidate_paths=candidates,
             target_ids=parsed_target_ids,
             exclude_targets=parsed_exclude_targets,
+            taxonomy_group=taxonomy_group,
+            include_quarantined=include_quarantined,
+            holm_family_size=holm_family_size,
             out_md=out_md,
             out_json=out_json,
             seed=seed,
@@ -347,7 +372,7 @@ def init_solver_cmd(
 @app.command("export-inputs")
 def export_inputs_cmd(
     tier: Annotated[
-        Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"],
+        BenchmarkTier,
         typer.Option("--tier", "-t", help="Locked benchmark tier to export."),
     ] = "tier1_dev",
     output_dir: Annotated[
@@ -358,13 +383,9 @@ def export_inputs_cmd(
         float,
         typer.Option("--beta", help="Inverse temperature beta for canonical GraphBundle."),
     ] = 0.5,
-    unlock_tier2a: Annotated[
-        bool,
-        typer.Option("--unlock-tier2a", help="Explicitly unlock tier2a_checkpoint."),
-    ] = False,
     confirm_one_shot_holdout: Annotated[
         bool,
-        typer.Option("--confirm-one-shot-holdout", help="Explicitly confirm one-shot export on tier2b_holdout."),
+        typer.Option("--confirm-one-shot-holdout", help="Explicitly confirm one-shot export on tier2_holdout."),
     ] = False,
     unlock_tier3: Annotated[
         bool,
@@ -378,7 +399,6 @@ def export_inputs_cmd(
             tier=tier,
             output_dir=output_dir,
             beta=beta,
-            unlock_tier2a=unlock_tier2a,
             confirm_one_shot_holdout=confirm_one_shot_holdout,
             unlock_tier3=unlock_tier3,
             base_dir=root,
@@ -397,7 +417,7 @@ def evaluate_predictions_cmd(
         typer.Argument(help="Path to standardized predictions JSON file."),
     ],
     tier: Annotated[
-        Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"],
+        BenchmarkTier,
         typer.Option("--tier", "-t", help="Locked benchmark tier to evaluate against."),
     ] = "tier1_dev",
     mode: Annotated[
@@ -412,13 +432,9 @@ def evaluate_predictions_cmd(
         int,
         typer.Option("--seed", help="Deterministic random seed."),
     ] = 42,
-    unlock_tier2a: Annotated[
-        bool,
-        typer.Option("--unlock-tier2a", help="Explicitly unlock tier2a_checkpoint."),
-    ] = False,
     confirm_one_shot_holdout: Annotated[
         bool,
-        typer.Option("--confirm-one-shot-holdout", help="Explicitly confirm one-shot evaluation on tier2b_holdout."),
+        typer.Option("--confirm-one-shot-holdout", help="Explicitly confirm one-shot evaluation on tier2_holdout."),
     ] = False,
     unlock_tier3: Annotated[
         bool,
@@ -438,7 +454,6 @@ def evaluate_predictions_cmd(
             mode=mode,
             beta=beta,
             seed=seed,
-            unlock_tier2a=unlock_tier2a,
             confirm_one_shot_holdout=confirm_one_shot_holdout,
             unlock_tier3=unlock_tier3,
             base_dir=root,

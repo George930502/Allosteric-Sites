@@ -991,7 +991,13 @@ def load_and_clean_structure(
     heavy_atoms_by_idx: list[list[tuple[str, str, np.ndarray]]] = [
         entry["heavy_atoms"] for _, entry in ordered_items
     ]
-    rsasa_array = compute_rsasa(comps, heavy_atoms_by_idx)
+    # Protocol v3.2 (F-RT-07): heavy-atom rSASA is physically undefined on Tier R3
+    # (C-alpha-only / low-res EM); zeroing rsasa_array prevents C-alpha-sphere rSASA
+    # hallucination and forces burial-safe C-alpha neighbor masking in projection.
+    if resolution_tier == ResolutionTier.R3:
+        rsasa_array = np.zeros(n_res, dtype=np.float64)
+    else:
+        rsasa_array = compute_rsasa(comps, heavy_atoms_by_idx)
 
     # Build preliminary ResidueInfo list and attach canonical SIFTS/NW mapping
     prelim_residues: list[ResidueInfo] = []
@@ -1362,7 +1368,7 @@ def compute_preprocessing_covariates(
     entry_notes: str | None = None,
     homolog_cluster: str | None = None,
 ) -> dict[str, Any]:
-    """Compute structural preprocessing & confounding covariates for a cleaned apo structure (v0.3.0).
+    """Compute structural preprocessing & confounding covariates for a cleaned apo structure (Protocol v3.2).
 
     Detects assembly truncation, stripped metals/cofactors, apo organic cosolvents vs.
     inorganic ions within 4.5 Å of the allosteric pocket, chain breaks and proximity
@@ -1486,7 +1492,7 @@ def downgrade_structure_to_r3_synthetic(
     *,
     beta: float = 0.5,
 ) -> tuple[CleanedStructure, GraphBundle]:
-    """Downgrade an R1/R2 CleanedStructure to a synthetic Cα-only Tier R3 structure and graph (v0.3.0).
+    """Downgrade an R1/R2 CleanedStructure to a synthetic Cα-only Tier R3 structure and graph (Protocol v3.2).
 
     Enables zero-leakage synthetic ``R1 -> R3`` resolution ablations on ``tier1_dev``
     without touching Tier 3 challenge targets: strips all side-chain heavy atoms,
@@ -1502,8 +1508,10 @@ def downgrade_structure_to_r3_synthetic(
     heavy_atoms_ca_only: list[list[tuple[str, str, np.ndarray]]] = [
         [("CA", "C", ca_coords[i].copy())] for i in range(n)
     ]
-    comps = [r.comp for r in structure.residues]
-    rsasa_array = compute_rsasa(comps, heavy_atoms_ca_only)
+    # Protocol v3.2 (F-RT-07): C-alpha-sphere rSASA hallucinates 100% surface exposure
+    # (flipping 739 buried residues across tier1_dev); set rsasa_array=0.0 on Tier R3
+    # so projection relies purely on burial-safe C-alpha neighbor counts.
+    rsasa_array = np.zeros(n, dtype=np.float64)
 
     r3_residues = [
         r.model_copy(

@@ -928,12 +928,12 @@ def test_regression_f16_obrien_fleming_docstring_accuracy() -> None:
 
 
 # ---------------------------------------------------------------------------
-# v0.3.0 Scientific-Neutral Evaluation Harness & Control 2A Unit Tests
+# Protocol v3.2 Scientific-Neutral Evaluation Harness & Control 2A Unit Tests
 # ---------------------------------------------------------------------------
 
 
-def test_v030_blocking_stratum_guard_and_ipw() -> None:
-    """v0.3.0: blocking stratum guard rejects opposite-sign cancellation even with strong pooled delta."""
+def test_blocking_stratum_guard_and_ipw() -> None:
+    """Protocol v3.2: blocking stratum guard rejects opposite-sign cancellation even with strong pooled delta."""
     strata = ["preformed"] * 14 + ["cryptic"] * 6
     b = np.full(20, 0.30, dtype=float)
     # Pooled mean diff = (14 * 0.12 - 6 * 0.04) / 20 = +0.072 >= 0.03, r_rb > 0.45
@@ -976,8 +976,8 @@ def test_v030_blocking_stratum_guard_and_ipw() -> None:
     assert res_pass["ipw_mean_diff"] == pytest.approx(0.08, abs=1e-12)
 
 
-def test_v030_prevalence_covariate_ols_and_neutral_superiority_gate() -> None:
-    """v0.3.0: OLS covariate check & neutral superiority gate handle signal, null, and collinear edge cases."""
+def test_prevalence_covariate_ols_and_neutral_superiority_gate() -> None:
+    """Protocol v3.2: OLS covariate check & neutral superiority gate handle signal, null, and collinear edge cases."""
     rng = np.random.default_rng(123)
     n = 20
     pi_vals = rng.uniform(0.02, 0.15, size=n)
@@ -1031,10 +1031,10 @@ def test_v030_prevalence_covariate_ols_and_neutral_superiority_gate() -> None:
     assert ng_fail_auroc["criteria"]["pass_auroc_co_gate"] is False
 
 
-def test_v030_control2a_distance_matching_shell_null_and_role_tags(
+def test_control2a_distance_matching_shell_null_and_role_tags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """v0.3.0: Control 2A distance-matching fields, Distance-Shell Residue Null, and optional_diagnostic tags."""
+    """Protocol v3.2: Control 2A distance-matching fields, Distance-Shell Residue Null, and optional_diagnostic tags."""
     # Build synthetic spherical shell of 160 residues around ortho at origin (radius ~22 A)
     rng = np.random.default_rng(42)
     idx = np.arange(160, dtype=float) + 0.5

@@ -448,8 +448,8 @@ def test_f17_nw_iy_ix_symmetry() -> None:
     )
 
 
-def test_v030_preprocessing_covariates_and_synthetic_r1_to_r3(tmp_path: Path) -> None:
-    """Pure unit test for v0.3.0 compute_preprocessing_covariates and downgrade_structure_to_r3_synthetic."""
+def test_preprocessing_covariates_and_synthetic_r1_to_r3(tmp_path: Path) -> None:
+    """Pure unit test for Protocol v3.2 compute_preprocessing_covariates and downgrade_structure_to_r3_synthetic."""
     cif_content = """data_SYNTH
 _entry.id SYNTH
 _exptl.method 'X-RAY DIFFRACTION'

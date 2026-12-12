@@ -18,7 +18,7 @@ To guarantee fair, apples-to-apples scientific comparisons across classical phys
 | **Algorithm (`solve()`)** | **FLEXIBLE** | Any algorithm on the canonical `GraphBundle` (e.g., ENM, PRS, CTQW, heat kernel, QAOA) | Any algorithm, custom graph, external ML prior, or quantum/GPU backend |
 | **Output Contract (`SolverOutput`)** | **FIXED** | Finite per-residue `residue_scores` + optional finite `N x N` `connectivity_matrix` | Finite per-residue `residue_scores` + optional finite `N x N` `connectivity_matrix` |
 | **Projection Layer & Metrics** | **FIXED** | Size-invariant distal surface masking (`beta = 0.5`), tie-averaged `PR-AUC`, `AUROC`, `EF@5%/10%`, `max-JI@Top-5`, `Top-K (JI >= 0.25)` | Identical Projection Layer & metrics |
-| **Controls & Statistical Gate (`evalpipe compare`)** | **FIXED** | Control 1 (orthosteric leak), surface-patch Control 2A (distance-matched anti-proximity), Nulls `N1`/`N2`/`N4`, Neutral Superiority Gate | Identical controls & statistical gate (cross-track A vs. B comparisons are explicitly flagged as non-parity) |
+| **Controls & Statistical Gate (`evalpipe compare`)** | **FIXED** | Control 1 (orthosteric leak), surface-patch Control 2A (distance-matched anti-proximity), Nulls `N1`/`N2`/`N4`, Neutral Superiority Gate (Protocol v3.2, two-pass Holm-Bonferroni) | Identical controls & statistical gate (cross-track A vs. B and seeded vs. unseeded comparisons are flagged as non-parity; `cross_paradigm` hybrids are quarantined out of pure-paradigm leaderboards) |
 
 > **Schema Enforcement:** `SolverMetadata` enforces Track A parity automatically. Declaring `track="A"` with `uses_custom_graph=True` or `uses_external_ml=True` raises a Pydantic `ValidationError`.
 
@@ -53,7 +53,7 @@ Run your solver on `tier1_dev` (default safe development tier) and compare again
 # Run built-in sanity baselines first (optional, creates outputs/demo/*.json)
 make demo-eval
 
-# Evaluate your solver on tier1_dev (fast mode: ~10-25s across all 19 targets)
+# Evaluate your solver on v1.0 tier1_dev (fast mode: ~10-25s across all 25 targets)
 uv run evalpipe evaluate \
   --solver submissions/my_method/solver.py:MyMethodSolver \
   --tier tier1_dev \
@@ -104,13 +104,13 @@ uv run evalpipe compare \
 
 ## 4. Holdout Anti-Peeking & Isolation Rules
 
-1. **`tier1_dev` is the ONLY tuning tier.** `evalpipe evaluate` defaults to `--tier tier1_dev`.
-2. **Locked Tiers Refuse Accidental Execution:**
-   - `tier2a_checkpoint`: requires `--unlock-tier2a` (periodic milestone check only; never used for hyperparameter search).
-   - `tier2b_holdout`: requires `--confirm-one-shot-holdout` (strictly one-shot pre-registered final evaluation; logs git SHA, dirty status, and solver SHA-256).
-   - `tier3_challenge`: requires `--unlock-tier3` (out-of-distribution stress test).
-3. **Zero Ground-Truth Leakage:** Solvers receive only `CleanedStructure`, `GraphBundle`, `orthosteric_keys`, and `seed`—never `allosteric_residues` or holo structures.
-4. **Zero `evalpipe` Edits & One-Way Isolation:** Never edit `src/evalpipe/` or `data/benchmarks/*.json` when adding a solver. `scripts/repo_hygiene_check.py` enforces via Python AST that `src/evalpipe/` never statically imports `allostery` or `submissions`.
+1. **`tier1_dev` (`n = 25`) is the ONLY tuning tier.** `evalpipe evaluate` defaults to `--tier tier1_dev`.
+2. **Auxiliary Specificity Control (`aux_rigid_negatives`, `n = 14`):** Evaluates false-positive specificity on rigid non-allosteric proteins (not a tuning split).
+3. **Locked Holdout Tiers Refuse Accidental Execution:**
+   - `tier2_holdout` (`n = 24`): requires `--confirm-one-shot-holdout` (strictly one-shot pre-registered blind evaluation; logs git SHA, dirty status, and solver SHA-256).
+   - `tier3_challenge` (`n = 7`): requires `--unlock-tier3` (out-of-distribution stress test).
+4. **Zero Ground-Truth Leakage:** Solvers receive only `CleanedStructure`, `GraphBundle`, `orthosteric_keys`, and `seed`—never `allosteric_residues` or holo structures.
+5. **Zero `evalpipe` Edits & One-Way Isolation:** Never edit `src/evalpipe/` or `data/benchmarks/*.json` when adding a solver. `scripts/repo_hygiene_check.py` enforces via Python AST that `src/evalpipe/` never statically imports `allostery` or `submissions`.
 
 ---
 

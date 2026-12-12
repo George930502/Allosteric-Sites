@@ -1,6 +1,6 @@
 """Negative controls (Control 1, Universal Control 2A, Control 2B) and 5-Null-Model Engine (N1-N5).
 
-Implements §6.2 and §6.2B of the Hardened Evaluation Protocol v0.3.0:
+Implements §6.2 and §6.2B of Evaluation Protocol v3.2:
 - Negative Control 1: Random background (Mann-Whitney U + 10,000-draw permutation z-score)
 - Universal Negative Control 2A: Geometry-independent matched BFS surface patches
   (20 deterministic non-overlapping patches + 10,000-draw BFS permutation null,
@@ -86,7 +86,7 @@ def _compute_ortho_exclusion_mask(
 
     Masks ``ortho_indices`` directly. Applies ``ortho_buffer_A`` strictly around
     ``ortho_partner_coords`` (ligand/DNA heavy atoms) when supplied — never
-    double-buffering around ``ortho_indices`` residue atoms (Protocol v0.2.1 F-03).
+    double-buffering around ``ortho_indices`` residue atoms (Protocol v3.2 F-03).
     """
     _ = ca_dmat
     mask = np.zeros(n, dtype=bool)
@@ -326,13 +326,13 @@ def negative_control_2a_matched_surface_patches(
     n_patch_draws: int | None = None,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Universal Negative Control 2A: Geometry-independent matched surface patches (§6.2, v0.3.0).
+    """Universal Negative Control 2A: Geometry-independent matched surface patches (§6.2, Protocol v3.2).
 
     Masks orthosteric residues directly (and ``ortho_buffer_A`` strictly around
     ``ortho_partner_coords`` when provided) plus an 8.0 Å Cα buffer around ``P_allo``
     for the 20-patch matched BFS bank.
 
-    Per Decision D1 (Protocol v0.3.0):
+    Per Decision D1 (Protocol v3.2):
     - Primary Mann-Whitney U p-value: calibrated residue-level ``mwu_p_greater`` /
       ``mwu_p_two_sided`` comparing ``P_allo`` against the 20-patch bank residue union.
       ``mwu_patch_p_greater`` / ``mwu_patch_p_two_sided`` are deprecated/diagnostic-only.
@@ -457,7 +457,7 @@ def negative_control_2a_matched_surface_patches(
         u = int(rng.integers(0, m_elig))
         _add_candidate(_grow_bfs_patch_random(u, effective_k, adj, sub_dmat, rng))
 
-    # Stepped tolerance relaxation schedule (v0.3.0 F-02 fix):
+    # Stepped tolerance relaxation schedule (Protocol v3.2 F-02):
     # Preserve orthosteric-distance matching BEFORE relaxing burial or overlap.
     # Tuple: (level_name, burial_tol_frac, dist_tol_A, max_ji, min_bank_size).
     tol_schedule: list[tuple[str, float, float, float, int]] = [
@@ -594,7 +594,7 @@ def negative_control_2a_matched_surface_patches(
     mean_dist_gap_A = float(target_dist - bank_mean_dist_A)
     distance_matched_valid = bool(abs(mean_dist_gap_A) <= 3.0)
 
-    # Distance-Shell Residue Null (v0.3.0): exact zero-distance-bias residue-level Control 2A test.
+    # Distance-Shell Residue Null (Protocol v3.2): exact zero-distance-bias residue-level Control 2A test.
     # Compares P_allo directly against non-orthosteric eligible surface residues within target_dist +/- 3.0 A
     # (expanding to +/- 5.0 A only if < 20 residues, else all eligible surface).
     shell_3 = eligible_indices[np.abs(elig_dist - target_dist) <= 3.0]
@@ -668,21 +668,26 @@ def negative_control_2a_matched_surface_patches(
     z_score = float((obs_mean - null_mean) / null_sd) if null_sd > 1e-12 else 0.0
     p_emp = float((1 + int(np.sum(null_means >= obs_mean))) / (n_draws + 1))
 
-    # Contiguous surface-patch empirical permutation null (Protocol v3.1, F-H4):
-    # Samples random contiguous BFS patches of size |P_allo| from the exchangeable
-    # non-orthosteric surface pool (perm_pool_indices) so spatially autocorrelated
-    # sparse-zero pocket solvers recover nominal ~5% FPR instead of >4x over-rejection.
+    # Contiguous surface-patch empirical permutation null (Protocol v3.2 F-H4 / F-RT-08):
+    # Samples random contiguous BFS patches of size |P_allo| seeded from the distance-matched
+    # shell (|d - target_dist| <= 5.0 A when >= max(20, k_perm) residues exist, else full
+    # exchangeable non-orthosteric surface pool), making p_empirical_contiguous_patch
+    # simultaneously distance-matched AND spatially autocorrelation-calibrated.
     n_patch_null_draws = (
         max(1, min(int(n_draws), 2000)) if n_patch_draws is None else max(1, int(n_patch_draws))
     )
     pool_adj, pool_dmat = _build_surface_adjacency(perm_pool_indices, dmat, contact_cutoff_A)
+    pool_dists = dist_to_ortho[perm_pool_indices]
+    shell_seed_local = np.flatnonzero(np.abs(pool_dists - target_dist) <= 5.0)
+    if shell_seed_local.size < max(20, k_perm):
+        shell_seed_local = np.arange(m_pool, dtype=int)
     patch_rng = np.random.default_rng(seed + 2000)
     patch_null_means = np.empty(n_patch_null_draws, dtype=float)
     if k_perm >= m_pool:
         patch_null_means[:] = float(np.mean(pool_scores))
     else:
         for draw_idx in range(n_patch_null_draws):
-            u_seed = int(patch_rng.integers(0, m_pool))
+            u_seed = int(shell_seed_local[int(patch_rng.integers(0, shell_seed_local.size))])
             local_patch = _grow_bfs_patch_random(u_seed, k_perm, pool_adj, pool_dmat, patch_rng)
             patch_null_means[draw_idx] = float(np.mean(pool_scores[local_patch]))
 
@@ -712,6 +717,9 @@ def negative_control_2a_matched_surface_patches(
         "patch_null_sd": patch_null_sd,
         "patch_z_score": patch_z_score,
         "p_empirical_contiguous_patch": p_emp_contiguous,
+        "primary_p_method": "contiguous_surface_patch_permutation",
+        "p_primary": p_emp_contiguous,
+        "mwu_uncalibrated_diagnostic": True,
         "n_patch_null_draws": int(n_patch_null_draws),
         "mwu_primary_method": "residue_level",
         "mwu_p_greater": _safe_pvalue(mwu_res_gt.pvalue),
@@ -1132,7 +1140,7 @@ def null_n3_chemical_label_permutation(
     *,
     return_metadata: bool = False,
 ) -> list[np.ndarray] | dict[str, Any]:
-    """Null N3: Chemical-label ε_ij permutation across non-covalent edges (§6.2B; optional_diagnostic in v0.3.0).
+    """Null N3: Chemical-label ε_ij permutation across non-covalent edges (§6.2B; optional_diagnostic in Protocol v3.2).
 
     Keeps the contact graph and covalent backbone fixed while permuting
     non-covalent interaction energies ``ε_ij`` across non-covalent edges.

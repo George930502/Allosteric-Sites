@@ -17,6 +17,41 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from evalpipe.hygiene import CleanedStructure, GraphBundle
 from evalpipe.models import ProjectedSite, ResolutionTier
 
+TaxonomyGroup = Literal[
+    "classical",
+    "traditional_ml",
+    "deep_learning",
+    "cross_paradigm",
+    "quantum_propagator",
+    "coarse_grained",
+    "hardware_nisq",
+    "sanity_control",
+]
+
+R3Policy = Literal[
+    "native_ca",
+    "sequence_only",
+    "reconstructed_geometry",
+    "unsupported",
+]
+
+BenchmarkTier = Literal[
+    "tier1_dev",
+    "tier2_holdout",
+    "tier3_challenge",
+    "aux_rigid_negatives",
+]
+
+_PARADIGM_TO_DEFAULT_TAXONOMY: dict[str, str] = {
+    "classical_physics": "classical",
+    "ml_dl": "deep_learning",
+    "quantum_propagator": "quantum_propagator",
+    "coarse_grained": "coarse_grained",
+    "hardware_nisq": "hardware_nisq",
+    "hybrid_prior": "cross_paradigm",
+    "sanity_control": "sanity_control",
+}
+
 
 class SolverMetadata(BaseModel):
     """Immutable provenance and paradigm declaration for an allosteric solver."""
@@ -32,14 +67,29 @@ class SolverMetadata(BaseModel):
         "hybrid_prior",
         "sanity_control",
     ]
+    taxonomy_group: TaxonomyGroup
     track: Literal["A", "B", "C"]
     uses_orthosteric_seed: bool
     uses_custom_graph: bool = False
     uses_external_ml: bool = False
+    r3_policy: R3Policy = "native_ca"
+    uses_se3_canonicalization: bool = False
+    raw_native_se3_drift: float | None = None
     training_source: str | None = None
     leakage_clean_targets: list[str] | None = None
     hyperparameters: dict[str, Any] = Field(default_factory=dict)
     version: str = "0.1.0"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _infer_taxonomy_group_default(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("taxonomy_group") is None:
+            paradigm = data.get("paradigm")
+            if isinstance(paradigm, str) and paradigm in _PARADIGM_TO_DEFAULT_TAXONOMY:
+                updated = dict(data)
+                updated["taxonomy_group"] = _PARADIGM_TO_DEFAULT_TAXONOMY[paradigm]
+                return updated
+        return data
 
     @model_validator(mode="after")
     def _enforce_track_a_parity(self) -> SolverMetadata:
@@ -104,8 +154,8 @@ class EvalTaskInput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     target_id: str
-    tier: Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"]
-    stratum: Literal["preformed", "cryptic", "blind"]
+    tier: BenchmarkTier
+    stratum: Literal["preformed", "cryptic", "blind", "rigid_negative"]
     archetype: Literal[
         "compact_globular",
         "cryptic_rearranged",
@@ -143,13 +193,13 @@ class TargetEvalRecord(BaseModel):
 
     target_id: str
     tier: str
-    stratum: Literal["preformed", "cryptic", "blind"]
+    stratum: Literal["preformed", "cryptic", "blind", "rigid_negative"]
     archetype: str
     apo_pdb: str
     resolution_tier: str
     b_factor_valid: bool
     n_residues: int
-    status: Literal["ok", "failed", "blind_predicted"]
+    status: Literal["ok", "failed", "timeout", "failed_degenerate", "blind_predicted"]
     error_message: str | None = None
     runtime_sec: float = 0.0
     pr_auc: float | None = None
@@ -163,6 +213,10 @@ class TargetEvalRecord(BaseModel):
     top1_any_overlap: bool | None = None
     top3_any_overlap: bool | None = None
     top5_any_overlap: bool | None = None
+    dca_min: float | None = None
+    dcc_min: float | None = None
+    dca_hit_4a: bool | None = None
+    dcc_hit_10a: bool | None = None
     pi_p: float | None = None
     n_distal_eligible: int = 0
     n_allosteric_distal: int = 0
@@ -177,14 +231,15 @@ class TargetEvalRecord(BaseModel):
 class EvaluationRunReport(BaseModel):
     """Complete provenance-locked evaluation report for a single solver on a tier."""
 
-    harness_version: str = "0.2.1"
+    harness_version: str = "0.3.0"
     timestamp_utc: str
     git_commit_sha: str
     git_dirty: bool = False
-    tier: Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"]
+    tier: BenchmarkTier
     eval_mode: Literal["fast", "full"]
     beta: float = 0.5
     seed: int = 42
+    timeout_sec: float = 900.0
     manifest_sha256: str
     manifest_hashes: dict[str, str] = Field(default_factory=dict)
     solver_spec: str = ""
@@ -207,14 +262,23 @@ class PairwiseComparisonResult(BaseModel):
     candidate_name: str
     baseline_track: str
     candidate_track: str
+    baseline_taxonomy_group: str = ""
+    candidate_taxonomy_group: str = ""
     parity_status: Literal[
         "same_track_A",
         "same_track_B",
         "same_track_C",
         "cross_track_warning",
+        "seed_mismatch_warning",
+        "ml_vs_physics_warning",
+        "cross_paradigm_quarantined",
     ]
+    seed_parity: Literal["same_seed_regime", "seeded_vs_unseeded_warning"] = "same_seed_regime"
+    ml_parity: Literal["same_ml_regime", "ml_vs_physics_cross_paradigm"] = "same_ml_regime"
     parity_comparable: bool
     n_paired_targets: int
+    n_family_tests: int = 1
+    underpowered_subset_warning: bool = False
     mean_pr_auc_baseline: float
     mean_pr_auc_candidate: float
     delta_pr_auc: float
@@ -225,7 +289,12 @@ class PairwiseComparisonResult(BaseModel):
     mean_max_ji_top5_candidate: float
     delta_max_ji_top5: float
     neutral_superiority_gate: dict[str, Any]
-    verdict: Literal["SUPERIOR", "NOT_SUPERIOR", "CROSS_TRACK_UNCOMPARABLE"]
+    verdict: Literal[
+        "SUPERIOR",
+        "NOT_SUPERIOR",
+        "CROSS_TRACK_UNCOMPARABLE",
+        "QUARANTINED_CROSS_PARADIGM",
+    ]
     stratum_summary: dict[str, dict[str, Any]] = Field(default_factory=dict)
     covariate_summary: dict[str, dict[str, Any]] = Field(default_factory=dict)
     cluster_collapsed_summary: dict[str, Any] = Field(default_factory=dict)
@@ -234,13 +303,15 @@ class PairwiseComparisonResult(BaseModel):
 class ComparisonReport(BaseModel):
     """Multi-solver paired leaderboard and neutral superiority comparison report."""
 
-    harness_version: str = "0.2.1"
+    harness_version: str = "0.3.0"
     timestamp_utc: str
     tier: str
     eval_mode: str
     manifest_sha256: str
     baseline_path: str
     candidate_paths: list[str]
+    taxonomy_group_filter: str | None = None
     target_subset_applied: dict[str, Any] | None = None
     leaderboard: list[dict[str, Any]] = Field(default_factory=list)
+    quarantined_leaderboard: list[dict[str, Any]] = Field(default_factory=list)
     comparisons: list[PairwiseComparisonResult] = Field(default_factory=list)

@@ -2,7 +2,7 @@ blank_issues_enabled: false
 contact_links:
   - name: Evaluation Protocol & Benchmark Design
     url: https://github.com/George930502/Allosteric-Sites/blob/main/docs/protocol/evaluation_protocol.md
-    about: Read the locked evalpipe Protocol v3.1 specification before opening an issue.
+    about: Read the locked evalpipe 0.3.0 / Protocol v3.2 specification before opening an issue.
   - name: Contributing & Solver Sandbox Guide
     url: https://github.com/George930502/Allosteric-Sites/blob/main/CONTRIBUTING.md
     about: Onboarding, PR rules, Day-1 fidelity gate, and local CI checks.

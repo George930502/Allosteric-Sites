@@ -44,8 +44,13 @@ class BenchmarkEntry(BaseModel):
     """Single apo/holo benchmark target or scientific control entry."""
 
     target_id: str
-    tier: Literal["tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"]
-    stratum: Literal["preformed", "cryptic", "blind"]
+    tier: Literal[
+        "tier1_dev",
+        "tier2_holdout",
+        "tier3_challenge",
+        "aux_rigid_negatives",
+    ]
+    stratum: Literal["preformed", "cryptic", "blind", "rigid_negative"]
     archetype: Literal[
         "compact_globular",
         "cryptic_rearranged",
@@ -65,6 +70,10 @@ class BenchmarkEntry(BaseModel):
     orthosteric_residues: list[str]
     allosteric_residues: list[str]
     allosteric_residues_distal: list[str] | None = None
+    allosteric_sites: list[list[str]] | None = None
+    known_secondary_allosteric_residues: list[str] = Field(default_factory=list)
+    modulator_class: Literal["synthetic_drug_like", "endogenous_metabolite"] | None = None
+    homolog_cluster: str | None = None
     pocket_rmsd_A: float | None = None
     n_residues_apo: int
     is_control: bool = False
@@ -76,7 +85,7 @@ class TierManifest(BaseModel):
     """Locked benchmark tier manifest."""
 
     tier: str
-    version: str = "2.0"
+    version: str = "1.0"
     created_utc: str
     n_entries: int
     entries: list[BenchmarkEntry]

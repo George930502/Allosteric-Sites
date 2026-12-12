@@ -1,5 +1,5 @@
 name: Solver Proposal
-description: Propose a new classical, ML/DL, quantum, or hybrid allosteric site discovery solver
+description: Propose a new classical, traditional ML, deep learning, quantum, or hybrid allosteric site discovery solver
 title: "[Solver]: "
 labels: ["enhancement", "solver"]
 body:
@@ -18,18 +18,20 @@ body:
   - type: dropdown
     id: track
     attributes:
-      label: Evaluation Track
+      label: Evaluation Track & Paradigm
       options:
         - "Track A (Strict Canonical GraphBundle Parity: uses_custom_graph=False, uses_external_ml=False)"
-        - "Track B-Physics (Custom Graph / 3D Physics Representation: uses_external_ml=False)"
-        - "Track B-ML (Supervised ML / DL Model: uses_external_ml=True)"
+        - "Track B-Physics (Custom Graph / 3D Physics Representation: classical / quantum, uses_external_ml=False)"
+        - "Track B-ML (Traditional ML Pocket/Tabular Model: src/allostery/ml/, uses_external_ml=True)"
+        - "Track B-DL (Deep Learning GNN / PLM / 3D-CNN Model: src/allostery/dl/, uses_external_ml=True)"
+        - "Track B-Hybrid (Cross-Paradigm / Hybrid Model: src/allostery/hybrid/, quarantined from pure-paradigm leaderboards)"
     validations:
       required: true
   - type: textarea
     id: hypothesis
     attributes:
       label: Scientific Hypothesis & Literature Grounding
-      description: State the biophysical mechanism, primary paper(s) (cite keys in `docs/references.bib` if present), and why it should improve on current `tier1_dev` ceilings.
+      description: State the biophysical mechanism, primary paper(s) (cite keys in `docs/references.bib` if present), and why it should improve on current `v1.0` `tier1_dev` (`n = 25`) ceilings under Protocol v3.2.
     validations:
       required: true
   - type: textarea
@@ -44,7 +46,7 @@ body:
     attributes:
       label: Protocol & Governance Compliance
       options:
-        - label: Development and tuning will occur strictly on `tier1_dev` (zero holdout peeking).
+        - label: Development and tuning will occur strictly on `v1.0` `tier1_dev` (zero holdout peeking into `tier2_holdout` or `tier3_challenge`).
           required: true
         - label: Any external binaries or heavy weights will stay in gitignored `.tools/` or `outputs/`, and unit tests will remain structure-free for `make check-ci`.
           required: true

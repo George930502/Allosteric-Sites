@@ -54,5 +54,5 @@ body:
       options:
         - label: I ran `make check-ci` locally and included any relevant error output above.
           required: false
-        - label: I confirmed this report does not leak any holdout (`tier2b_holdout`) ground-truth details.
+        - label: I confirmed this report does not leak any holdout (`tier2_holdout` or `tier3_challenge`) ground-truth details.
           required: true

@@ -14,10 +14,15 @@ from evalpipe.contract import (
     ComparisonReport,
     EvaluationRunReport,
     PairwiseComparisonResult,
+    SolverMetadata,
     TargetEvalRecord,
 )
 from evalpipe.runner import HARNESS_VERSION
-from evalpipe.stats import evaluate_neutral_superiority_gate
+from evalpipe.stats import (
+    evaluate_neutral_superiority_gate,
+    holm_bonferroni,
+    paired_wilcoxon_signed_rank,
+)
 
 
 def _load_run_report(path: str | Path) -> EvaluationRunReport:
@@ -32,8 +37,10 @@ def _extract_paired_records(
     candidate: EvaluationRunReport,
 ) -> list[tuple[TargetEvalRecord, TargetEvalRecord]]:
     """Align non-blind target records by ``target_id`` in baseline order."""
-    base_non_blind = [r for r in baseline.records if r.stratum != "blind"]
-    cand_by_id = {r.target_id: r for r in candidate.records if r.stratum != "blind"}
+    base_non_blind = [r for r in baseline.records if r.stratum not in ("blind", "rigid_negative")]
+    cand_by_id = {
+        r.target_id: r for r in candidate.records if r.stratum not in ("blind", "rigid_negative")
+    }
 
     base_ids = [r.target_id for r in base_non_blind]
     if set(base_ids) != set(cand_by_id.keys()):
@@ -82,36 +89,27 @@ def _pair_subset_summary(
     }
 
 
-def _cluster_collapsed_paired_comparison(
+def _collapse_pairs_by_cluster_stratum(
     pairs: list[tuple[TargetEvalRecord, TargetEvalRecord]],
-    *,
-    n_resamples: int,
-    seed: int,
-) -> dict[str, Any]:
-    """Protocol v3.1 (F-H4): Family-cluster-collapsed paired comparison (N_eff=16 on tier1_dev)."""
-    if not pairs:
-        return {
-            "n_clusters": 0,
-            "n_paired_targets": 0,
-            "multi_member_clusters": {},
-            "mean_pr_auc_baseline": None,
-            "mean_pr_auc_candidate": None,
-            "delta_pr_auc": None,
-            "mean_auroc_baseline": None,
-            "mean_auroc_candidate": None,
-            "delta_auroc": None,
-            "mean_max_ji_top5_baseline": None,
-            "mean_max_ji_top5_candidate": None,
-            "delta_max_ji_top5": None,
-            "top5_hit_rate_baseline": None,
-            "top5_hit_rate_candidate": None,
-            "delta_top5_hit_rate": None,
-            "neutral_superiority_gate": None,
-        }
-
+) -> tuple[
+    dict[str, list[tuple[TargetEvalRecord, TargetEvalRecord]]],
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    list[str],
+]:
+    """Protocol v3.2 (F-RT-03): Collapse pairs by ``(homolog_cluster, stratum)`` for strict stratum purity."""
     clusters: dict[str, list[tuple[TargetEvalRecord, TargetEvalRecord]]] = {}
     for b, c in pairs:
-        cid = str(b.covariates.get("homolog_cluster") or b.target_id)
+        base_cid = str(b.covariates.get("homolog_cluster") or b.target_id)
+        cid = f"{base_cid}::{b.stratum}"
         clusters.setdefault(cid, []).append((b, c))
 
     c_pr_b: list[float] = []
@@ -126,7 +124,8 @@ def _cluster_collapsed_paired_comparison(
     c_ndist: list[float] = []
     c_strata: list[str] = []
 
-    for members in clusters.values():
+    for cid in sorted(clusters.keys()):
+        members = clusters[cid]
         c_pr_b.append(float(np.mean([float(b.pr_auc or 0.0) for b, _ in members])))
         c_pr_c.append(float(np.mean([float(c.pr_auc or 0.0) for _, c in members])))
         c_au_b.append(
@@ -152,14 +151,65 @@ def _cluster_collapsed_paired_comparison(
         c_ndist.append(float(np.mean([float(max(1, b.n_distal_eligible)) for b, _ in members])))
         c_strata.append(members[0][0].stratum)
 
-    pr_b_arr = np.asarray(c_pr_b, dtype=np.float64)
-    pr_c_arr = np.asarray(c_pr_c, dtype=np.float64)
-    au_b_arr = np.asarray(c_au_b, dtype=np.float64)
-    au_c_arr = np.asarray(c_au_c, dtype=np.float64)
-    ji_b_arr = np.asarray(c_ji_b, dtype=np.float64)
-    ji_c_arr = np.asarray(c_ji_c, dtype=np.float64)
-    hit_b_arr = np.asarray(c_hit_b, dtype=np.float64)
-    hit_c_arr = np.asarray(c_hit_c, dtype=np.float64)
+    return (
+        clusters,
+        np.asarray(c_pr_b, dtype=np.float64),
+        np.asarray(c_pr_c, dtype=np.float64),
+        np.asarray(c_au_b, dtype=np.float64),
+        np.asarray(c_au_c, dtype=np.float64),
+        np.asarray(c_ji_b, dtype=np.float64),
+        np.asarray(c_ji_c, dtype=np.float64),
+        np.asarray(c_hit_b, dtype=np.float64),
+        np.asarray(c_hit_c, dtype=np.float64),
+        np.asarray(c_pi, dtype=np.float64),
+        np.asarray(c_ndist, dtype=np.float64),
+        c_strata,
+    )
+
+
+def _cluster_collapsed_paired_comparison(
+    pairs: list[tuple[TargetEvalRecord, TargetEvalRecord]],
+    *,
+    n_resamples: int,
+    seed: int,
+    p_holm_pr_auc: float | None = None,
+    p_holm_auroc: float | None = None,
+) -> dict[str, Any]:
+    """Protocol v3.2 (F-RT-01/F-RT-03): Stratum-pure family-cluster-collapsed paired comparison with Holm-Bonferroni."""
+    if not pairs:
+        return {
+            "n_clusters": 0,
+            "n_paired_targets": 0,
+            "multi_member_clusters": {},
+            "mean_pr_auc_baseline": None,
+            "mean_pr_auc_candidate": None,
+            "delta_pr_auc": None,
+            "mean_auroc_baseline": None,
+            "mean_auroc_candidate": None,
+            "delta_auroc": None,
+            "mean_max_ji_top5_baseline": None,
+            "mean_max_ji_top5_candidate": None,
+            "delta_max_ji_top5": None,
+            "top5_hit_rate_baseline": None,
+            "top5_hit_rate_candidate": None,
+            "delta_top5_hit_rate": None,
+            "neutral_superiority_gate": None,
+        }
+
+    (
+        clusters,
+        pr_b_arr,
+        pr_c_arr,
+        au_b_arr,
+        au_c_arr,
+        ji_b_arr,
+        ji_c_arr,
+        hit_b_arr,
+        hit_c_arr,
+        pi_arr,
+        ndist_arr,
+        c_strata,
+    ) = _collapse_pairs_by_cluster_stratum(pairs)
 
     gate_collapsed = (
         evaluate_neutral_superiority_gate(
@@ -167,9 +217,11 @@ def _cluster_collapsed_paired_comparison(
             pr_b_arr,
             au_c_arr,
             au_b_arr,
-            np.asarray(c_pi, dtype=np.float64),
-            np.asarray(c_ndist, dtype=np.float64),
+            pi_arr,
+            ndist_arr,
             strata=c_strata,
+            p_holm_pr_auc=p_holm_pr_auc,
+            p_holm_auroc=p_holm_auroc,
             n_resamples=n_resamples,
             seed=seed,
         )
@@ -236,16 +288,57 @@ def _records_subset_rates(recs: list[TargetEvalRecord]) -> dict[str, Any]:
 
 
 def _track_parity(
-    base_track: str,
-    cand_track: str,
-) -> tuple[Literal["same_track_A", "same_track_B", "same_track_C", "cross_track_warning"], bool]:
-    if base_track == cand_track:
-        if base_track == "A":
-            return "same_track_A", True
-        if base_track == "B":
-            return "same_track_B", True
-        return "same_track_C", True
-    return "cross_track_warning", False
+    base_meta: SolverMetadata,
+    cand_meta: SolverMetadata,
+) -> tuple[
+    Literal[
+        "same_track_A",
+        "same_track_B",
+        "same_track_C",
+        "cross_track_warning",
+        "seed_mismatch_warning",
+        "ml_vs_physics_warning",
+        "cross_paradigm_quarantined",
+    ],
+    bool,
+    Literal["same_seed_regime", "seeded_vs_unseeded_warning"],
+    Literal["same_ml_regime", "ml_vs_physics_cross_paradigm"],
+]:
+    """Evaluate track, orthosteric-seed, ML, and D4 cross-paradigm quarantine parity."""
+    seed_parity: Literal["same_seed_regime", "seeded_vs_unseeded_warning"] = (
+        "same_seed_regime"
+        if base_meta.uses_orthosteric_seed == cand_meta.uses_orthosteric_seed
+        else "seeded_vs_unseeded_warning"
+    )
+    ml_parity: Literal["same_ml_regime", "ml_vs_physics_cross_paradigm"] = (
+        "same_ml_regime"
+        if base_meta.uses_external_ml == cand_meta.uses_external_ml
+        else "ml_vs_physics_cross_paradigm"
+    )
+    if cand_meta.taxonomy_group == "cross_paradigm" and base_meta.taxonomy_group != "cross_paradigm":
+        return "cross_paradigm_quarantined", False, seed_parity, ml_parity
+    if base_meta.track != cand_meta.track:
+        return "cross_track_warning", False, seed_parity, ml_parity
+    if seed_parity != "same_seed_regime":
+        return "seed_mismatch_warning", False, seed_parity, ml_parity
+    if base_meta.track == "A":
+        return "same_track_A", True, seed_parity, ml_parity
+    if base_meta.track == "B":
+        return "same_track_B", True, seed_parity, ml_parity
+    return "same_track_C", True, seed_parity, ml_parity
+
+
+def _apply_holm_with_family_size(
+    raw_p_values: Sequence[float],
+    family_size: int | None = None,
+) -> list[float]:
+    """Compute step-down Holm-Bonferroni adjusted p-values for an explicit family size m."""
+    if not raw_p_values:
+        return []
+    m_eff = max(len(raw_p_values), int(family_size)) if family_size is not None else len(raw_p_values)
+    padded = list(raw_p_values) + [1.0] * (m_eff - len(raw_p_values))
+    adj = holm_bonferroni(padded)
+    return [float(adj[i]) for i in range(len(raw_p_values))]
 
 
 def compare_runs(
@@ -254,6 +347,9 @@ def compare_runs(
     *,
     target_ids: Sequence[str] | None = None,
     exclude_targets: Sequence[str] | None = None,
+    taxonomy_group: str | None = None,
+    include_quarantined: bool = False,
+    holm_family_size: int | None = None,
     out_md: str | Path | None = None,
     out_json: str | Path | None = None,
     n_resamples: int = 2000,
@@ -261,13 +357,15 @@ def compare_runs(
 ) -> ComparisonReport:
     """Compare one or more candidate ``EvaluationRunReport`` JSONs against a baseline.
 
-    Enforces:
-    1. Hard fairness guard: ``tier``, ``manifest_sha256``, and ``eval_mode`` MUST match.
-    2. Track parity guard: comparing Track B against Track A sets
-       ``parity_status="cross_track_warning"``, ``parity_comparable=False``, and blocks
-       a parity superiority verdict.
-    3. Prevalence-neutral superiority gate (``PR-AUC`` Strict AND + blocking stratum guard
-       + 50/50 IPW + ``AUROC`` co-gate + ``log(pi_p)``/``log(N_dist)`` OLS).
+    Enforces (Protocol v3.2):
+    1. Hard fairness guard: ``tier``, ``manifest_sha256``, ``eval_mode``, and ``beta`` MUST match.
+    2. Track, seed, and D4 taxonomy quarantine guard: cross-track and seeded-vs-unseeded
+       comparisons block superiority; ``cross_paradigm`` hybrids are quarantined out of
+       pure-paradigm leaderboards into ``quarantined_leaderboard``.
+    3. Two-pass Holm-Bonferroni multiplicity correction across all comparable candidates
+       in BOTH primary and family-cluster-collapsed comparisons (``F-RT-01``).
+    4. Stratum-pure ``(homolog_cluster, stratum)`` collapsing (``F-RT-03``) and
+       order-invariant BCa bootstrap seeding (``F-RT-14``).
     """
     if not candidate_paths:
         raise ValueError("candidate_paths must contain at least one candidate run report.")
@@ -293,9 +391,23 @@ def compare_runs(
                 f"Fairness mismatch: baseline eval_mode='{baseline.eval_mode}' != "
                 f"candidate eval_mode='{cand.eval_mode}' ({cand_p})."
             )
+        if abs(float(cand.beta) - float(baseline.beta)) > 1e-9:
+            raise ValueError(
+                f"Fairness mismatch: baseline beta={baseline.beta} != candidate beta={cand.beta} ({cand_p})."
+            )
+
+    # Optional D4 taxonomy_group filtering
+    if taxonomy_group is not None and taxonomy_group != "all":
+        filtered = [
+            (p, c)
+            for p, c in zip(cand_ps, candidates, strict=True)
+            if c.solver_metadata.taxonomy_group == taxonomy_group
+        ]
+        cand_ps = [p for p, _ in filtered]
+        candidates = [c for _, c in filtered]
 
     subset_active = (target_ids is not None) or (exclude_targets is not None)
-    base_non_blind = [r for r in baseline.records if r.stratum != "blind"]
+    base_non_blind = [r for r in baseline.records if r.stratum not in ("blind", "rigid_negative")]
     selected_id_set: set[str] | None = None
     target_subset_applied: dict[str, Any] | None = None
     selected_base_records = base_non_blind
@@ -351,6 +463,7 @@ def compare_runs(
             "solver_name": base_meta.solver_name,
             "family": base_meta.family,
             "paradigm": base_meta.paradigm,
+            "taxonomy_group": base_meta.taxonomy_group,
             "track": base_meta.track,
             "track_label": _format_track_label(
                 base_meta.track, base_meta.uses_external_ml, base_meta.paradigm
@@ -372,8 +485,18 @@ def compare_runs(
             "verdict": "BASELINE",
         }
     ]
+    quarantined_leaderboard: list[dict[str, Any]] = []
 
-    comparisons: list[PairwiseComparisonResult] = []
+    # Pass 1 (Protocol v3.2 F-RT-01): Extract paired arrays, parity, and raw Wilcoxon
+    # p-values across ALL comparable candidates so true Holm-Bonferroni correction is
+    # applied identically to both primary and cluster-collapsed comparisons.
+    prepared: list[dict[str, Any]] = []
+    comparable_indices: list[int] = []
+    raw_pr_pvals: list[float] = []
+    raw_au_pvals: list[float] = []
+    cc_raw_pr_pvals: list[float] = []
+    cc_raw_au_pvals: list[float] = []
+
     for idx, cand in enumerate(candidates):
         pairs = _extract_paired_records(baseline, cand)
         if selected_id_set is not None:
@@ -403,6 +526,96 @@ def compare_runs(
         )
         strata = [b.stratum for b, _ in pairs]
 
+        parity_status, parity_comparable, seed_parity, ml_parity = _track_parity(
+            baseline.solver_metadata,
+            cand.solver_metadata,
+        )
+        w_pr_raw = float(paired_wilcoxon_signed_rank(pr_cand, pr_base)["p_two_sided"])
+        w_au_raw = float(paired_wilcoxon_signed_rank(au_cand, au_base)["p_two_sided"])
+
+        cc_tuple = _collapse_pairs_by_cluster_stratum(pairs)
+        cc_clusters = cc_tuple[0]
+        if len(cc_clusters) >= 2:
+            cc_w_pr_raw = float(paired_wilcoxon_signed_rank(cc_tuple[2], cc_tuple[1])["p_two_sided"])
+            cc_w_au_raw = float(paired_wilcoxon_signed_rank(cc_tuple[4], cc_tuple[3])["p_two_sided"])
+        else:
+            cc_w_pr_raw = 1.0
+            cc_w_au_raw = 1.0
+
+        if parity_comparable:
+            comparable_indices.append(idx)
+            raw_pr_pvals.append(w_pr_raw)
+            raw_au_pvals.append(w_au_raw)
+            cc_raw_pr_pvals.append(cc_w_pr_raw)
+            cc_raw_au_pvals.append(cc_w_au_raw)
+
+        prepared.append(
+            {
+                "cand": cand,
+                "pairs": pairs,
+                "pr_base": pr_base,
+                "pr_cand": pr_cand,
+                "au_base": au_base,
+                "au_cand": au_cand,
+                "ji_base": ji_base,
+                "ji_cand": ji_cand,
+                "pi_vals": pi_vals,
+                "n_dist_vals": n_dist_vals,
+                "strata": strata,
+                "parity_status": parity_status,
+                "parity_comparable": parity_comparable,
+                "seed_parity": seed_parity,
+                "ml_parity": ml_parity,
+                "w_pr_raw": w_pr_raw,
+                "w_au_raw": w_au_raw,
+                "cc_w_pr_raw": cc_w_pr_raw,
+                "cc_w_au_raw": cc_w_au_raw,
+            }
+        )
+
+    n_family_tests = (
+        max(len(comparable_indices), int(holm_family_size))
+        if holm_family_size is not None
+        else max(1, len(comparable_indices))
+    )
+    adj_pr_list = _apply_holm_with_family_size(raw_pr_pvals, family_size=holm_family_size)
+    adj_au_list = _apply_holm_with_family_size(raw_au_pvals, family_size=holm_family_size)
+    cc_adj_pr_list = _apply_holm_with_family_size(cc_raw_pr_pvals, family_size=holm_family_size)
+    cc_adj_au_list = _apply_holm_with_family_size(cc_raw_au_pvals, family_size=holm_family_size)
+    comp_idx_to_pos = {c_idx: pos for pos, c_idx in enumerate(comparable_indices)}
+
+    # Pass 2: Evaluate gates with exact Holm-Bonferroni p-values & order-invariant seeds.
+    comparisons: list[PairwiseComparisonResult] = []
+    for idx, item in enumerate(prepared):
+        cand: EvaluationRunReport = item["cand"]
+        pairs = item["pairs"]
+        pr_base = item["pr_base"]
+        pr_cand = item["pr_cand"]
+        au_base = item["au_base"]
+        au_cand = item["au_cand"]
+        ji_base = item["ji_base"]
+        ji_cand = item["ji_cand"]
+        pi_vals = item["pi_vals"]
+        n_dist_vals = item["n_dist_vals"]
+        strata = item["strata"]
+        parity_status = item["parity_status"]
+        parity_comparable = item["parity_comparable"]
+        seed_parity = item["seed_parity"]
+        ml_parity = item["ml_parity"]
+
+        if idx in comp_idx_to_pos:
+            pos = comp_idx_to_pos[idx]
+            p_holm_pr = adj_pr_list[pos]
+            p_holm_au = adj_au_list[pos]
+            cc_p_holm_pr = cc_adj_pr_list[pos]
+            cc_p_holm_au = cc_adj_au_list[pos]
+        else:
+            p_holm_pr = item["w_pr_raw"]
+            p_holm_au = item["w_au_raw"]
+            cc_p_holm_pr = item["cc_w_pr_raw"]
+            cc_p_holm_au = item["cc_w_au_raw"]
+
+        # Protocol v3.2 (F-RT-14): Use fixed seed independent of CLI argument index.
         gate = evaluate_neutral_superiority_gate(
             pr_cand,
             pr_base,
@@ -411,21 +624,30 @@ def compare_runs(
             pi_vals,
             n_dist_vals,
             strata=strata,
+            p_holm_pr_auc=p_holm_pr,
+            p_holm_auroc=p_holm_au,
             n_resamples=n_resamples,
-            seed=seed + idx * 1000,
+            seed=seed,
         )
 
-        parity_status, parity_comparable = _track_parity(
-            baseline.solver_metadata.track,
-            cand.solver_metadata.track,
-        )
-        verdict: Literal["SUPERIOR", "NOT_SUPERIOR", "CROSS_TRACK_UNCOMPARABLE"]
-        if not parity_comparable:
+        verdict: Literal[
+            "SUPERIOR",
+            "NOT_SUPERIOR",
+            "CROSS_TRACK_UNCOMPARABLE",
+            "QUARANTINED_CROSS_PARADIGM",
+        ]
+        if parity_status == "cross_paradigm_quarantined":
+            verdict = "QUARANTINED_CROSS_PARADIGM"
+        elif not parity_comparable:
             verdict = "CROSS_TRACK_UNCOMPARABLE"
         elif gate["passed"]:
             verdict = "SUPERIOR"
         else:
             verdict = "NOT_SUPERIOR"
+
+        stratum_counts = {s: strata.count(s) for s in set(strata)}
+        min_stratum_n = min(stratum_counts.values()) if stratum_counts else 0
+        underpowered_warning = bool(len(pairs) < 10 or min_stratum_n < 3)
 
         stratum_summary = {
             "preformed": _pair_subset_summary([p for p in pairs if p[0].stratum == "preformed"]),
@@ -448,7 +670,9 @@ def compare_runs(
         cluster_collapsed_summary = _cluster_collapsed_paired_comparison(
             pairs,
             n_resamples=n_resamples,
-            seed=seed + idx * 1000 + 500,
+            seed=seed + 500,
+            p_holm_pr_auc=cc_p_holm_pr,
+            p_holm_auroc=cc_p_holm_au,
         )
 
         comp = PairwiseComparisonResult(
@@ -456,9 +680,15 @@ def compare_runs(
             candidate_name=cand.solver_metadata.solver_name,
             baseline_track=baseline.solver_metadata.track,
             candidate_track=cand.solver_metadata.track,
+            baseline_taxonomy_group=baseline.solver_metadata.taxonomy_group,
+            candidate_taxonomy_group=cand.solver_metadata.taxonomy_group,
             parity_status=parity_status,
+            seed_parity=seed_parity,
+            ml_parity=ml_parity,
             parity_comparable=parity_comparable,
             n_paired_targets=len(pairs),
+            n_family_tests=n_family_tests,
+            underpowered_subset_warning=underpowered_warning,
             mean_pr_auc_baseline=float(np.mean(pr_base)),
             mean_pr_auc_candidate=float(np.mean(pr_cand)),
             delta_pr_auc=float(np.mean(pr_cand - pr_base)),
@@ -482,33 +712,38 @@ def compare_runs(
             else cand.aggregate_summary.get("overall", {})
         )
         cand_meta = cand.solver_metadata
-        leaderboard.append(
-            {
-                "role": "candidate",
-                "solver_name": cand_meta.solver_name,
-                "family": cand_meta.family,
-                "paradigm": cand_meta.paradigm,
-                "track": cand_meta.track,
-                "track_label": _format_track_label(
-                    cand_meta.track, cand_meta.uses_external_ml, cand_meta.paradigm
-                ),
-                "uses_external_ml": cand_meta.uses_external_ml,
-                "training_source": cand_meta.training_source,
-                "mean_pr_auc": comp.mean_pr_auc_candidate,
-                "mean_auroc": comp.mean_auroc_candidate,
-                "mean_max_ji_top5": comp.mean_max_ji_top5_candidate,
-                "top5_hit_rate": cand_overall.get("top5_hit_rate"),
-                "top5_any_overlap_rate": cand_overall.get("top5_any_overlap_rate"),
-                "delta_pr_auc": comp.delta_pr_auc,
-                "delta_auroc": comp.delta_auroc,
-                "delta_max_ji_top5": comp.delta_max_ji_top5,
-                "n_failed": (
-                    cand_overall["n_failed"] if subset_active else cand.n_failed
-                ),
-                "parity_status": comp.parity_status,
-                "verdict": comp.verdict,
-            }
-        )
+        row_entry = {
+            "role": "candidate",
+            "solver_name": cand_meta.solver_name,
+            "family": cand_meta.family,
+            "paradigm": cand_meta.paradigm,
+            "taxonomy_group": cand_meta.taxonomy_group,
+            "track": cand_meta.track,
+            "track_label": _format_track_label(
+                cand_meta.track, cand_meta.uses_external_ml, cand_meta.paradigm
+            ),
+            "uses_external_ml": cand_meta.uses_external_ml,
+            "training_source": cand_meta.training_source,
+            "mean_pr_auc": comp.mean_pr_auc_candidate,
+            "mean_auroc": comp.mean_auroc_candidate,
+            "mean_max_ji_top5": comp.mean_max_ji_top5_candidate,
+            "top5_hit_rate": cand_overall.get("top5_hit_rate"),
+            "top5_any_overlap_rate": cand_overall.get("top5_any_overlap_rate"),
+            "delta_pr_auc": comp.delta_pr_auc,
+            "delta_auroc": comp.delta_auroc,
+            "delta_max_ji_top5": comp.delta_max_ji_top5,
+            "n_failed": (
+                cand_overall["n_failed"] if subset_active else cand.n_failed
+            ),
+            "parity_status": comp.parity_status,
+            "verdict": comp.verdict,
+        }
+        if parity_status == "cross_paradigm_quarantined":
+            quarantined_leaderboard.append(row_entry)
+            if include_quarantined:
+                leaderboard.append(row_entry)
+        else:
+            leaderboard.append(row_entry)
 
     report = ComparisonReport(
         harness_version=HARNESS_VERSION,
@@ -518,8 +753,10 @@ def compare_runs(
         manifest_sha256=baseline.manifest_sha256,
         baseline_path=str(base_p),
         candidate_paths=[str(p) for p in cand_ps],
+        taxonomy_group_filter=taxonomy_group,
         target_subset_applied=target_subset_applied,
         leaderboard=leaderboard,
+        quarantined_leaderboard=quarantined_leaderboard,
         comparisons=comparisons,
     )
 
@@ -570,6 +807,8 @@ def render_comparison_rich_table(report: ComparisonReport) -> Table:
         verdict = str(row["verdict"])
         if verdict == "SUPERIOR":
             v_str = "[green]SUPERIOR[/green]"
+        elif verdict == "QUARANTINED_CROSS_PARADIGM":
+            v_str = "[magenta]QUARANTINED_CROSS_PARADIGM[/magenta]"
         elif verdict == "CROSS_TRACK_UNCOMPARABLE":
             v_str = "[yellow]CROSS_TRACK_UNCOMPARABLE[/yellow]"
         elif verdict == "BASELINE":
@@ -641,6 +880,32 @@ def render_comparison_markdown(report: ComparisonReport) -> str:
             f"{_fmt_float(row['mean_max_ji_top5'])} | {_fmt_float(row['delta_max_ji_top5'], signed=True)} | "
             f"{row['n_failed']} | `{row['parity_status']}` | **{row['verdict']}** |"
         )
+
+    if report.quarantined_leaderboard:
+        lines.extend(
+            [
+                "",
+                "## Quarantined Cross-Paradigm Reference (Excluded from Pure-Paradigm Leaderboard)",
+                "",
+                "| Solver | Taxonomy | Track | PR-AUC | ΔPR-AUC | AUROC | ΔAUROC | max-JI@Top-5 | Failed | Parity | Verdict |",
+                "| --- | --- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |",
+            ]
+        )
+        for row in report.quarantined_leaderboard:
+            track_display = str(
+                row.get("track_label")
+                or _format_track_label(
+                    str(row["track"]),
+                    bool(row.get("uses_external_ml", False)),
+                    row.get("paradigm"),
+                )
+            )
+            lines.append(
+                f"| `{row['solver_name']}` | `{row.get('taxonomy_group', 'cross_paradigm')}` | {track_display} | "
+                f"{_fmt_float(row['mean_pr_auc'])} | {_fmt_float(row['delta_pr_auc'], signed=True)} | "
+                f"{_fmt_float(row['mean_auroc'])} | {_fmt_float(row['delta_auroc'], signed=True)} | "
+                f"{_fmt_float(row['mean_max_ji_top5'])} | {row['n_failed']} | `{row['parity_status']}` | **{row['verdict']}** |"
+            )
 
     for comp in report.comparisons:
         crit = comp.neutral_superiority_gate.get("criteria", {})
