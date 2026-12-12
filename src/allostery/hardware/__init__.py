@@ -1,1 +1,1 @@
-"""Stage 4 NISQ hardware and quantum-inspired circuit implementations."""
+"""NISQ hardware and quantum-inspired circuit implementations (Stage 2+)."""

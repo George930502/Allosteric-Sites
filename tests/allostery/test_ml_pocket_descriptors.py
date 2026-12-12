@@ -1,4 +1,4 @@
-"""Unit and integration tests for allostery.ml.pocket_ml and allostery.ml._shared."""
+"""Unit and integration tests for allostery.ml.pocket_descriptors and allostery._learned_shared."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from allostery.ml._shared import (
+from allostery._learned_shared import (
     TIER1_LEAKAGE_CLEAN_TARGETS,
     get_leakage_clean_targets,
     load_ml_manifest,
@@ -19,12 +19,13 @@ from allostery.ml._shared import (
     run_in_tempdir,
     write_cleaned_pdb,
 )
-from allostery.ml.pocket_ml import (
-    AlloPredSolver,
+from allostery.ml import TRADITIONAL_ML_SOLVER_REGISTRY, TRADITIONAL_ML_SOLVERS
+from allostery.ml.pocket_descriptors import (
     FPocketDrugScoreSolver,
+    FPocketPocketScoreSolver,
     P2RankSolver,
-    map_allopred_pocket_scores,
     parse_fpocket_drug_scores,
+    parse_fpocket_pocket_scores,
     parse_p2rank_residues_csv,
 )
 from evalpipe.contract import AllostericSolver, SolverOutput
@@ -120,11 +121,11 @@ def _make_synthetic_structure(
 
 
 # ---------------------------------------------------------------------------
-# Offline unit tests: _shared.py utilities
+# Offline unit tests: _learned_shared.py utilities
 # ---------------------------------------------------------------------------
 
 
-def test_ml_shared_manifest_fallback_and_env(tmp_path: Path) -> None:
+def test_learned_shared_manifest_fallback_and_env(tmp_path: Path) -> None:
     missing = tmp_path / "nonexistent_manifest.json"
     assert load_ml_manifest(missing) == {}
 
@@ -146,19 +147,46 @@ def test_ml_shared_manifest_fallback_and_env(tmp_path: Path) -> None:
     )
 
 
-def test_ml_shared_leakage_table_integrity() -> None:
-    assert len(TIER1_LEAKAGE_CLEAN_TARGETS) == 11
+def test_learned_shared_leakage_table_integrity() -> None:
+    expected_keys = {
+        "fpocket",
+        "fpocket_drug_score",
+        "p2rank",
+        "allopred",
+        "pocketminer",
+        "pesto",
+        "grasp",
+        "vnegnn",
+        "kalasanty",
+        "puresnet_v1",
+        "unisite_3d",
+        "unisite_1d",
+        "bindembed21",
+        "deepallo",
+        "cryptobench",
+        "seq2pocket",
+        "seq2pocket_cbs",
+        "ifsite",
+    }
+    assert set(TIER1_LEAKAGE_CLEAN_TARGETS) == expected_keys
+    assert get_leakage_clean_targets("fpocket") is None
     assert get_leakage_clean_targets("fpocket_drug_score") is None
+    assert len(get_leakage_clean_targets("unisite_3d") or []) == 7
+    assert len(get_leakage_clean_targets("unisite_1d") or []) == 7
+    assert len(get_leakage_clean_targets("seq2pocket_cbs") or []) == 14
     p2rank_clean = get_leakage_clean_targets("p2rank")
-    assert p2rank_clean is not None and len(p2rank_clean) == 18
+    assert p2rank_clean is not None
+    orig_len = len(p2rank_clean)
+    assert orig_len == 23
     allopred_clean = get_leakage_clean_targets("allopred")
-    assert allopred_clean is not None and len(allopred_clean) == 14
+    assert allopred_clean is not None
+    assert len(allopred_clean) == 22
     # Mutating returned copy must not mutate module-level constant
     p2rank_clean.append("MUTATED")
-    assert len(TIER1_LEAKAGE_CLEAN_TARGETS["p2rank"] or []) == 18
+    assert len(TIER1_LEAKAGE_CLEAN_TARGETS["p2rank"] or []) == orig_len
 
 
-def test_ml_shared_run_in_tempdir_and_se3_drift_helper() -> None:
+def test_learned_shared_run_in_tempdir_and_se3_drift_helper() -> None:
     proc = run_in_tempdir(["python3", "-c", "import os; print(os.getcwd())"], prefix="ml_test_")
     assert proc.returncode == 0
     assert "ml_test_" in proc.stdout
@@ -179,59 +207,55 @@ def test_ml_shared_run_in_tempdir_and_se3_drift_helper() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Offline unit tests: SolverMetadata contracts and R3 rejection
+# Offline unit tests: Registry, SolverMetadata contracts, and R3 rejection
 # ---------------------------------------------------------------------------
 
 
-def test_m1_solver_metadata_contracts() -> None:
+def test_traditional_ml_registry_and_metadata_contracts() -> None:
+    assert tuple(TRADITIONAL_ML_SOLVER_REGISTRY) == TRADITIONAL_ML_SOLVERS
+    assert len(TRADITIONAL_ML_SOLVER_REGISTRY) == 3
+
+    fp_pls = FPocketPocketScoreSolver()
     fp = FPocketDrugScoreSolver()
     pr = P2RankSolver()
-    ap = AlloPredSolver()
 
-    for solver in (fp, pr, ap):
+    for solver in (fp_pls, fp, pr):
         assert isinstance(solver, AllostericSolver)
         assert solver.metadata.paradigm == "ml_dl"
+        assert solver.metadata.taxonomy_group == "traditional_ml"
+        assert solver.metadata.family == "pocket_descriptors"
         assert solver.metadata.track == "B"
         assert solver.metadata.uses_external_ml is True
+        assert solver.metadata.uses_orthosteric_seed is False
+        assert solver.metadata.r3_policy == "unsupported"
         assert solver.metadata.hyperparameters["canonicalized_for_se3"] is True
 
+    assert fp_pls.metadata.solver_name == "fpocket"
+    assert fp_pls.metadata.training_source == "LeGuilloux2009_PLS_LigandPockets"
+    assert fp_pls.metadata.leakage_clean_targets is None
+
     assert fp.metadata.solver_name == "fpocket_drug_score"
-    assert fp.metadata.training_source == "Hybrid_Geometric_RF"
-    assert fp.metadata.uses_orthosteric_seed is False
+    assert fp.metadata.training_source == "Crystal_Holo_DCD_NRDD_GLM"
     assert fp.metadata.leakage_clean_targets is None
 
     assert pr.metadata.solver_name == "p2rank"
     assert pr.metadata.training_source == "Crystal_Holo_PDBbind_Coach"
-    assert pr.metadata.uses_orthosteric_seed is False
     assert pr.metadata.leakage_clean_targets is not None
-    assert len(pr.metadata.leakage_clean_targets) == 18
-
-    assert ap.metadata.solver_name == "allopred"
-    assert ap.metadata.training_source == "Crystal_Holo_ASD"
-    assert ap.metadata.uses_orthosteric_seed is True
-    assert ap.metadata.leakage_clean_targets is not None
-    assert len(ap.metadata.leakage_clean_targets) == 14
 
 
-def test_m1_solvers_reject_r3_and_allopred_handles_empty_seed() -> None:
+def test_traditional_ml_solvers_reject_r3() -> None:
     r3_struct, r3_graph = _make_synthetic_structure(n_residues=8, tier=ResolutionTier.R3)
-    for solver in (FPocketDrugScoreSolver(), P2RankSolver(), AlloPredSolver()):
+    for solver in (FPocketPocketScoreSolver(), FPocketDrugScoreSolver(), P2RankSolver()):
         with pytest.raises(RuntimeError, match="Tier R3"):
             solver.solve(r3_struct, r3_graph, ["A:10"])
 
-    r1_struct, r1_graph = _make_synthetic_structure(n_residues=8, tier=ResolutionTier.R1)
-    ap = AlloPredSolver()
-    out = ap.solve(r1_struct, r1_graph, [])
-    validated = SolverOutput.model_validate(out)
-    assert validated.residue_scores == [0.0] * 8
-
 
 # ---------------------------------------------------------------------------
-# Offline unit tests: parsers and pocket-to-residue mapping
+# Offline unit tests: parsers
 # ---------------------------------------------------------------------------
 
 
-def test_parse_fpocket_drug_scores_uses_header_1_not_header_0(tmp_path: Path) -> None:
+def test_parse_fpocket_scores_distinguishes_header_0_and_header_1(tmp_path: Path) -> None:
     struct, _ = _make_synthetic_structure(n_residues=6, chain_id="A")
     pdb_path = tmp_path / "syn1.pdb"
     residue_map = write_cleaned_pdb(struct, pdb_path)
@@ -267,13 +291,19 @@ def test_parse_fpocket_drug_scores_uses_header_1_not_header_0(tmp_path: Path) ->
         encoding="utf-8",
     )
 
-    scores, n_pockets = parse_fpocket_drug_scores(out_dir, residue_map, len(struct.residues))
+    pocket_scores, n_pockets_pls = parse_fpocket_pocket_scores(out_dir, residue_map, len(struct.residues))
+    assert n_pockets_pls == 2
+    assert pocket_scores[0] == pytest.approx(0.99)
+    assert pocket_scores[1] == pytest.approx(0.99)
+    assert pocket_scores[2] == pytest.approx(0.10)
+
+    drug_scores, n_pockets = parse_fpocket_drug_scores(out_dir, residue_map, len(struct.residues))
     assert n_pockets == 2
-    assert scores[0] == pytest.approx(0.25)
+    assert drug_scores[0] == pytest.approx(0.25)
     # Residue index 1 (resseq 11) overlaps pocket 1 (0.25) and pocket 2 (0.72) -> max = 0.72
-    assert scores[1] == pytest.approx(0.72)
-    assert scores[2] == pytest.approx(0.72)
-    assert scores[3] == pytest.approx(0.0)
+    assert drug_scores[1] == pytest.approx(0.72)
+    assert drug_scores[2] == pytest.approx(0.72)
+    assert drug_scores[3] == pytest.approx(0.0)
 
 
 def test_parse_p2rank_residues_csv(tmp_path: Path) -> None:
@@ -308,52 +338,34 @@ def test_parse_p2rank_residues_csv(tmp_path: Path) -> None:
         parse_p2rank_residues_csv(bad_csv, residue_map, len(struct.residues))
 
 
-def test_map_allopred_pocket_scores() -> None:
-    # Positive SVM scores -> non-pocket background is 0.0
-    pos = map_allopred_pocket_scores([0.95, 0.40], [[0, 1], [1, 2]], 5)
-    assert pos[0] == pytest.approx(0.95)
-    assert pos[1] == pytest.approx(0.95)
-    assert pos[2] == pytest.approx(0.40)
-    assert pos[3] == pytest.approx(0.0)
-    assert pos[4] == pytest.approx(0.0)
-
-    # Negative SVM scores -> non-pocket background is strictly below min pocket score
-    neg = map_allopred_pocket_scores([0.20, -0.50], [[0], [2]], 4)
-    assert neg[0] == pytest.approx(0.20)
-    assert neg[2] == pytest.approx(-0.50)
-    assert neg[1] < neg[2]
-    assert neg[3] < neg[2]
-
-    # Empty pockets -> zeros
-    empty = map_allopred_pocket_scores([], [], 4)
-    assert np.allclose(empty, 0.0)
-
-    with pytest.raises(ValueError, match="must match"):
-        map_allopred_pocket_scores([0.5], [[0], [1]], 4)
-
-
 # ---------------------------------------------------------------------------
 # Structure-dependent real-model integration tests
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.requires_structures
-def test_m1_real_solvers_on_tier1_sample_and_se3_invariance() -> None:
-    cif_path = REPO_ROOT / "data" / "benchmarks" / "structures" / "pdb_00001nh7.cif"
-    if not cif_path.exists():
-        pytest.skip("1NH7 mmCIF not present locally")
+def test_traditional_ml_real_solvers_on_tier1_sample_and_se3_invariance() -> None:
     if not ml_tool_path("envs/biophys/bin/fpocket").exists():
         pytest.skip("Local .tools/ ML binaries not provisioned")
 
     manifest_path = REPO_ROOT / "data" / "benchmarks" / "tier1_dev.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    entry = next(e for e in manifest["entries"] if e["apo_pdb"].upper() == "1NH7")
+    r1_monomers = [
+        e
+        for e in manifest["entries"]
+        if (REPO_ROOT / e["apo_cif_path"]).exists()
+        and (e.get("apo_resolution_A") or 99.0) <= 2.5
+        and len(e.get("apo_chains", [])) == 1
+        and e.get("archetype") == "compact_globular"
+    ]
+    entry = min(r1_monomers, key=lambda e: int(e.get("n_residues_apo") or 9999))
+    cif_path = REPO_ROOT / entry["apo_cif_path"]
     ortho_keys = list(entry["orthosteric_residues"])
 
     struct = load_and_clean_structure(cif_path)
     graph = build_structural_graph(struct)
 
-    for scls in (FPocketDrugScoreSolver, P2RankSolver, AlloPredSolver):
+    for scls in (FPocketPocketScoreSolver, FPocketDrugScoreSolver, P2RankSolver):
         canon_solver = scls(canonicalize=True)
         raw_solver = scls(canonicalize=False)
 

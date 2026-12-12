@@ -5,10 +5,12 @@ and invoked lazily via ``subprocess`` so this module imports cleanly in CI with
 only base dependencies (NumPy, SciPy, Pydantic, ``evalpipe``).
 
 Implements:
-- ``FPocketSolver`` (``fpocket``, Le Guilloux et al. 2009): Voronoi alpha-sphere cavities.
+- ``FPocketVolumeSolver`` (``fpocket_volume``, Le Guilloux et al. 2009): pure
+  unsupervised Voronoi alpha-sphere convex-hull cavity volume (zero trained ML weights).
 - ``GHECOMSolver`` (``ghecom``, Kawabata 2010): multiscale mathematical-morphology pocketness.
-- ``PyKVFinderSolver`` (``pykvfinder``, Guerra et al. 2021): dual-probe 3D grid cavities.
-- ``AutoSiteSolver`` (``autosite``, Ravindranath & Sanner 2016): physical AutoDock4 affinity-grid probes.
+- ``PyKVFinderSolver`` (``pykvfinder``, Guerra et al. 2021): dual-probe 3D grid cavity volume.
+- ``AutoSiteSolver`` (``autosite``, Ravindranath & Sanner 2016): physical AutoDock4
+  affinity-grid probes scored by official ``v * buriedness^2 / Rg``.
 """
 
 from __future__ import annotations
@@ -39,6 +41,12 @@ from evalpipe.models import ResolutionTier
 
 _FPOCKET_SCORE_RE = re.compile(r"HEADER\s+0\s+-\s+Pocket\s+Score\s*:\s*([+-]?\d+(?:\.\d+)?)")
 _FPOCKET_DRUG_RE = re.compile(r"HEADER\s+1\s+-\s+Drug\s+Score\s*:\s*([+-]?\d+(?:\.\d+)?)")
+_FPOCKET_CONVEX_VOL_RE = re.compile(
+    r"HEADER\s+10\s+-\s+Pocket\s+volume\s*\(convex\s+hull\)\s*:\s*([+-]?\d+(?:\.\d+)?)"
+)
+_FPOCKET_ALPHA_COUNT_RE = re.compile(
+    r"HEADER\s+2\s+-\s+Number\s+of\s+alpha\s+spheres\s*:\s*([+-]?\d+(?:\.\d+)?)"
+)
 _RNUM_ICODE_RE = re.compile(r"^(-?\d+)([A-Za-z]?)$")
 
 
@@ -171,8 +179,70 @@ def parse_ghecom_res_file(
     return scores
 
 
-class FPocketSolver:
-    """CB4 Core #8: MIT FPocket Voronoi alpha-sphere cavity detection (Le Guilloux et al. 2009)."""
+def parse_fpocket_volume_dir(
+    out_dir: Path,
+    residue_map: list[dict[str, Any]],
+    n_residues: int,
+) -> tuple[np.ndarray, int]:
+    """Parse FPocket ``*_out/pockets/pocket*_atm.pdb`` pure geometric convex-hull volume.
+
+    Extracts ``HEADER 10 - Pocket volume (convex hull)`` (deterministic pure Voronoi
+    alpha-sphere convex-hull volume in A^3, zero trained ML weights and zero MC jitter;
+    falls back to ``HEADER 2 - Number of alpha spheres`` if convex-hull volume is absent)
+    and assigns each residue the maximum volume among pockets it lines.
+    """
+    vol_scores = np.zeros(n_residues, dtype=np.float64)
+    pockets_dir = out_dir / "pockets"
+    if not pockets_dir.exists():
+        return vol_scores, 0
+
+    lookup = build_pdb_residue_lookup(residue_map)
+    pocket_files = sorted(pockets_dir.glob("pocket*_atm.pdb"))
+    n_pockets = 0
+
+    for pfile in pocket_files:
+        text = pfile.read_text(encoding="utf-8", errors="ignore")
+        vol_match = _FPOCKET_CONVEX_VOL_RE.search(text)
+        if vol_match:
+            vol_val = float(vol_match.group(1))
+        else:
+            cnt_match = _FPOCKET_ALPHA_COUNT_RE.search(text)
+            vol_val = float(cnt_match.group(1)) if cnt_match else 0.0
+        if not math.isfinite(vol_val):
+            vol_val = 0.0
+        vol_val = max(0.0, vol_val)
+        n_pockets += 1
+
+        seen_indices: set[int] = set()
+        for line in text.splitlines():
+            if not line.startswith("ATOM  ") or len(line) < 27:
+                continue
+            chain = line[21].strip()
+            resseq_str = line[22:26].strip()
+            icode = line[26].strip()
+            try:
+                resseq = int(resseq_str)
+            except ValueError:
+                continue
+            orig_idx = lookup.get((chain, resseq, icode))
+            if orig_idx is None:
+                orig_idx = lookup.get((chain, resseq, ""))
+            if orig_idx is not None:
+                seen_indices.add(orig_idx)
+
+        for idx in seen_indices:
+            if vol_val > vol_scores[idx]:
+                vol_scores[idx] = vol_val
+
+    return vol_scores, n_pockets
+
+
+class FPocketVolumeSolver:
+    """Pure zero-ML Voronoi alpha-sphere convex-hull pocket volume (Le Guilloux et al. 2009).
+
+    Serves as the Track B pure-classical geometric anchor (distinct from the supervised
+    PLS Pocket Score in ``allostery.ml.pocket_descriptors``).
+    """
 
     def __init__(
         self,
@@ -183,25 +253,28 @@ class FPocketSolver:
         self._fpocket_bin = fpocket_bin
         self._timeout_sec = float(timeout_sec)
         self.metadata = SolverMetadata(
-            solver_name="fpocket",
+            solver_name="fpocket_volume",
             family="geometry_pockets",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="unsupported",
+            uses_se3_canonicalization=True,
             hyperparameters={
                 "tool": "fpocket",
                 "min_alpha_size_A": 3.4,
                 "max_alpha_size_A": 6.2,
                 "clustering_distance_A": 2.4,
-                "score_field": "HEADER 0 - Pocket Score (Le Guilloux 2009 pure geometric)",
-                "score_aggregation": "max_pocket_score",
+                "score_field": "HEADER 10 - Pocket volume (convex hull) [pure zero-ML Voronoi geometry]",
+                "score_aggregation": "max_pocket_convex_hull_volume",
                 "uses_force_field": False,
                 "emits_connectivity_matrix": False,
                 "r3_compatible": False,
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -216,25 +289,33 @@ class FPocketSolver:
         t0 = time.perf_counter()
         if structure.resolution_tier == ResolutionTier.R3:
             raise RuntimeError(
-                "FPocketSolver requires heavy-atom coordinates (Tier R1/R2); "
+                "FPocketVolumeSolver requires heavy-atom coordinates (Tier R1/R2); "
                 "Tier R3 C-alpha-only structures are unsupported."
             )
 
         n = len(structure.residues)
         canon = canonicalize_se3_structure(structure)
-        with tempfile.TemporaryDirectory(prefix="fpocket_") as tmpdir:
+        exe = self._fpocket_bin if self._fpocket_bin is not None else resolve_tool("fpocket")
+        with tempfile.TemporaryDirectory(prefix="fpocket_vol_") as tmpdir:
             pdb_path = Path(tmpdir) / f"{structure.pdb_id.lower() or 'apo'}.pdb"
             residue_map = write_cleaned_pdb(canon, pdb_path)
-            _, pocket_scores, _ = run_fpocket_on_pdb(
-                pdb_path,
-                residue_map,
-                n,
-                fpocket_bin=self._fpocket_bin,
-                timeout_sec=self._timeout_sec,
+            proc = subprocess.run(
+                [str(exe), "-f", str(pdb_path)],
+                cwd=str(pdb_path.parent),
+                capture_output=True,
+                text=True,
+                timeout=self._timeout_sec,
+                check=False,
             )
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"fpocket exited with status {proc.returncode} on {pdb_path.name}: "
+                    f"{(proc.stderr or proc.stdout).strip()[:400]}"
+                )
+            out_dir = pdb_path.parent / f"{pdb_path.stem}_out"
+            vol_scores, _ = parse_fpocket_volume_dir(out_dir, residue_map, n)
 
-        # Pure geometric Le Guilloux (2009) HEADER 0 Pocket Score (zero-ML Track B purity)
-        final_scores = np.where(np.isfinite(pocket_scores), pocket_scores, 0.0)
+        final_scores = np.where(np.isfinite(vol_scores), vol_scores, 0.0)
         return SolverOutput(
             target_id=structure.pdb_id,
             residue_keys=[r.key for r in structure.residues],
@@ -260,10 +341,13 @@ class GHECOMSolver:
             solver_name="ghecom",
             family="geometry_pockets",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="unsupported",
+            uses_se3_canonicalization=True,
             hyperparameters={
                 "tool": "ghecom",
                 "mode": "M",
@@ -337,23 +421,20 @@ def parse_pykvfinder_output_json(
     residue_map: list[dict[str, Any]],
     n_residues: int,
 ) -> np.ndarray:
-    """Parse pyKVFinder cavity volume/depth/hydropathy JSON into per-residue cavity scores."""
+    """Parse pyKVFinder cavity volume JSON into per-residue cavity scores (Guerra et al. 2021)."""
     scores = np.zeros(n_residues, dtype=np.float64)
     cav_residues: dict[str, list[list[str]]] = payload.get("residues", {}) or {}
     volume: dict[str, float] = payload.get("volume", {}) or {}
-    avg_depth: dict[str, float] = payload.get("avg_depth", {}) or {}
     if not cav_residues:
         return scores
 
     lookup = build_pdb_residue_lookup(residue_map)
     for cav_id, res_list in cav_residues.items():
         vol = float(volume.get(cav_id, 0.0) or 0.0)
-        depth = float(avg_depth.get(cav_id, 0.0) or 0.0)
         if not math.isfinite(vol) or vol <= 0.0:
             continue
-        if not math.isfinite(depth) or depth < 0.0:
-            depth = 0.0
-        cav_score = vol * (1.0 + depth)
+        # Official Guerra et al. (2021) pyKVFinder cavity ranking by volume (A^3)
+        cav_score = vol
 
         for entry in res_list:
             if not isinstance(entry, (list, tuple)) or len(entry) < 2:
@@ -384,9 +465,10 @@ def parse_autosite_output_dir(
 ) -> np.ndarray:
     """Parse AutoSite ``*_summary.csv`` and ``*_cl_NNN.pdb`` fill points to per-residue scores.
 
-    Maps each AutoSite cluster's official score (``v * buriedness^1.5``) to every
-    receptor residue having at least one heavy atom within ``contact_cutoff_A``
-    of any cluster fill point, taking the maximum score per residue.
+    Maps each AutoSite cluster's official default score (``v * buriedness^2 / Rg``
+    per ``scoreClusters.py`` ``pepScore=False``) to every receptor residue having at
+    least one heavy atom within ``contact_cutoff_A`` of any cluster fill point,
+    taking the maximum score per residue.
     """
     n = len(structure.residues)
     scores = np.zeros(n, dtype=np.float64)
@@ -519,7 +601,7 @@ with open(out_json, "w", encoding="utf-8") as fh:
 
 
 class PyKVFinderSolver:
-    """Track B-Physics Expansion #2: pyKVFinder dual-probe 3D Cartesian grid cavities (Guerra et al. 2021)."""
+    """pyKVFinder dual-probe 3D Cartesian grid cavities (Guerra et al. 2021)."""
 
     def __init__(
         self,
@@ -533,10 +615,13 @@ class PyKVFinderSolver:
             solver_name="pykvfinder",
             family="geometry_pockets",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="unsupported",
+            uses_se3_canonicalization=True,
             hyperparameters={
                 "tool": "pyKVFinder 0.9.7",
                 "step_A": 0.6,
@@ -546,12 +631,12 @@ class PyKVFinderSolver:
                 "volume_cutoff_A3": 5.0,
                 "surface": "SES",
                 "hydrophobicity_scale": "EisenbergWeiss",
-                "score_aggregation": "max_over_lining_cavities_of_volume_times_1_plus_avg_depth",
+                "score_aggregation": "max_over_lining_cavities_of_volume",
                 "uses_force_field": False,
                 "emits_connectivity_matrix": False,
                 "r3_compatible": False,
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -615,7 +700,7 @@ class PyKVFinderSolver:
 
 
 class AutoSiteSolver:
-    """Track B-Physics Expansion #3: AutoSite physical AutoDock4 affinity-grid probes (Ravindranath & Sanner 2016)."""
+    """AutoSite physical AutoDock4 affinity-grid probes (Ravindranath & Sanner 2016)."""
 
     def __init__(
         self,
@@ -633,21 +718,24 @@ class AutoSiteSolver:
             solver_name="autosite",
             family="affinity_grid_pockets",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="unsupported",
+            uses_se3_canonicalization=True,
             hyperparameters={
                 "tool": "AutoSite 1.0.0 / AutoGrid 4.2.7 (ADFRsuite 1.0)",
                 "probes": ["C", "OA", "HD"],
                 "grid_spacing_A": 1.0,
                 "contact_cutoff_A": self._contact_cutoff_A,
-                "score_aggregation": "max_autosite_cluster_score_v_buriedness_1p5_within_4p5A",
+                "score_aggregation": "max_autosite_cluster_score_v_buriedness_sq_div_rg_within_4p5A",
                 "uses_force_field": True,
                 "emits_connectivity_matrix": False,
                 "r3_compatible": False,
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -730,11 +818,12 @@ class AutoSiteSolver:
 
 __all__ = [
     "AutoSiteSolver",
-    "FPocketSolver",
+    "FPocketVolumeSolver",
     "GHECOMSolver",
     "PyKVFinderSolver",
     "parse_autosite_output_dir",
     "parse_fpocket_output_dir",
+    "parse_fpocket_volume_dir",
     "parse_ghecom_res_file",
     "parse_pykvfinder_output_json",
     "run_fpocket_on_pdb",

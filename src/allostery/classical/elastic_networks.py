@@ -1,18 +1,21 @@
-"""CB2 Classical Elastic Network Model (ENM) & Normal Mode Analysis (NMA) Baselines.
+"""Classical Elastic Network Model (ENM) & Normal Mode Analysis (NMA) Baselines.
 
 Implements Track A (Fixed-Graph Parity on canonical ``GraphBundle``) and Track B-Physics
-(official ``ProDy`` ANM/ESSA via isolated ``biophys`` subprocess + closed-form SBSMMA)
-solvers conforming strictly to ``evalpipe.contract.AllostericSolver``:
+(ProDy ANM/ESSA, closed-form SBSMMA, EnCoM/NRGTEN, Bio3D NMA-CNA, and Analytical GNM
+Transfer Entropy) solvers conforming strictly to ``evalpipe.contract.AllostericSolver``:
 
 Track A:
 - ``ENMPRSTrackASolver`` / ``ENMPRSTrackADetrendedSolver`` (isotropic GNM PRS)
 - ``ESSATrackASolver`` (Kaynak et al. 2020 unconditioned local crowding z-score)
 
 Track B-Physics:
-- ``ENMPRSANMSolver`` / ``ENMPRSANMDetrendedSolver`` (official ``ProDy`` 3D ANM, r_c=15 A, R3 Native)
-- ``ESSAProDySolver`` (official ``prody.ESSA``, r_c=10 A, m=10, explicit R3 fallback to ``ESSATrackASolver``)
+- ``ENMPRSANMSolver`` / ``ENMPRSANMDetrendedSolver`` (ProDy 3D ANM, r_c=15 A, R3 Native)
+- ``ESSAProDySolver`` (``prody.ESSA``, r_c=10 A, m=10, explicit R3 fallback to ``ESSATrackASolver``)
 - ``SBSMMASolver`` (Guarnera & Berezovsky 2016 harmonic Cα clamping, 25 A Hinsen 2000 Hessian,
   11 A local potential, signed ``+delta_h``, R3 Native)
+- ``EnCoMSolver`` (Frappier & Najmanovich 2014 NRGTEN atom-type contact ENM)
+- ``Bio3DNMACNASolver`` (Skjaerven 2014 / Grant 2006 Bio3D Cα NMA-DCCM-CNA)
+- ``GNMTransferEntropySolver`` (Hacisuleyman & Erman 2017 / Fasshauer 2026 Analytical GNM Transfer Entropy)
 """
 
 from __future__ import annotations
@@ -35,12 +38,14 @@ from scipy.sparse.csgraph import connected_components
 
 from allostery.classical._shared import (
     biophys_python_path,
+    build_anm_hessian,
     build_pdb_residue_lookup,
     canonical_permutation,
     canonicalize_se3_structure,
     compute_laplacian_pinv,
     isotonic_distance_detrend_matrix,
     isotonic_distance_detrend_scores,
+    lowest_nonzero_modes,
     r_bio3d_rscript_path,
     resolve_orthosteric_indices,
     write_cleaned_pdb,
@@ -107,10 +112,14 @@ class ENMPRSTrackASolver:
             solver_name="enm_prs_track_a",
             family="elastic_network",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="A",
             uses_orthosteric_seed=True,
             uses_custom_graph=False,
             uses_external_ml=False,
+            r3_policy="native_ca",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
             hyperparameters={
                 "row_normalized": True,
                 "direction": "effectors_j_to_ortho",
@@ -151,10 +160,14 @@ class ENMPRSTrackADetrendedSolver:
             solver_name="enm_prs_track_a_detrended",
             family="elastic_network",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="A",
             uses_orthosteric_seed=True,
             uses_custom_graph=False,
             uses_external_ml=False,
+            r3_policy="native_ca",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
             hyperparameters={
                 "row_normalized": True,
                 "direction": "effectors_j_to_ortho",
@@ -202,10 +215,14 @@ class ESSATrackASolver:
             solver_name="essa_track_a",
             family="elastic_network",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="A",
             uses_orthosteric_seed=False,
             uses_custom_graph=False,
             uses_external_ml=False,
+            r3_policy="native_ca",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
             hyperparameters={
                 "n_modes": self.n_modes,
                 "surrogate": "first_order_rayleigh_schrodinger_strain",
@@ -403,10 +420,14 @@ class ENMPRSANMSolver:
             solver_name="enm_prs_anm",
             family="elastic_network",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=True,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="native_ca",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
             hyperparameters={
                 "backend": "prody.ANM",
                 "cutoff_A": self.cutoff,
@@ -455,10 +476,14 @@ class ENMPRSANMDetrendedSolver:
             solver_name="enm_prs_anm_detrended",
             family="elastic_network",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=True,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="native_ca",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
             hyperparameters={
                 "backend": "prody.ANM",
                 "cutoff_A": self.cutoff,
@@ -573,10 +598,14 @@ class ESSAProDySolver:
             solver_name="essa_prody",
             family="elastic_network",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="native_ca",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
             hyperparameters={
                 "backend": "prody.ESSA",
                 "cutoff_A": self.cutoff,
@@ -759,34 +788,7 @@ def _build_sbsmma_hessian(
     k_mat: np.ndarray,
 ) -> np.ndarray:
     """Assemble the exact 3N x 3N anisotropic harmonic Hessian from spring matrix ``k_mat``."""
-    n = coords.shape[0]
-    H = np.zeros((3 * n, 3 * n), dtype=np.float64)
-    iu, ju = np.where(np.triu(k_mat > 0.0, k=1))
-    if iu.size == 0:
-        return H
-
-    diffs = coords[iu] - coords[ju]  # (E, 3)
-    dists = dmat[iu, ju]  # (E,)
-    inv_d2 = 1.0 / np.maximum(dists * dists, 1e-12)
-    weights = k_mat[iu, ju] * inv_d2  # (E,)
-
-    # 3x3 outer product blocks: block[e] = weights[e] * (r_ij r_ij^T)
-    blocks = weights[:, None, None] * (diffs[:, :, None] * diffs[:, None, :])  # (E, 3, 3)
-
-    H_view = H.reshape(n, 3, n, 3)
-    # Off-diagonal blocks: -block
-    H_view[iu, :, ju, :] = -blocks
-    H_view[ju, :, iu, :] = -blocks
-
-    # Diagonal blocks: sum of incident +block
-    diag_blocks = np.zeros((n, 3, 3), dtype=np.float64)
-    np.add.at(diag_blocks, iu, blocks)
-    np.add.at(diag_blocks, ju, blocks)
-    idx = np.arange(n)
-    H_view[idx, :, idx, :] = diag_blocks
-
-    H = 0.5 * (H + H.T)
-    return H
+    return build_anm_hessian(coords, dmat, k_mat)
 
 
 def _lowest_nonzero_modes(
@@ -796,26 +798,7 @@ def _lowest_nonzero_modes(
     zero_tol: float = 1e-8,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Extract the lowest ``n_modes`` non-zero eigenmodes ``(eigvals, eigvecs)`` of 3N x 3N ``H``."""
-    dim = H.shape[0]
-    if dim <= 6:
-        return np.zeros(0, dtype=np.float64), np.zeros((dim, 0), dtype=np.float64)
-
-    # Request enough lowest eigenvalues to skip 6 rigid-body modes per component
-    k_req = min(dim, max(6 * n_components + n_modes + 6, n_modes + 12))
-    eigvals, eigvecs = eigh(H, subset_by_index=(0, k_req - 1))
-    scale = float(np.max(np.abs(eigvals))) if eigvals.size > 0 else 1.0
-    tol = max(zero_tol, zero_tol * max(scale, 1.0))
-    nz = np.where(eigvals > tol)[0]
-
-    # If still fewer than n_modes non-zero eigenvalues, compute full spectrum
-    if nz.size < n_modes and k_req < dim:
-        eigvals, eigvecs = eigh(H)
-        scale = float(np.max(np.abs(eigvals))) if eigvals.size > 0 else 1.0
-        tol = max(zero_tol, zero_tol * max(scale, 1.0))
-        nz = np.where(eigvals > tol)[0]
-
-    sel = nz[: min(n_modes, nz.size)]
-    return eigvals[sel], eigvecs[:, sel]
+    return lowest_nonzero_modes(H, n_modes, n_components, zero_tol=zero_tol)
 
 
 def _sbsmma_local_potentials(
@@ -871,10 +854,14 @@ class SBSMMASolver:
             solver_name="sbsmma",
             family="elastic_network",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=True,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="native_ca",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
             hyperparameters={
                 "d0_A": self.d0_A,
                 "hessian_cutoff_A": self.hessian_cutoff_A,
@@ -1171,7 +1158,7 @@ with open(out_json, "w", encoding="utf-8") as fh:
 
 
 class EnCoMSolver:
-    """Track B-Physics Expansion #1: EnCoM / NRGTEN atom-type contact ENM (Frappier & Najmanovich 2014)."""
+    """EnCoM / NRGTEN atom-type contact ENM (Frappier & Najmanovich 2014)."""
 
     def __init__(
         self,
@@ -1185,10 +1172,13 @@ class EnCoMSolver:
             solver_name="encom_nrgten",
             family="elastic_network",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=True,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="native_ca",
+            uses_se3_canonicalization=True,
             hyperparameters={
                 "tool": "nrgten (ENCoM 1.2.9)",
                 "potential": "V1+V2+V3+V4 (pyvcon atom-type Voronoi contact surface area)",
@@ -1357,7 +1347,7 @@ writeLines(json_text, con = out_json)
 
 
 class Bio3DNMACNASolver:
-    """Track B-Physics Expansion #5: Bio3D static C-alpha NMA -> DCCM -> Girvan-Newman CNA (Skjaerven 2014 / Grant 2006)."""
+    """Bio3D static C-alpha NMA -> DCCM -> Girvan-Newman CNA (Skjaerven 2014 / Grant 2006)."""
 
     def __init__(
         self,
@@ -1371,10 +1361,13 @@ class Bio3DNMACNASolver:
             solver_name="bio3d_nma_cna",
             family="elastic_network",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=True,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="native_ca",
+            uses_se3_canonicalization=True,
             hyperparameters={
                 "tool": "Bio3D 2.4.5 + igraph (R 4.5.3)",
                 "nma_ff": "calpha",
@@ -1451,6 +1444,271 @@ class Bio3DNMACNASolver:
 
 
 
+# ---------------------------------------------------------------------------
+# GNMTransferEntropySolver (Hacisuleyman & Erman 2017 / Fasshauer 2026)
+# ---------------------------------------------------------------------------
+
+_BACKBONE_ATOMS_GNM_TE: frozenset[str] = frozenset({"N", "CA", "C", "O", "OXT"})
+
+
+def extract_sidechain_centroids_gnm_te(structure: CleanedStructure) -> np.ndarray:
+    """Extract side-chain centroids per Zenodo 22079486 ``GNM_path_TE_CMI_MI_sidechain.m`` lines 64-100.
+
+    - Mean of non-backbone heavy atoms when present.
+    - Else real ``CB`` when present.
+    - Else idealized virtual ``CB`` from ``N-CA-C`` (Tien et al. formula in MATLAB L92-93).
+    - Else ``CA`` coordinate (native Tier R3 Cα-only fallback, MATLAB L96).
+    """
+    n = len(structure.residues)
+    centroids = np.zeros((n, 3), dtype=np.float64)
+    for i in range(n):
+        atoms = structure.heavy_atoms_by_idx[i]
+        side_pts: list[np.ndarray] = []
+        atom_map: dict[str, np.ndarray] = {}
+        for aname, _elem, xyz in atoms:
+            name_u = aname.strip().upper()
+            pt = np.asarray(xyz, dtype=np.float64)
+            if name_u not in atom_map:
+                atom_map[name_u] = pt
+            is_h = bool(name_u) and (
+                name_u[0] == "H" or (len(name_u) >= 2 and name_u[0].isdigit() and name_u[1] == "H")
+            )
+            if name_u not in _BACKBONE_ATOMS_GNM_TE and not is_h:
+                side_pts.append(pt)
+        if side_pts:
+            centroids[i] = np.mean(np.vstack(side_pts), axis=0)
+        elif "CB" in atom_map:
+            centroids[i] = atom_map["CB"]
+        elif "N" in atom_map and "CA" in atom_map and "C" in atom_map:
+            b = atom_map["CA"] - atom_map["N"]
+            c = atom_map["C"] - atom_map["CA"]
+            v = np.cross(b, c)
+            centroids[i] = -0.58273431 * v + 0.56802827 * b - 0.54067466 * c + atom_map["CA"]
+        else:
+            centroids[i] = np.asarray(structure.ca_coords[i], dtype=np.float64)
+    return centroids
+
+
+def compute_gnm_transfer_entropy(
+    coords_sc: np.ndarray,
+    *,
+    cutoff_A: float | None = None,
+    mode_eig_cutoff: float = 0.01,
+    n_tau_grid: int = 2000,
+    tau_max: float = 5.0,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Exact vectorized Python 3 port of Zenodo 22079486 ``GNM_path_TE_CMI_MI_sidechain.m``.
+
+    Computes the Kirchhoff matrix ``K`` from ``coords_sc``, pseudoinverse ``G_0 = K^+``,
+    median 1/e autocorrelation relaxation time ``tau``, exact directional time-lagged
+    Gaussian transfer entropy matrix ``TrMut[i, j] = T_{i -> j}(tau)`` (asymmetric!),
+    and per-residue net information provider score ``NetTE[i] = sum_j (T_{i->j} - T_{j->i})``.
+
+    Returns ``(net_te, tr_mut, tau)``.
+    """
+    pts = np.asarray(coords_sc, dtype=np.float64)
+    n = pts.shape[0]
+    if n <= 1:
+        return np.zeros(n, dtype=np.float64), np.zeros((n, n), dtype=np.float64), 0.0
+
+    # Size-dependent side-chain cutoff (MATLAB L33-39)
+    if cutoff_A is None:
+        if n < 250:
+            sc_cutoff = 7.5
+        elif n < 400:
+            sc_cutoff = 9.5
+        else:
+            sc_cutoff = 11.5
+    else:
+        sc_cutoff = float(cutoff_A)
+
+    diff = pts[:, None, :] - pts[None, :, :]
+    dmat = np.sqrt(np.maximum(np.sum(diff * diff, axis=-1), 0.0))
+    adj = (dmat <= sc_cutoff).astype(np.float64)
+    np.fill_diagonal(adj, 0.0)
+    K = np.diag(np.sum(adj, axis=1)) - adj
+
+    eigvals, eigvecs = eigh(K)
+    nz = eigvals > 1e-8
+    if not np.any(nz):
+        return np.zeros(n, dtype=np.float64), np.zeros((n, n), dtype=np.float64), 0.0
+
+    lam = eigvals[nz]  # (m,)
+    U = eigvecs[:, nz]  # (n, m)
+    G0 = (U * (1.0 / lam)[None, :]) @ U.T
+    G0 = 0.5 * (G0 + G0.T)
+
+    # 1/e autocorrelation relaxation time per residue (MATLAB L137-166)
+    w2 = U * U  # (n, m)
+    t_grid = np.linspace(0.0, float(tau_max), int(n_tau_grid), dtype=np.float64)
+    den = w2 @ (1.0 / lam)  # (n,)
+    exp_mat = np.exp(-np.outer(lam, t_grid)) / lam[:, None]  # (m, T)
+    safe_den = np.where(den > 1e-15, den, 1.0)
+    C_auto = (w2 @ exp_mat) / safe_den[:, None]  # (n, T)
+
+    thr = 1.0 / math.e
+    tau_e = np.full(n, float(tau_max), dtype=np.float64)
+    for r in range(n):
+        if den[r] <= 1e-15:
+            tau_e[r] = 0.0
+            continue
+        cross = np.flatnonzero(C_auto[r] <= thr)
+        if cross.size == 0:
+            tau_e[r] = float(t_grid[-1])
+        else:
+            k_idx = int(cross[0])
+            if k_idx == 0:
+                tau_e[r] = float(t_grid[0])
+            else:
+                c1 = float(C_auto[r, k_idx - 1])
+                c2 = float(C_auto[r, k_idx])
+                if abs(c2 - c1) > 1e-15:
+                    tau_e[r] = float(
+                        t_grid[k_idx - 1]
+                        + (thr - c1) * (t_grid[k_idx] - t_grid[k_idx - 1]) / (c2 - c1)
+                    )
+                else:
+                    tau_e[r] = float(t_grid[k_idx])
+    tau = float(np.median(tau_e))
+
+    # Time-lagged covariance G_tau = sum_{l_k > 0.01} (u_k u_k^T / l_k) * exp(-l_k * tau) (MATLAB L129,175-178)
+    sel_te = eigvals > float(mode_eig_cutoff)
+    if not np.any(sel_te):
+        sel_te = nz
+    lam_te = eigvals[sel_te]
+    U_te = eigvecs[:, sel_te]
+    G_tau = (U_te * (np.exp(-lam_te * tau) / lam_te)[None, :]) @ U_te.T
+    G_tau = 0.5 * (G_tau + G_tau.T)
+
+    # Vectorized exact MATLAB L179-197 directional Transfer Entropy T_{i -> j}(tau):
+    # a = G0[j,j]^2 - G_tau[j,j]^2
+    # b = G0[i,i] * G0[j,j]^2
+    # c = 2 * G0[i,j] * G_tau[j,j] * G_tau[i,j]
+    # d = -(G_tau[i,j]^2 + G0[i,j]^2) * G0[j,j] - G_tau[j,j]^2 * G0[i,i]
+    # f = G0[j,j]
+    # g = G0[i,i] * G0[j,j] - G0[i,j]^2
+    # T[i, j] = 0.5 * (log(a) - log(b + c + d) - log(f) + log(g))
+    g0_diag = np.diag(G0)
+    gt_diag = np.diag(G_tau)
+    g0_i = g0_diag[:, None]
+    g0_j = g0_diag[None, :]
+    gt_j = gt_diag[None, :]
+    g0_ij = G0
+    gt_ij = G_tau
+
+    a = np.broadcast_to(g0_j * g0_j - gt_j * gt_j, (n, n))
+    b = g0_i * g0_j * g0_j
+    c = 2.0 * g0_ij * gt_j * gt_ij
+    d = -(gt_ij * gt_ij + g0_ij * g0_ij) * g0_j - (gt_j * gt_j) * g0_i
+    bcd = b + c + d
+    f = np.broadcast_to(g0_j, (n, n))
+    g = g0_i * g0_j - g0_ij * g0_ij
+
+    valid = (a > 1e-30) & (bcd > 1e-30) & (f > 1e-30) & (g > 1e-30)
+    tr_mut = np.zeros((n, n), dtype=np.float64)
+    if np.any(valid):
+        tr_mut[valid] = 0.5 * (
+            np.log(a[valid]) - np.log(bcd[valid]) - np.log(f[valid]) + np.log(g[valid])
+        )
+    np.fill_diagonal(tr_mut, 0.0)
+    tr_mut = np.where(np.isfinite(tr_mut) & (tr_mut > 0.0), tr_mut, 0.0)
+
+    # Net directional information provider score (MATLAB L253): NetTE_i = sum_j (T_{i->j} - T_{j->i})
+    net_te = np.sum(tr_mut - tr_mut.T, axis=1)
+    net_te = np.where(np.isfinite(net_te), net_te, 0.0)
+    return net_te, tr_mut, tau
+
+
+class GNMTransferEntropySolver:
+    """Hacisuleyman & Erman (2017) / Fasshauer (2026) Analytical GNM Transfer Entropy (Track B, R3 Native).
+
+    Exact Python 3 port of Zenodo 22079486 ``GNM_path_TE_CMI_MI_sidechain.m`` single-apo-state
+    execution. Computes directional time-lagged transfer entropy ``T_{i -> j}(tau)`` and scores
+    each residue by its net outgoing information flow ``NetTE_i = sum_j (T_{i->j} - T_{j->i})``.
+    """
+
+    def __init__(
+        self,
+        *,
+        cutoff_A: float | None = None,
+        mode_eig_cutoff: float = 0.01,
+    ) -> None:
+        self.cutoff_A = float(cutoff_A) if cutoff_A is not None else None
+        self.mode_eig_cutoff = float(mode_eig_cutoff)
+        self.metadata = SolverMetadata(
+            solver_name="gnm_transfer_entropy",
+            family="elastic_network",
+            paradigm="classical_physics",
+            taxonomy_group="classical",
+            track="B",
+            uses_orthosteric_seed=False,
+            uses_custom_graph=True,
+            uses_external_ml=False,
+            r3_policy="native_ca",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
+            hyperparameters={
+                "method": "Hacisuleyman_Erman_2017_Fasshauer_2026_InfoGNM_RST",
+                "zenodo_source": "10.5281/zenodo.22079486:GNM_path_TE_CMI_MI_sidechain.m",
+                "cutoff_A": self.cutoff_A if self.cutoff_A is not None else "size_dependent_7.5_9.5_11.5",
+                "mode_eig_cutoff": self.mode_eig_cutoff,
+                "score": "net_outgoing_transfer_entropy_NetTE",
+                "asymmetric_te": True,
+                "uses_force_field": False,
+                "emits_connectivity_matrix": True,
+                "r3_native": True,
+            },
+            version="0.1.0",
+        )
+
+    def solve(
+        self,
+        structure: CleanedStructure,
+        graph: GraphBundle,
+        orthosteric_keys: Sequence[str],
+        *,
+        seed: int = 42,
+    ) -> SolverOutput:
+        del graph, orthosteric_keys, seed
+        t0 = time.perf_counter()
+        keys = [r.key for r in structure.residues]
+        n = len(keys)
+        if n <= 1:
+            return SolverOutput(
+                target_id=structure.pdb_id,
+                residue_keys=keys,
+                residue_scores=[0.0] * n,
+                connectivity_matrix=np.zeros((n, n), dtype=np.float64).tolist(),
+                metadata=self.metadata,
+                runtime_sec=max(0.0, time.perf_counter() - t0),
+            )
+
+        order, inv_order = canonical_permutation(keys)
+        if structure.resolution_tier == ResolutionTier.R3:
+            coords_sc = np.asarray(structure.ca_coords, dtype=np.float64)[order]
+        else:
+            coords_sc = extract_sidechain_centroids_gnm_te(structure)[order]
+
+        net_te_c, tr_mut_c, _tau = compute_gnm_transfer_entropy(
+            coords_sc,
+            cutoff_A=self.cutoff_A,
+            mode_eig_cutoff=self.mode_eig_cutoff,
+        )
+        scores = net_te_c[inv_order]
+        sym_te_c = 0.5 * (tr_mut_c + tr_mut_c.T)
+        np.fill_diagonal(sym_te_c, 0.0)
+        conn = sym_te_c[np.ix_(inv_order, inv_order)]
+
+        return SolverOutput(
+            target_id=structure.pdb_id,
+            residue_keys=keys,
+            residue_scores=[float(v) for v in scores],
+            connectivity_matrix=conn.tolist(),
+            metadata=self.metadata,
+            runtime_sec=max(0.0, time.perf_counter() - t0),
+        )
+
+
 __all__ = [
     "Bio3DNMACNASolver",
     "ENMPRSANMDetrendedSolver",
@@ -1460,7 +1718,10 @@ __all__ = [
     "ESSAProDySolver",
     "ESSATrackASolver",
     "EnCoMSolver",
+    "GNMTransferEntropySolver",
     "SBSMMASolver",
+    "compute_gnm_transfer_entropy",
+    "extract_sidechain_centroids_gnm_te",
     "parse_bio3d_output_json",
     "parse_nrgten_output_json",
 ]

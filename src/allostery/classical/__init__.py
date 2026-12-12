@@ -1,26 +1,28 @@
-"""Classical physics allosteric solvers and canonical registry.
+"""Pure Classical Physics allosteric solvers and canonical registry.
 
-Exports 27 classical baselines (21 standard solvers + 6 distance-detrended companions;
-11 Track A fixed-graph solvers + 16 Track B-Physics custom-representation solvers)
+Exports 28 pure-classical baselines (22 standard solvers + 6 distance-detrended companions;
+11 Track A fixed-graph solvers + 17 Track B-Physics custom-representation solvers)
 organized into 5 semantic physics modules:
 - ``graph_diffusion``: Kirchhoff, Markov, Bond-to-Bond, and RIN graph-theoretic solvers.
-- ``elastic_networks``: GNM/ANM PRS, ESSA, SBSMMA, EnCoM (NRGTEN), and Bio3D NMA-CNA.
+- ``elastic_networks``: GNM/ANM PRS, ESSA, SBSMMA, EnCoM (NRGTEN), Bio3D NMA-CNA,
+  and Analytical GNM Transfer Entropy (Info-GNM-RST).
 - ``percolation_rigidity``: Ohm percolation, AWSEM Frustratometer, and ProFlex pebble-game rigidity.
-- ``cavity_geometry``: FPocket, GHECOM, pyKVFinder, and AutoSite cavity/affinity-grid solvers.
-- ``conformational_modes``: All-atom OpenMM Lanczos + ZIG-ZAG + FPocket (COVIB).
+- ``cavity_geometry``: FPocket Volume (pure zero-ML Voronoi convex hull), GHECOM, pyKVFinder,
+  and AutoSite cavity/affinity-grid solvers.
+- ``conformational_modes``: Binding Leverage (Mitternacht 2011 / STRESS) Cα normal-mode
+  surface-probe leverage solver.
 """
 
 from __future__ import annotations
 
 from allostery.classical.cavity_geometry import (
     AutoSiteSolver,
-    FPocketSolver,
+    FPocketVolumeSolver,
     GHECOMSolver,
     PyKVFinderSolver,
 )
 from allostery.classical.conformational_modes import (
-    COVIBOpenSolver,
-    COVIBPaperFaithfulSolver,
+    BindingLeverageSolver,
 )
 from allostery.classical.elastic_networks import (
     Bio3DNMACNASolver,
@@ -31,6 +33,7 @@ from allostery.classical.elastic_networks import (
     ENMPRSTrackASolver,
     ESSAProDySolver,
     ESSATrackASolver,
+    GNMTransferEntropySolver,
     SBSMMASolver,
 )
 from allostery.classical.graph_diffusion import (
@@ -65,7 +68,7 @@ CLASSICAL_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
     "enm_prs_track_a_detrended": ENMPRSTrackADetrendedSolver,
     "essa_track_a": ESSATrackASolver,
     "rin_betweenness": RINBetweennessSolver,
-    # Track B-Physics (14 standard + 2 detrended)
+    # Track B-Physics (15 standard + 2 detrended; pure zero-ML classical only)
     "bond_to_bond_bagpype": BondToBondBagPypeSolver,
     "enm_prs_anm": ENMPRSANMSolver,
     "enm_prs_anm_detrended": ENMPRSANMDetrendedSolver,
@@ -73,15 +76,16 @@ CLASSICAL_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
     "sbsmma": SBSMMASolver,
     "ohm": OhmSolver,
     "ohm_detrended": OhmDetrendedSolver,
-    "covib_allatom_zigzag_fpocket": COVIBPaperFaithfulSolver,
     "frustratometer_awsem": FrustratometerSolver,
-    "fpocket": FPocketSolver,
+    "fpocket_volume": FPocketVolumeSolver,
     "ghecom": GHECOMSolver,
     "encom_nrgten": EnCoMSolver,
     "pykvfinder": PyKVFinderSolver,
     "autosite": AutoSiteSolver,
     "proflex_rigidity": ProFlexRigiditySolver,
     "bio3d_nma_cna": Bio3DNMACNASolver,
+    "binding_leverage_stress": BindingLeverageSolver,
+    "gnm_transfer_entropy": GNMTransferEntropySolver,
 }
 
 CLASSICAL_TRACK_A_SOLVERS: tuple[str, ...] = (
@@ -106,15 +110,16 @@ CLASSICAL_TRACK_B_SOLVERS: tuple[str, ...] = (
     "sbsmma",
     "ohm",
     "ohm_detrended",
-    "covib_allatom_zigzag_fpocket",
     "frustratometer_awsem",
-    "fpocket",
+    "fpocket_volume",
     "ghecom",
     "encom_nrgten",
     "pykvfinder",
     "autosite",
     "proflex_rigidity",
     "bio3d_nma_cna",
+    "binding_leverage_stress",
+    "gnm_transfer_entropy",
 )
 
 CLASSICAL_STANDARD_SOLVERS: tuple[str, ...] = (
@@ -126,21 +131,22 @@ CLASSICAL_STANDARD_SOLVERS: tuple[str, ...] = (
     "enm_prs_track_a",
     "essa_track_a",
     "rin_betweenness",
-    # Track B-Physics standard (14)
+    # Track B-Physics standard (15)
     "bond_to_bond_bagpype",
     "enm_prs_anm",
     "essa_prody",
     "sbsmma",
     "ohm",
-    "covib_allatom_zigzag_fpocket",
     "frustratometer_awsem",
-    "fpocket",
+    "fpocket_volume",
     "ghecom",
     "encom_nrgten",
     "pykvfinder",
     "autosite",
     "proflex_rigidity",
     "bio3d_nma_cna",
+    "binding_leverage_stress",
+    "gnm_transfer_entropy",
 )
 
 CLASSICAL_DETRENDED_PAIRS: tuple[tuple[str, str], ...] = (
@@ -159,12 +165,11 @@ __all__ = [
     "CLASSICAL_TRACK_A_SOLVERS",
     "CLASSICAL_TRACK_B_SOLVERS",
     "AutoSiteSolver",
+    "BindingLeverageSolver",
     "Bio3DNMACNASolver",
     "BondToBondBagPypeSolver",
     "BondToBondTrackADetrendedSolver",
     "BondToBondTrackASolver",
-    "COVIBOpenSolver",
-    "COVIBPaperFaithfulSolver",
     "ENMPRSANMDetrendedSolver",
     "ENMPRSANMSolver",
     "ENMPRSTrackADetrendedSolver",
@@ -172,11 +177,12 @@ __all__ = [
     "ESSAProDySolver",
     "ESSATrackASolver",
     "EnCoMSolver",
-    "FPocketSolver",
+    "FPocketVolumeSolver",
     "FrustratometerSolver",
     "GHECOMSolver",
     "GNMMarkovDetrendedSolver",
     "GNMMarkovSolver",
+    "GNMTransferEntropySolver",
     "OhmDetrendedSolver",
     "OhmSolver",
     "ProFlexRigiditySolver",

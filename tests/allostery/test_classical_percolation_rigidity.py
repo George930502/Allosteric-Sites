@@ -395,12 +395,19 @@ def _proflex_available() -> bool:
 
 @pytest.mark.requires_structures
 @pytest.mark.skipif(not _ohm_frust_tools_available(), reason="Local .tools/ Ohm/Frustratometer not installed")
-def test_real_ohm_and_frustratometer_on_tier1_4e43_with_invariance_and_r3() -> None:
+def test_real_ohm_and_frustratometer_on_tier1_sample_with_invariance_and_r3() -> None:
     from evalpipe.models import BenchmarkEntry
     from evalpipe.runner import _run_se3_permutation_invariance_check
 
     manifest = json.loads((REPO_ROOT / "data" / "benchmarks" / "tier1_dev.json").read_text(encoding="utf-8"))
-    entry_dict = next(e for e in manifest["entries"] if e["apo_pdb"] == "4E43")
+    entry_dict = min(
+        (
+            e
+            for e in manifest["entries"]
+            if len(e["apo_chains"]) == 1 and (e.get("apo_resolution_A") or 99.0) <= 3.0
+        ),
+        key=lambda e: e["n_residues_apo"],
+    )
     entry = BenchmarkEntry.model_validate(entry_dict)
     struct = load_and_clean_structure(REPO_ROOT / entry.apo_cif_path, entry.apo_chains)
     graph = build_structural_graph(struct)

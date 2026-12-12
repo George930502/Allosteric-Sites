@@ -249,7 +249,7 @@ def _run_ohm_r3_ca_percolation(
 
 
 class OhmSolver:
-    """CB3 Mandatory Seed #2: Ohm atom-contact percolation (Wang et al. 2020, Nat. Commun.)."""
+    """Ohm atom-contact percolation (Wang et al. 2020, Nat. Commun.)."""
 
     def __init__(
         self,
@@ -275,10 +275,13 @@ class OhmSolver:
             solver_name="ohm",
             family="percolation_modes",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=True,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="native_ca",
+            uses_se3_canonicalization=True,
             hyperparameters={
                 "tool": "ohm",
                 "r0_cutoff_A": self._distance_cutoff,
@@ -486,10 +489,13 @@ class OhmDetrendedSolver:
             solver_name="ohm_detrended",
             family="percolation_modes",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=True,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="native_ca",
+            uses_se3_canonicalization=True,
             hyperparameters={
                 **self._base.metadata.hyperparameters,
                 "distance_detrending": "pava_monotone_nonincreasing",
@@ -704,7 +710,7 @@ def parse_frustratometer_configurational_file(
 
 
 class FrustratometerSolver:
-    """CB3 Secondary #11: AWSEM local configurational frustration 5 Å density (Ferreiro 2007 / Parra 2016)."""
+    """AWSEM local configurational frustration 5 Å density (Ferreiro 2007 / Parra 2016)."""
 
     def __init__(
         self,
@@ -724,10 +730,13 @@ class FrustratometerSolver:
             solver_name="frustratometer_awsem",
             family="percolation_modes",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="unsupported",
+            uses_se3_canonicalization=True,
             hyperparameters={
                 "tool": "pytorch-frustratometer",
                 "force_field": "AWSEM",
@@ -877,7 +886,7 @@ def parse_proflex_flex_pdb(
 
 
 class ProFlexRigiditySolver:
-    """Track B-Physics Expansion #4: FIRST / ProFlex 3D pebble-game rigidity percolation (Jacobs et al. 2001)."""
+    """FIRST / ProFlex 3D pebble-game rigidity percolation (Jacobs et al. 2001)."""
 
     def __init__(
         self,
@@ -895,10 +904,13 @@ class ProFlexRigiditySolver:
             solver_name="proflex_rigidity",
             family="rigidity_percolation",
             paradigm="classical_physics",
+            taxonomy_group="classical",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=False,
+            r3_policy="unsupported",
+            uses_se3_canonicalization=True,
             hyperparameters={
                 "tool": "MSU ProFlex 5.2 (FIRST pebble game)",
                 "protonation": "reduce -NOFLIP -Quiet",

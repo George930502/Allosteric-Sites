@@ -1,1 +1,1 @@
-"""Stage 3 coarse-grained and multiscale domain-reduction solvers."""
+"""Coarse-grained and multiscale domain-reduction allosteric solvers (Stage 2+)."""

@@ -329,34 +329,81 @@ def canonicalize_se3_structure(structure: CleanedStructure) -> CleanedStructure:
     if n >= 3:
         cov = centered.T @ centered
         eigvals, eigvecs = np.linalg.eigh(cov)
-        # Order eigenvectors by descending eigenvalue
+        # Order eigenvalues/eigenvectors descending
         order = np.argsort(eigvals)[::-1]
+        vals = eigvals[order]
         vecs = eigvecs[:, order].copy()
 
-        # Deterministic intrinsic vector u in canonical residue order to fix ± sign
-        weights = (np.arange(n, dtype=np.float64) + 1.0) / float(n)
-        u_vec = weights @ centered
+        # Check for PCA eigenvalue degeneracy (e.g., symmetric C_n / D_n oligomers or spherical folds).
+        # Because eigenvalues of centered.T @ centered are exact SO(3) invariants, this branch
+        # decision is strictly SO(3)- and permutation-invariant.
+        eig_scale = max(float(vals[0]), 1.0)
+        gap01 = float(vals[0] - vals[1]) / eig_scale
+        gap12 = float(vals[1] - vals[2]) / eig_scale
+        is_degenerate = (gap01 < 1e-2) or (gap12 < 1e-2)
 
-        for k in (0, 1):
-            vk = vecs[:, k]
-            proj = float(np.dot(u_vec, vk))
-            if abs(proj) < 1e-8:
-                # Fallback to first residue with non-negligible projection
-                res_projs = centered @ vk
-                nonzero = np.flatnonzero(np.abs(res_projs) > 1e-6)
-                if nonzero.size > 0:
-                    proj = float(res_projs[int(nonzero[0])])
-            if proj < 0.0:
-                vecs[:, k] = -vk
+        # Deterministic intrinsic residue-weighted moment vectors in canonical residue order
+        t_idx = (np.arange(n, dtype=np.float64) + 1.0) / float(n)
+        u_vec = t_idx @ centered
 
-        # Enforce right-handed proper rotation (det = +1) preserving L-amino acid chirality
-        v2 = np.cross(vecs[:, 0], vecs[:, 1])
-        v2_norm = float(np.linalg.norm(v2))
-        if v2_norm > 1e-12:
-            vecs[:, 2] = v2 / v2_norm
-        elif np.linalg.det(vecs) < 0.0:
-            vecs[:, 2] = -vecs[:, 2]
-        rot = vecs
+        if is_degenerate:
+            # Construct a strictly SO(3)-equivariant right-handed frame via Gram-Schmidt on
+            # deterministic intrinsic moment vectors (zero PCA eigenspace rotation ambiguity).
+            u1 = u_vec.copy()
+            if float(np.linalg.norm(u1)) < 1e-8:
+                norms = np.linalg.norm(centered, axis=1)
+                nz = np.flatnonzero(norms > 1e-6)
+                u1 = centered[int(nz[0])].copy() if nz.size > 0 else np.array([1.0, 0.0, 0.0])
+            e0 = u1 / max(float(np.linalg.norm(u1)), 1e-12)
+
+            u2_candidates = [
+                (t_idx * t_idx) @ centered,
+                np.sin(2.0 * np.pi * t_idx) @ centered,
+                np.cos(2.0 * np.pi * t_idx) @ centered,
+            ]
+            e1: np.ndarray | None = None
+            for cand in u2_candidates:
+                perp = cand - float(np.dot(cand, e0)) * e0
+                pn = float(np.linalg.norm(perp))
+                if pn > 1e-6:
+                    e1 = perp / pn
+                    break
+            if e1 is None:
+                for i in range(n):
+                    perp = centered[i] - float(np.dot(centered[i], e0)) * e0
+                    pn = float(np.linalg.norm(perp))
+                    if pn > 1e-6:
+                        e1 = perp / pn
+                        break
+            if e1 is None:
+                ref = np.array([0.0, 0.0, 1.0]) if abs(e0[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+                perp = ref - float(np.dot(ref, e0)) * e0
+                e1 = perp / max(float(np.linalg.norm(perp)), 1e-12)
+
+            e2 = np.cross(e0, e1)
+            e2 = e2 / max(float(np.linalg.norm(e2)), 1e-12)
+            rot = np.column_stack([e0, e1, e2])
+        else:
+            for k in (0, 1):
+                vk = vecs[:, k]
+                proj = float(np.dot(u_vec, vk))
+                if abs(proj) < 1e-8:
+                    # Fallback to first residue with non-negligible projection
+                    res_projs = centered @ vk
+                    nonzero = np.flatnonzero(np.abs(res_projs) > 1e-6)
+                    if nonzero.size > 0:
+                        proj = float(res_projs[int(nonzero[0])])
+                if proj < 0.0:
+                    vecs[:, k] = -vk
+
+            # Enforce right-handed proper rotation (det = +1) preserving L-amino acid chirality
+            v2 = np.cross(vecs[:, 0], vecs[:, 1])
+            v2_norm = float(np.linalg.norm(v2))
+            if v2_norm > 1e-12:
+                vecs[:, 2] = v2 / v2_norm
+            elif np.linalg.det(vecs) < 0.0:
+                vecs[:, 2] = -vecs[:, 2]
+            rot = vecs
 
     def _xform(pts: np.ndarray) -> np.ndarray:
         return (pts - centroid) @ rot
@@ -673,6 +720,65 @@ def conditional_quantile_score(
     return np.where(np.isfinite(p_scores), p_scores, 0.0)
 
 
+def build_anm_hessian(
+    coords: np.ndarray,
+    dmat: np.ndarray,
+    k_mat: np.ndarray,
+) -> np.ndarray:
+    """Assemble the exact 3N x 3N anisotropic harmonic Hessian from spring matrix ``k_mat``."""
+    n = coords.shape[0]
+    H = np.zeros((3 * n, 3 * n), dtype=np.float64)
+    iu, ju = np.where(np.triu(k_mat > 0.0, k=1))
+    if iu.size == 0:
+        return H
+
+    diffs = coords[iu] - coords[ju]
+    dists = dmat[iu, ju]
+    inv_d2 = 1.0 / np.maximum(dists * dists, 1e-12)
+    weights = k_mat[iu, ju] * inv_d2
+
+    blocks = weights[:, None, None] * (diffs[:, :, None] * diffs[:, None, :])
+    H_view = H.reshape(n, 3, n, 3)
+    H_view[iu, :, ju, :] = -blocks
+    H_view[ju, :, iu, :] = -blocks
+
+    diag_blocks = np.zeros((n, 3, 3), dtype=np.float64)
+    np.add.at(diag_blocks, iu, blocks)
+    np.add.at(diag_blocks, ju, blocks)
+    idx = np.arange(n)
+    H_view[idx, :, idx, :] = diag_blocks
+
+    H = 0.5 * (H + H.T)
+    return H
+
+
+def lowest_nonzero_modes(
+    H: np.ndarray,
+    n_modes: int,
+    n_components: int,
+    zero_tol: float = 1e-8,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Extract the lowest ``n_modes`` non-zero eigenmodes ``(eigvals, eigvecs)`` of 3N x 3N ``H``."""
+    dim = H.shape[0]
+    if dim <= 6:
+        return np.zeros(0, dtype=np.float64), np.zeros((dim, 0), dtype=np.float64)
+
+    k_req = min(dim, max(6 * n_components + n_modes + 6, n_modes + 12))
+    eigvals, eigvecs = eigh(H, subset_by_index=(0, k_req - 1))
+    scale = float(np.max(np.abs(eigvals))) if eigvals.size > 0 else 1.0
+    tol = max(zero_tol, zero_tol * max(scale, 1.0))
+    nz = np.where(eigvals > tol)[0]
+
+    if nz.size < n_modes and k_req < dim:
+        eigvals, eigvecs = eigh(H)
+        scale = float(np.max(np.abs(eigvals))) if eigvals.size > 0 else 1.0
+        tol = max(zero_tol, zero_tol * max(scale, 1.0))
+        nz = np.where(eigvals > tol)[0]
+
+    sel = nz[: min(n_modes, nz.size)]
+    return eigvals[sel], eigvecs[:, sel]
+
+
 def degrade_structure_to_r3(
     structure: CleanedStructure,
     beta: float = 1.0,
@@ -685,6 +791,7 @@ __all__ = [
     "REPO_ROOT",
     "adfr_tool_path",
     "biophys_python_path",
+    "build_anm_hessian",
     "build_pdb_residue_lookup",
     "canonical_permutation",
     "canonicalize_se3_structure",
@@ -693,6 +800,7 @@ __all__ = [
     "degrade_structure_to_r3",
     "isotonic_distance_detrend_matrix",
     "isotonic_distance_detrend_scores",
+    "lowest_nonzero_modes",
     "proflex_home_path",
     "r_bio3d_rscript_path",
     "resolve_orthosteric_indices",

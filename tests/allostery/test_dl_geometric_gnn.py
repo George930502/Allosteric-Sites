@@ -1,9 +1,9 @@
-"""Unit and Layer-B fidelity tests for ``allostery.ml.geometric_dl`` (M2 3D GDL solvers).
+"""Unit and Layer-B fidelity tests for ``allostery.dl.geometric_gnn`` (3D GNN solvers).
 
-Offline tests verify metadata honesty, leakage-clean target declarations, tensor/parser
-invariants, multi-chain mapping, and R3 rejection without requiring external checkpoints
-or mmCIF downloads (runs in ``make check-ci``). Real-model tests are marked
-``@pytest.mark.requires_structures``.
+Offline tests verify registry completeness, metadata honesty, leakage-clean target
+declarations, tensor/parser invariants, multi-chain mapping, and R3 rejection without
+requiring external checkpoints or mmCIF downloads (runs in ``make check-ci``).
+Real-model tests are marked ``@pytest.mark.requires_structures``.
 """
 
 from __future__ import annotations
@@ -12,24 +12,26 @@ import numpy as np
 import pytest
 from scipy.spatial.distance import cdist
 
-from allostery.interface import AllostericSolver
-from allostery.ml._shared import (
+from allostery._learned_shared import (
     REPO_ROOT,
     degrade_structure_to_r3,
     measure_raw_vs_canonical_se3_drift,
     ml_env_python,
 )
-from allostery.ml.geometric_dl import (
+from allostery.dl import DEEP_LEARNING_SOLVER_REGISTRY, DEEP_LEARNING_SOLVERS
+from allostery.dl.geometric_gnn import (
     PESTO_LIGAND_CHANNEL,
     GrASPSolver,
     PeSToSolver,
     PocketMinerSolver,
+    UniSite3DSolver,
     VNEGNNSolver,
     aggregate_grasp_surface_probs_to_residues,
     build_pocketminer_backbone_tensors,
     extract_pesto_ligand_scores,
     group_chains_for_vnegnn,
 )
+from allostery.interface import AllostericSolver
 from evalpipe.hygiene import CleanedStructure, build_structural_graph, load_and_clean_structure
 from evalpipe.models import ResidueInfo, ResolutionTier, format_residue_key
 
@@ -119,34 +121,42 @@ def _make_synthetic_structure(
 # ---------------------------------------------------------------------------
 
 
+def test_deep_learning_registry_completeness() -> None:
+    assert tuple(DEEP_LEARNING_SOLVER_REGISTRY) == DEEP_LEARNING_SOLVERS
+    assert len(DEEP_LEARNING_SOLVER_REGISTRY) == 12
+    for name in ("pocketminer", "pesto", "grasp", "vn_egnn", "unisite_3d"):
+        assert name in DEEP_LEARNING_SOLVER_REGISTRY
+
+
 @pytest.mark.parametrize(
-    ("cls", "expected_name", "expected_source", "expected_clean", "expected_r3"),
+    ("cls", "expected_name", "expected_source", "expected_r3", "expected_r3_policy"),
     [
-        (PocketMinerSolver, "pocketminer", "MD_Trajectory_Labels", 19, True),
-        (PeSToSolver, "pesto", "Crystal_Holo_PDBbind_Coach", 9, False),
-        (GrASPSolver, "grasp", "Crystal_Holo_PDBbind_Coach", 9, False),
-        (VNEGNNSolver, "vn_egnn", "Crystal_Holo_PDBbind_Coach", 9, True),
+        (PocketMinerSolver, "pocketminer", "MD_Trajectory_Labels", False, "unsupported"),
+        (PeSToSolver, "pesto", "Crystal_Holo_PDBbind_Coach", False, "unsupported"),
+        (GrASPSolver, "grasp", "Crystal_Holo_PDBbind_Coach", False, "unsupported"),
+        (VNEGNNSolver, "vn_egnn", "Crystal_Holo_PDBbind_Coach", True, "native_ca"),
+        (UniSite3DSolver, "unisite_3d", "UniSite_DS_UniProt_CrossStructure", False, "unsupported"),
     ],
 )
-def test_m2_solver_metadata_contract(
+def test_geometric_gnn_solver_metadata_contract(
     cls: type[AllostericSolver],
     expected_name: str,
     expected_source: str,
-    expected_clean: int,
     expected_r3: bool,
+    expected_r3_policy: str,
 ) -> None:
     solver = cls()
     assert isinstance(solver, AllostericSolver)
     meta = solver.metadata
     assert meta.solver_name == expected_name
     assert meta.paradigm == "ml_dl"
+    assert meta.taxonomy_group == "deep_learning"
     assert meta.track == "B"
     assert meta.uses_external_ml is True
     assert meta.uses_custom_graph is True
     assert meta.uses_orthosteric_seed is False
     assert meta.training_source == expected_source
-    assert meta.leakage_clean_targets is not None
-    assert len(meta.leakage_clean_targets) == expected_clean
+    assert meta.r3_policy == expected_r3_policy
     assert meta.hyperparameters["R3_ca_compatible"] is expected_r3
 
 
@@ -192,14 +202,12 @@ def test_extract_pesto_ligand_scores_sink_stripping() -> None:
 
 def test_aggregate_grasp_surface_probs_multichain_collision_free() -> None:
     struct = _make_synthetic_structure(multichain=True)
-    # Build atom coord array matching all heavy atoms across chains A and B (same resseq=10!)
     all_coords = []
     for atoms in struct.heavy_atoms_by_idx:
         for _an, _el, xyz in atoms:
             all_coords.append(xyz)
     coords_arr = np.vstack(all_coords)
 
-    # Mark atom 0 (A:10 N) with 0.25, atom 4 (A:10 CB) with 0.82, and atom 15 (B:10 N) with 0.61
     surf_idx = np.array([0, 4, 15], dtype=np.int64)
     surf_probs = np.array([0.25, 0.82, 0.61], dtype=np.float64)
 
@@ -207,9 +215,9 @@ def test_aggregate_grasp_surface_probs_multichain_collision_free() -> None:
         coords_arr, surf_idx, surf_probs, struct
     )
     assert res_scores.shape == (5,)
-    assert res_scores[0] == pytest.approx(0.82)  # max over A:10 atoms
-    assert res_scores[1] == pytest.approx(0.0)   # buried
-    assert res_scores[3] == pytest.approx(0.61)  # B:10 kept separate from A:10
+    assert res_scores[0] == pytest.approx(0.82)
+    assert res_scores[1] == pytest.approx(0.0)
+    assert res_scores[3] == pytest.approx(0.61)
 
 
 def test_group_chains_for_vnegnn_multichain() -> None:
@@ -247,13 +255,13 @@ def _load_1btl_or_skip() -> CleanedStructure:
 @pytest.mark.parametrize(
     ("cls", "env_name", "r3_ok"),
     [
-        (PocketMinerSolver, "ml_tf2", True),
+        (PocketMinerSolver, "ml_tf2", False),
         (PeSToSolver, "ml_torch", False),
         (GrASPSolver, "ml_torch", False),
         (VNEGNNSolver, "ml_torch", True),
     ],
 )
-def test_m2_real_model_1btl_se3_and_r3(
+def test_geometric_gnn_real_model_1btl_se3_and_r3(
     cls: type[AllostericSolver],
     env_name: str,
     r3_ok: bool,

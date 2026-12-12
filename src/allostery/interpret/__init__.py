@@ -1,1 +1,1 @@
-"""Mechanistic interpretability, pathway attribution, and visualization utilities."""
+"""Mechanistic interpretability, pathway attribution, and visualization utilities (Stage 2+)."""

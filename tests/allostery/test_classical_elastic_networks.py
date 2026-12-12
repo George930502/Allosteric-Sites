@@ -462,3 +462,118 @@ def test_real_r3_behavior_encom_and_bio3d() -> None:
     out_bio = Bio3DNMACNASolver().solve(struct_r3, graph_r3, ortho, seed=42)
     assert len(out_bio.residue_scores) == len(struct_r3.residues)
     assert float(np.std(out_bio.residue_scores)) > 0.0
+
+
+# ---------------------------------------------------------------------------
+# GNMTransferEntropySolver (Info-GNM-RST)
+# ---------------------------------------------------------------------------
+
+
+def test_gnm_transfer_entropy_matlab_equivalence_asymmetry_and_invariance() -> None:
+    import math
+
+    from scipy.linalg import eigh
+
+    from allostery.classical import CLASSICAL_SOLVER_REGISTRY
+    from allostery.classical.elastic_networks import (
+        GNMTransferEntropySolver,
+        compute_gnm_transfer_entropy,
+    )
+    from evalpipe.contract import AllostericSolver, SolverOutput
+    from evalpipe.models import ResolutionTier
+
+    assert "gnm_transfer_entropy" in CLASSICAL_SOLVER_REGISTRY
+    solver = GNMTransferEntropySolver()
+    assert isinstance(solver, AllostericSolver)
+    assert solver.metadata.taxonomy_group == "classical"
+    assert solver.metadata.uses_external_ml is False
+    assert solver.metadata.r3_policy == "native_ca"
+    assert solver.metadata.uses_se3_canonicalization is False
+
+    # Asymmetric 24-residue 3D fold so T_{i->j} != T_{j->i}
+    rng = np.random.default_rng(2026)
+    n = 24
+    pts = np.cumsum(rng.normal(scale=2.4, size=(n, 3)), axis=0)
+    net_te, tr_mut, tau = compute_gnm_transfer_entropy(pts, cutoff_A=7.5)
+
+    # Exact scalar reference matching Zenodo 22079486 GNM_path_TE_CMI_MI_sidechain.m L172-243
+    d = np.linalg.norm(pts[:, None, :] - pts[None, :, :], axis=-1)
+    K = -(d <= 7.5).astype(np.float64)
+    np.fill_diagonal(K, 0.0)
+    np.fill_diagonal(K, -np.sum(K, axis=1))
+    l_vals, U = eigh(K)
+    nz = l_vals > 1e-8
+    G0 = (U[:, nz] / l_vals[nz]) @ U[:, nz].T
+    cell_a = [
+        (np.outer(U[:, k], U[:, k]) / l_vals[k]) if l_vals[k] > 0.01 else np.zeros((n, n))
+        for k in range(n)
+    ]
+    ti_ref = np.zeros((n, n), dtype=np.float64)
+    for i in range(n):
+        for j in range(i + 1, n):
+            a_ek = sum(cell_a[k][j, j] * math.exp(-l_vals[k] * tau) for k in range(n))
+            b_ek = sum(cell_a[k][i, j] * math.exp(-l_vals[k] * tau) for k in range(n))
+            a = G0[j, j] ** 2 - a_ek**2
+            b = G0[i, i] * (G0[j, j] ** 2)
+            c = 2.0 * G0[i, j] * a_ek * b_ek
+            dd = -(b_ek**2 + G0[i, j] ** 2) * G0[j, j] - (a_ek**2) * G0[i, i]
+            f = G0[j, j]
+            g = G0[i, i] * G0[j, j] - G0[i, j] ** 2
+            if a > 0 and (b + c + dd) > 0 and f > 0 and g > 0:
+                ti_ref[i, j] = max(0.0, 0.5 * math.log(a) - 0.5 * math.log(b + c + dd) - 0.5 * math.log(f) + 0.5 * math.log(g))
+
+            a_ek = sum(cell_a[k][i, i] * math.exp(-l_vals[k] * tau) for k in range(n))
+            b_ek = sum(cell_a[k][j, i] * math.exp(-l_vals[k] * tau) for k in range(n))
+            a = G0[i, i] ** 2 - a_ek**2
+            b = G0[j, j] * (G0[i, i] ** 2)
+            c = 2.0 * G0[j, i] * a_ek * b_ek
+            dd = -(b_ek**2 + G0[j, i] ** 2) * G0[i, i] - (a_ek**2) * G0[j, j]
+            f = G0[i, i]
+            g = G0[j, j] * G0[i, i] - G0[j, i] ** 2
+            if a > 0 and (b + c + dd) > 0 and f > 0 and g > 0:
+                ti_ref[j, i] = max(0.0, 0.5 * math.log(a) - 0.5 * math.log(b + c + dd) - 0.5 * math.log(f) + 0.5 * math.log(g))
+
+    assert float(np.max(np.abs(tr_mut - ti_ref))) <= 1e-12
+    assert float(np.max(np.abs(tr_mut - tr_mut.T))) > 1e-4
+    assert np.allclose(net_te, np.sum(ti_ref - ti_ref.T, axis=1), atol=1e-12)
+
+    # Full SolverOutput + SE(3) & permutation invariance on R3
+    residues = [
+        ResidueInfo(
+            key=f"A:{i + 1}",
+            chain="A",
+            auth_seq_id=i + 1,
+            ins_code="",
+            comp="GLY",
+            ca_xyz=(float(pts[i, 0]), float(pts[i, 1]), float(pts[i, 2])),
+            cb_or_centroid_xyz=(float(pts[i, 0]), float(pts[i, 1]), float(pts[i, 2])),
+            rsasa=0.5,
+            ca_neighbors_10a=5,
+        )
+        for i in range(n)
+    ]
+    struct_r3 = CleanedStructure(
+        pdb_id="SYN_TE",
+        cif_path="syn_te.cif",
+        chains=["A"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=4.5,
+        title="Synthetic TE",
+        resolution_tier=ResolutionTier.R3,
+        b_factor_valid=False,
+        b_factor_reason="r3",
+        stripped_het_counts={},
+        residues=residues,
+        ca_coords=pts,
+        cb_coords=pts.copy(),
+        rsasa_array=np.full(n, 0.5, dtype=np.float64),
+        ca_neighbors_10a_array=np.full(n, 5, dtype=np.int64),
+        z_b_array=np.zeros(n, dtype=np.float64),
+        ca_dmat=d,
+        key_to_idx={r.key: i for i, r in enumerate(residues)},
+        heavy_atoms_by_idx=[[("CA", "C", pts[i])] for i in range(n)],
+    )
+    graph = build_structural_graph(struct_r3)
+    out1 = SolverOutput.model_validate(solver.solve(struct_r3, graph, [], seed=42))
+    assert out1.connectivity_matrix is not None
+    assert np.allclose(out1.residue_scores, net_te, atol=1e-12)

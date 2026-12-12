@@ -1,6 +1,6 @@
-"""M2 3D Geometric Deep Learning allosteric & binding-site discovery solvers.
+"""3D Geometric Deep Learning allosteric & binding-site discovery solvers.
 
-Implements four Day-1-audited Track B 3D geometric deep learning solvers under the
+Implements five Track B 3D geometric deep learning solvers under the
 canonical ``AllostericSolver`` contract:
 
 1. ``PocketMinerSolver`` (``pocketminer``): GVP-GNN cryptic pocket opening predictor
@@ -42,8 +42,7 @@ from typing import Any
 
 import numpy as np
 
-from allostery.interface import AllostericSolver, SolverMetadata, SolverOutput
-from allostery.ml._shared import (
+from allostery._learned_shared import (
     build_pdb_residue_lookup,
     canonicalize_se3_structure,
     get_leakage_clean_targets,
@@ -53,6 +52,7 @@ from allostery.ml._shared import (
     ml_tool_path,
     write_cleaned_pdb,
 )
+from allostery.interface import AllostericSolver, SolverMetadata, SolverOutput
 from evalpipe.hygiene import AA3_TO_1, CleanedStructure, GraphBundle
 from evalpipe.models import ResolutionTier
 
@@ -939,12 +939,16 @@ class PocketMinerSolver(AllostericSolver):
             solver_name="pocketminer",
             family="gvp_cryptic_pocket",
             paradigm="ml_dl",
+            taxonomy_group="deep_learning",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
             training_source="MD_Trajectory_Labels",
             leakage_clean_targets=get_leakage_clean_targets("pocketminer"),
+            r3_policy="unsupported",
+            uses_se3_canonicalization=self.canonicalize_se3,
+            raw_native_se3_drift=0.714421,
             hyperparameters={
                 "model_class": "MQAModel",
                 "node_features": [8, 50],
@@ -954,7 +958,8 @@ class PocketMinerSolver(AllostericSolver):
                 "dropout": 0.1,
                 "k_neighbors": 30,
                 "ablate_sidechain_vectors": True,
-                "R3_ca_compatible": True,
+                "R3_ca_compatible": False,
+                "fidelity_note_lf09": "Multi-chain (1, L, 4, 3) concatenation matches upstream validate_performance_on_xtals.py:22-36 and preserves inter-chain k-NN edges.",
                 "canonicalize_se3": self.canonicalize_se3,
                 "raw_native_se3_drift_1btl": 0.714421,
                 "raw_native_se3_drift_3chy": 0.589469,
@@ -962,7 +967,7 @@ class PocketMinerSolver(AllostericSolver):
                 "canonicalized_se3_drift_3chy": 0.0,
                 "checkpoint_sha256": get_model_checkpoint_sha256("pocketminer"),
             },
-            version="0.1.0",
+            version="0.2.0",
         )
 
     def solve(
@@ -978,6 +983,11 @@ class PocketMinerSolver(AllostericSolver):
         n = len(structure.residues)
         if n == 0:
             raise ValueError("PocketMinerSolver requires a non-empty CleanedStructure.")
+        if _is_ca_only_structure(structure):
+            raise RuntimeError(
+                "PocketMiner requires full backbone [N, CA, C, O] coordinates (Tier R1/R2); "
+                "Tier R3 C-alpha-only inputs collapse local backbone frames (HF-02)."
+            )
 
         work_struct = (
             canonicalize_se3_structure(structure) if self.canonicalize_se3 else structure
@@ -1047,12 +1057,16 @@ class PeSToSolver(AllostericSolver):
             solver_name="pesto",
             family="geometric_transformer_interface",
             paradigm="ml_dl",
+            taxonomy_group="deep_learning",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
             training_source="Crystal_Holo_PDBbind_Coach",
             leakage_clean_targets=get_leakage_clean_targets("pesto"),
+            r3_policy="unsupported",
+            uses_se3_canonicalization=self.canonicalize_se3,
+            raw_native_se3_drift=0.01552,
             hyperparameters={
                 "model_version": "i_v4_1_2021-09-07_11-21",
                 "output_channel": PESTO_LIGAND_CHANNEL,
@@ -1066,7 +1080,7 @@ class PeSToSolver(AllostericSolver):
                 "canonicalized_se3_drift_3chy": 0.0,
                 "checkpoint_sha256": get_model_checkpoint_sha256("pesto"),
             },
-            version="0.1.0",
+            version="0.2.0",
         )
 
     def solve(
@@ -1171,12 +1185,16 @@ class GrASPSolver(AllostericSolver):
             solver_name="grasp",
             family="gatv2_surface_graph",
             paradigm="ml_dl",
+            taxonomy_group="deep_learning",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
             training_source="Crystal_Holo_PDBbind_Coach",
             leakage_clean_targets=get_leakage_clean_targets("grasp"),
+            r3_policy="unsupported",
+            uses_se3_canonicalization=self.canonicalize_se3,
+            raw_native_se3_drift=0.864613,
             hyperparameters={
                 "model_arch": "gatv2",
                 "weight_groups": 1,
@@ -1195,7 +1213,7 @@ class GrASPSolver(AllostericSolver):
                 "canonicalized_se3_drift_3chy": 0.0,
                 "checkpoint_sha256": get_model_checkpoint_sha256("grasp"),
             },
-            version="0.1.0",
+            version="0.2.0",
         )
 
     def solve(
@@ -1294,12 +1312,16 @@ class VNEGNNSolver(AllostericSolver):
             solver_name="vn_egnn",
             family="virtual_node_egnn",
             paradigm="ml_dl",
+            taxonomy_group="deep_learning",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
             training_source="Crystal_Holo_PDBbind_Coach",
             leakage_clean_targets=get_leakage_clean_targets("vnegnn"),
+            r3_policy="native_ca",
+            uses_se3_canonicalization=self.canonicalize_se3,
+            raw_native_se3_drift=1.0,
             hyperparameters={
                 "backbone": "VNEGNN",
                 "input_features": 1280,
@@ -1318,7 +1340,7 @@ class VNEGNNSolver(AllostericSolver):
                 "canonicalized_se3_drift_3chy": 0.0,
                 "checkpoint_sha256": get_model_checkpoint_sha256("vnegnn"),
             },
-            version="0.1.0",
+            version="0.2.0",
         )
 
     def solve(
@@ -1392,6 +1414,322 @@ class VNEGNNSolver(AllostericSolver):
         )
 
 
+_UNISITE_3D_WORKER_SCRIPT = r"""
+import json
+import sys
+import types
+import warnings
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+import torch.utils.cpp_extension as _ce
+import torch.utils.file_baton as _fb
+
+if not hasattr(_ce, "FileBaton"):
+    _ce.FileBaton = _fb.FileBaton
+
+# Mechanical shim for Apple Clang on macOS arm64: strip unsupported -fopenmp from torchdrug JIT flags
+_orig_ce_load = _ce.load
+
+
+def _compat_ce_load(*args, **kwargs):
+    if "extra_cflags" in kwargs and kwargs["extra_cflags"]:
+        kwargs["extra_cflags"] = [f for f in kwargs["extra_cflags"] if f != "-fopenmp"]
+    elif len(args) >= 3 and args[2]:
+        args = list(args)
+        args[2] = [f for f in args[2] if f != "-fopenmp"]
+        args = tuple(args)
+    return _orig_ce_load(*args, **kwargs)
+
+
+_ce.load = _compat_ce_load
+
+import rdkit.Chem.Draw as _rdraw
+if not hasattr(_rdraw, "mplCanvas"):
+    _rdraw.mplCanvas = types.ModuleType("mplCanvas")
+    _rdraw.mplCanvas.Canvas = object
+
+# Deterministic pure-PyTorch shim for torch_cluster (knn_graph, radius_graph)
+_tc = types.ModuleType("torch_cluster")
+
+
+def _knn_graph(x, k, batch=None, loop=False, flow="source_to_target", cosine=False, num_workers=1):
+    n = int(x.shape[0])
+    if n <= 1:
+        return torch.zeros((2, 0), dtype=torch.long, device=x.device)
+    d = torch.cdist(x, x)
+    if not loop:
+        d.fill_diagonal_(float("inf"))
+    k_eff = min(int(k), max(0, n - (0 if loop else 1)))
+    _, idx = torch.topk(d, k=k_eff, dim=1, largest=False)
+    dst = torch.arange(n, device=x.device).unsqueeze(1).expand_as(idx).reshape(-1)
+    src = idx.reshape(-1)
+    return torch.stack([src, dst], dim=0) if flow == "source_to_target" else torch.stack([dst, src], dim=0)
+
+
+def _radius_graph(x, r, batch=None, loop=False, max_num_neighbors=32, flow="source_to_target", num_workers=1):
+    n = int(x.shape[0])
+    if n <= 1:
+        return torch.zeros((2, 0), dtype=torch.long, device=x.device)
+    d = torch.cdist(x, x)
+    mask = d <= float(r)
+    if not loop:
+        mask.fill_diagonal_(False)
+    dst, src = torch.where(mask)
+    return torch.stack([src, dst], dim=0) if flow == "source_to_target" else torch.stack([dst, src], dim=0)
+
+
+_tc.knn_graph = _knn_graph
+_tc.radius_graph = _radius_graph
+sys.modules["torch_cluster"] = _tc
+
+cfg = json.loads((Path.cwd() / "config.json").read_text(encoding="utf-8"))
+sys.path.insert(0, cfg["repo_root"])
+
+import esm  # noqa: E402
+from rdkit import Chem  # noqa: E402
+import torchdrug  # noqa: E402
+from unisite.data import residue_constants  # noqa: E402
+from unisite.model import detector  # noqa: E402
+
+torch.set_num_threads(1)
+esm_model, alphabet = esm.pretrained.load_model_and_alphabet(cfg["esm_path"])
+esm_model.eval()
+batch_converter = alphabet.get_batch_converter()
+
+model_conf = SimpleNamespace(
+    node_embed_size=256,
+    num_queries=32,
+    num_classes=1,
+    no_heads=8,
+    dropout=0.1,
+    aux_loss=True,
+    model_type="structure",
+    enc_layers=6,
+    gearnet_weight="",
+    dec_layers=6,
+    dim_feedforward=1024,
+    embed=SimpleNamespace(index_embed_size=32, aatype_embed_size=64),
+)
+net = detector.DetectorNetwork(model_conf)
+ckpt = torch.load(cfg["ckpt_path"], map_location="cpu", weights_only=False)
+state = {k.replace("module.", ""): v for k, v in ckpt["model"].items()}
+net.load_state_dict(state, strict=True)
+net.eval()
+
+def _embed_seq(seq_str):
+    max_w = 1022
+    L = len(seq_str)
+    if L <= max_w:
+        _, _, toks = batch_converter([("p", seq_str)])
+        with torch.no_grad():
+            out = esm_model(toks, repr_layers=[33])
+        return out["representations"][33][0, 1:1 + L].cpu()
+    acc = torch.zeros((L, 1280), dtype=torch.float32)
+    cnt = torch.zeros((L, 1), dtype=torch.float32)
+    stride = 512
+    starts = list(range(0, max(1, L - max_w + 1), stride))
+    if starts[-1] + max_w < L:
+        starts.append(L - max_w)
+    for st in starts:
+        ed = min(L, st + max_w)
+        _, _, toks = batch_converter([("p", seq_str[st:ed])])
+        with torch.no_grad():
+            out = esm_model(toks, repr_layers=[33])
+        acc[st:ed] += out["representations"][33][0, 1:1 + (ed - st)].cpu()
+        cnt[st:ed] += 1.0
+    return acc / cnt.clamp(min=1.0)
+
+chain_results = []
+for ch_pdb in cfg["chain_pdbs"]:
+    mol = Chem.MolFromPDBFile(ch_pdb, removeHs=True, sanitize=False)
+    if mol is None:
+        raise RuntimeError(f"RDKit failed to parse chain PDB: {ch_pdb}")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        protein = torchdrug.data.Protein.from_molecule(mol)
+        protein.view = "residue"
+    seq = protein.to_sequence().replace(".", "")
+    L = len(seq)
+    if L == 0 or int(protein.num_residue) != L:
+        chain_results.append({"res_nums": [], "probs": []})
+        continue
+    restypes = residue_constants.restypes
+    seq_x = [r if r in restypes else "X" for r in seq]
+    aatype = torch.tensor([residue_constants.restype_order_with_x[r] for r in seq_x], dtype=torch.long).unsqueeze(0)
+    seq_idx = (torch.arange(L, dtype=torch.long) + 1).unsqueeze(0)
+    res_mask = torch.ones((1, L), dtype=torch.bool)
+    esm_emb = _embed_seq(seq).unsqueeze(0)
+    packed = torchdrug.data.Protein.pack([protein])
+    res_nums = [int(x) for x in protein.residue_number.tolist()]
+    map_dict = {str(r): str(i + 1) for i, r in enumerate(res_nums)}
+    feats = {
+        "aatype": aatype,
+        "seq_idx": seq_idx,
+        "res_mask": res_mask,
+        "esm_embed": esm_emb,
+        "graph": packed,
+        "map_dict": [map_dict],
+        "length": [L],
+    }
+    with torch.no_grad():
+        out = net(feats)
+        cls_p = out["pred_logits"][0].softmax(-1)[:, 0]  # [Q]
+        mask_p = out["pred_masks"][0][:, :L].sigmoid()   # [Q, L]
+        res_p = (cls_p[:, None] * mask_p).max(dim=0).values.cpu().numpy()
+    chain_results.append({"res_nums": res_nums, "probs": [float(v) for v in res_p]})
+
+(Path.cwd() / "unisite_3d_out.json").write_text(json.dumps({"chains": chain_results}), encoding="utf-8")
+"""
+
+
+class UniSite3DSolver(AllostericSolver):
+    """Pure Deep Learning: UniSite-3D end-to-end set-prediction detector (Fan et al., NeurIPS 2025 Spotlight)."""
+
+    def __init__(
+        self,
+        *,
+        canonicalize_se3: bool = True,
+        timeout_sec: float = 900.0,
+        raw_native_se3_drift: float = 0.0,
+    ) -> None:
+        self.canonicalize_se3 = bool(canonicalize_se3)
+        self.timeout_sec = float(timeout_sec)
+        self.metadata = SolverMetadata(
+            solver_name="unisite_3d",
+            family="set_prediction_gnn",
+            paradigm="ml_dl",
+            taxonomy_group="deep_learning",
+            track="B",
+            uses_orthosteric_seed=False,
+            uses_custom_graph=True,
+            uses_external_ml=True,
+            training_source="UniSite_DS_UniProt_CrossStructure",
+            leakage_clean_targets=get_leakage_clean_targets("unisite_3d"),
+            r3_policy="unsupported",
+            uses_se3_canonicalization=self.canonicalize_se3,
+            raw_native_se3_drift=float(raw_native_se3_drift),
+            hyperparameters={
+                "architecture": "GearNetTransformer_DETR_32.8M",
+                "checkpoint": "uniste_3d_all.pth",
+                "esm_model": "esm2_t33_650M_UR50D",
+                "num_queries": 32,
+                "residue_aggregation": "max_query_cls_prob_times_mask_prob",
+                "canonicalize_se3": self.canonicalize_se3,
+                "R3_ca_compatible": False,
+            },
+            version="0.1.0",
+        )
+
+    def solve(
+        self,
+        structure: CleanedStructure,
+        graph: GraphBundle,
+        orthosteric_keys: Sequence[str],
+        *,
+        seed: int = 42,
+    ) -> SolverOutput:
+        _ = (graph, orthosteric_keys, seed)
+        t0 = time.perf_counter()
+        n = len(structure.residues)
+        if n == 0:
+            raise ValueError("UniSite3DSolver requires a non-empty CleanedStructure.")
+        if _is_ca_only_structure(structure):
+            raise RuntimeError(
+                "UniSite3DSolver requires all-atom heavy coordinates for RDKit/TorchDrug "
+                "protein graph construction (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
+            )
+
+        work_struct = (
+            canonicalize_se3_structure(structure) if self.canonicalize_se3 else structure
+        )
+        repo_root = ml_tool_path("repos/unisite")
+        ckpt_path = ml_tool_path("models/unisite/uniste_3d_all.pth")
+        esm_path = ml_tool_path("models/torch_cache/hub/checkpoints/esm2_t33_650M_UR50D.pt")
+        py_exe = ml_env_python("ml_torch")
+
+        # Group residues by chain in canonical order and write one PDB per chain
+        by_chain: dict[str, list[int]] = {}
+        order = canonical_residue_order(work_struct) if self.canonicalize_se3 else list(range(n))
+        for orig_idx in order:
+            by_chain.setdefault(work_struct.residues[orig_idx].chain, []).append(orig_idx)
+
+        with tempfile.TemporaryDirectory(prefix="unisite3d_") as tmpdir_str:
+            tmpdir = Path(tmpdir_str)
+            chain_pdbs: list[str] = []
+            chain_resmaps: list[dict[int, int]] = []
+            for ch_idx, ch_id in enumerate(sorted(by_chain)):
+                idxs = by_chain[ch_id]
+                # Write a minimal single-chain PDB with sequential 1..L resseq for exact 1-to-1 mapping
+                pdb_path = tmpdir / f"chain_{ch_idx}.pdb"
+                lines: list[str] = []
+                resseq_to_orig: dict[int, int] = {}
+                atom_serial = 1
+                for seq_pos, orig_idx in enumerate(idxs, start=1):
+                    res = work_struct.residues[orig_idx]
+                    resseq_to_orig[seq_pos] = orig_idx
+                    resname = res.comp.strip().upper()[:3].rjust(3)
+                    for aname, elem, xyz in work_struct.heavy_atoms_by_idx[orig_idx]:
+                        a_str = f" {aname:<3s}" if len(aname) < 4 else f"{aname[:4]:<4s}"
+                        el_str = (elem.strip().upper() or aname.strip()[0])[:2].rjust(2)
+                        lines.append(
+                            f"ATOM  {atom_serial:5d} {a_str} {resname} A{seq_pos:4d}    "
+                            f"{xyz[0]:8.3f}{xyz[1]:8.3f}{xyz[2]:8.3f}  1.00  0.00          {el_str}\n"
+                        )
+                        atom_serial += 1
+                lines.append("END\n")
+                pdb_path.write_text("".join(lines), encoding="utf-8")
+                chain_pdbs.append(str(pdb_path))
+                chain_resmaps.append(resseq_to_orig)
+
+            (tmpdir / "config.json").write_text(
+                json.dumps(
+                    {
+                        "repo_root": str(repo_root),
+                        "ckpt_path": str(ckpt_path),
+                        "esm_path": str(esm_path),
+                        "chain_pdbs": chain_pdbs,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            import os as _os
+
+            _unisite_env = ml_cache_env(
+                {
+                    "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1",
+                    "PATH": f"{py_exe.parent}:{_os.environ.get('PATH', '')}",
+                }
+            )
+            _run_subprocess_script(
+                py_exe,
+                _UNISITE_3D_WORKER_SCRIPT,
+                tmpdir,
+                env=_unisite_env,
+                timeout=self.timeout_sec,
+                label="unisite_3d",
+            )
+            out_data = json.loads((tmpdir / "unisite_3d_out.json").read_text(encoding="utf-8"))
+
+        scores = np.zeros(n, dtype=np.float64)
+        for ch_out, resseq_to_orig in zip(out_data["chains"], chain_resmaps):
+            for rnum, prob in zip(ch_out["res_nums"], ch_out["probs"]):
+                orig_idx = resseq_to_orig.get(int(rnum))
+                if orig_idx is not None and math.isfinite(float(prob)):
+                    scores[orig_idx] = float(prob)
+
+        return SolverOutput(
+            target_id=structure.pdb_id,
+            residue_keys=[r.key for r in structure.residues],
+            residue_scores=[float(v) for v in scores],
+            connectivity_matrix=None,
+            metadata=self.metadata,
+            runtime_sec=float(time.perf_counter() - t0),
+        )
+
+
 __all__ = [
     "GRASP_DEFAULT_CHECKPOINT_REL",
     "PESTO_CHANNELS",
@@ -1404,6 +1742,7 @@ __all__ = [
     "GrASPSolver",
     "PeSToSolver",
     "PocketMinerSolver",
+    "UniSite3DSolver",
     "VNEGNNSolver",
     "aggregate_grasp_surface_probs_to_residues",
     "build_pocketminer_backbone_tensors",

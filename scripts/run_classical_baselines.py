@@ -1,18 +1,23 @@
-"""Classical Physics Baselines benchmark runner on tier1_dev (n=19).
+"""Classical Physics Baselines benchmark runner on v1.0 tier1_dev (n=25) & aux_rigid_negatives (n=14).
 
-Executes all 29 classical baseline solvers (2 sanity controls + 11 Track A + 16 Track B-Physics,
-spanning all 17 papers' classical baselines) strictly on locked `tier1_dev` with certified
-`evalpipe` (`seed=42`, `beta=0.5`, `mode="full"`, `verify_invariance=True`),
-generates Track A / Track B-Physics / detrending comparison reports, and runs the
-Protocol §3.6 synthetic R1 -> R3 degradation ablation across all 21 standard solvers.
+Executes all 30 classical baseline solvers (2 sanity controls + 11 Track A + 17 Track B
+Pure Classical, including ``fpocket_volume``, ``binding_leverage_stress``, and
+``gnm_transfer_entropy``) strictly on locked ``v1.0`` ``tier1_dev`` with certified
+``evalpipe`` 0.3.0 / Protocol v3.2 (``seed=42``, ``beta=0.5``, ``mode="full"``,
+``verify_invariance=True``, ``timeout_sec=900.0``).
 
-NEVER reads or evaluates tier2a_checkpoint, tier2b_holdout, or tier3_challenge.
+Writes bulky raw evaluation reports strictly to gitignored ``outputs/benchmarks/classical/``
+(NEVER to ``experiments/runs/``) and distills compact ``<= 250 KB`` summary, comparison,
+and ablation JSONs into ``experiments/results/classical_tier1_*.json``.
+
+NEVER reads or evaluates ``tier2_holdout.json`` or ``tier3_challenge.json``.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -45,15 +50,20 @@ from evalpipe.runner import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCKED_TIER = "tier1_dev"
+RIGID_NEG_TIER = "aux_rigid_negatives"
 DEFAULT_SEED = 42
 DEFAULT_BETA = 0.5
+DEFAULT_TIMEOUT_SEC = 900.0
+
+RAW_OUT_DIR = REPO_ROOT / "outputs" / "benchmarks" / "classical"
+RAW_RUNS_DIR = RAW_OUT_DIR / "runs"
+RESULTS_DIR = REPO_ROOT / "experiments" / "results"
 
 R3_FALLBACK_SOLVERS: frozenset[str] = frozenset(
     {
         "bond_to_bond_bagpype",
         "essa_prody",
         "ohm",
-        "covib_allatom_zigzag_fpocket",
         "encom_nrgten",
     }
 )
@@ -80,11 +90,11 @@ ALL_SOLVER_ORDER: tuple[str, ...] = (
 
 
 def _full_report_path(solver_name: str) -> Path:
-    return REPO_ROOT / "outputs" / "benchmarks" / "classical" / "runs" / f"{solver_name}_tier1_full.json"
+    return RAW_RUNS_DIR / f"{solver_name}_tier1_full.json"
 
 
-def _milestone_report_path(solver_name: str) -> Path:
-    return REPO_ROOT / "experiments" / "runs" / f"classical_{solver_name}_tier1_full.json"
+def _rigid_neg_report_path(solver_name: str) -> Path:
+    return RAW_OUT_DIR / "rigid_negatives" / f"{solver_name}_rigid_neg.json"
 
 
 def _fmt_metric(val: float | None, signed: bool = False) -> str:
@@ -93,15 +103,30 @@ def _fmt_metric(val: float | None, signed: bool = False) -> str:
     return f"{val:+.4f}" if signed else f"{val:.4f}"
 
 
-def _make_lightweight_report(report: EvaluationRunReport) -> EvaluationRunReport:
-    """Create a lean, schema-valid EvaluationRunReport for git tracking under experiments/runs/.
+def _git_commit_sha() -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.stdout.strip() or "unknown"
+    except OSError:
+        return "unknown"
 
-    Omits verbose per-target `top5_sites` residue lists (retained in full under
-    gitignored `outputs/benchmarks/classical/runs/`) while preserving all scalar metrics, controls,
-    nulls, connectivity validation, invariance checks, and covariates.
-    """
-    lean_records = [rec.model_copy(update={"top5_sites": []}) for rec in report.records]
-    return report.model_copy(update={"records": lean_records})
+
+def _compute_auroc_binary(pos_scores: list[float], neg_scores: list[float]) -> float | None:
+    """Exact rank-based AUROC separating positive scores from negative scores."""
+    if not pos_scores or not neg_scores:
+        return None
+    pos = np.asarray(pos_scores, dtype=np.float64)
+    neg = np.asarray(neg_scores, dtype=np.float64)
+    # Pairwise comparison with 0.5 credit for ties
+    diff = pos[:, None] - neg[None, :]
+    wins = float(np.sum(diff > 0.0)) + 0.5 * float(np.sum(diff == 0.0))
+    return wins / float(pos.size * neg.size)
 
 
 def _evaluate_one_solver(
@@ -109,14 +134,15 @@ def _evaluate_one_solver(
     *,
     seed: int = DEFAULT_SEED,
     beta: float = DEFAULT_BETA,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     skip_existing: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate a single solver on tier1_dev (mode='full', verify_invariance=True)."""
+    """Evaluate a single solver on v1.0 tier1_dev (mode='full', verify_invariance=True)."""
     full_path = _full_report_path(solver_name)
-    milestone_path = _milestone_report_path(solver_name)
+    full_path.parent.mkdir(parents=True, exist_ok=True)
 
-    if skip_existing and full_path.exists() and milestone_path.exists():
-        rep = EvaluationRunReport.model_validate_json(milestone_path.read_text(encoding="utf-8"))
+    if skip_existing and full_path.exists():
+        rep = EvaluationRunReport.model_validate_json(full_path.read_text(encoding="utf-8"))
         ov = rep.aggregate_summary.get("overall", {})
         return {
             "solver_name": solver_name,
@@ -142,17 +168,14 @@ def _evaluate_one_solver(
         mode="full",
         beta=beta,
         seed=seed,
+        timeout_sec=timeout_sec,
         verify_invariance=True,
         base_dir=REPO_ROOT,
         solver_spec=spec,
         solver_sha256=solver_sha,
         output_path=full_path,
     )
-    lean = _make_lightweight_report(report)
-    milestone_path.parent.mkdir(parents=True, exist_ok=True)
-    milestone_path.write_text(lean.model_dump_json(indent=2) + "\n", encoding="utf-8")
     wall_sec = time.perf_counter() - t0
-
     ov = report.aggregate_summary.get("overall", {})
     return {
         "solver_name": solver_name,
@@ -172,11 +195,13 @@ def _evaluate_one_solver(
 
 def _extract_control2a_and_conn_stats(report: EvaluationRunReport) -> dict[str, Any]:
     """Extract Control 2A and N x N connectivity validation summary metrics from a report."""
-    non_blind = [r for r in report.records if r.stratum != "blind"]
+    non_blind = [r for r in report.records if r.stratum not in ("blind", "rigid_negative")]
     c2a_z: list[float] = []
     c2a_emp_pass = 0
     c2a_patch_z: list[float] = []
     c2a_patch_pass = 0
+    c2a_patch_p: list[float] = []
+    c2a_iid_p: list[float] = []
     c2a_mwu_pass = 0
     c2a_cliffs: list[float] = []
     c2a_total = 0
@@ -193,14 +218,18 @@ def _extract_control2a_and_conn_stats(report: EvaluationRunReport) -> dict[str, 
             if z is not None and np.isfinite(z):
                 c2a_z.append(float(z))
             p_emp = rec.control2a.get("p_empirical")
-            if p_emp is not None and float(p_emp) < 0.05:
-                c2a_emp_pass += 1
+            if p_emp is not None and np.isfinite(p_emp):
+                c2a_iid_p.append(float(p_emp))
+                if float(p_emp) < 0.05:
+                    c2a_emp_pass += 1
             pz = rec.control2a.get("patch_z_score")
             if pz is not None and np.isfinite(pz):
                 c2a_patch_z.append(float(pz))
             p_patch = rec.control2a.get("p_empirical_contiguous_patch")
-            if p_patch is not None and float(p_patch) < 0.05:
-                c2a_patch_pass += 1
+            if p_patch is not None and np.isfinite(p_patch):
+                c2a_patch_p.append(float(p_patch))
+                if float(p_patch) < 0.05:
+                    c2a_patch_pass += 1
             p_mwu = rec.control2a.get("mwu_p_greater")
             if p_mwu is not None and float(p_mwu) < 0.05:
                 c2a_mwu_pass += 1
@@ -224,8 +253,11 @@ def _extract_control2a_and_conn_stats(report: EvaluationRunReport) -> dict[str, 
     return {
         "c2a_n": c2a_total,
         "c2a_mean_z": float(np.mean(c2a_z)) if c2a_z else None,
+        "c2a_iid_mean_p": float(np.mean(c2a_iid_p)) if c2a_iid_p else None,
         "c2a_emp_pass_rate": (c2a_emp_pass / c2a_total) if c2a_total else None,
         "c2a_patch_mean_z": float(np.mean(c2a_patch_z)) if c2a_patch_z else None,
+        "c2a_patch_mean_p": float(np.mean(c2a_patch_p)) if c2a_patch_p else None,
+        "c2a_patch_pass_count": c2a_patch_pass,
         "c2a_patch_pass_rate": (c2a_patch_pass / c2a_total) if c2a_total else None,
         "c2a_mwu_pass_rate": (c2a_mwu_pass / c2a_total) if c2a_total else None,
         "c2a_mean_cliffs_delta": float(np.mean(c2a_cliffs)) if c2a_cliffs else None,
@@ -236,58 +268,63 @@ def _extract_control2a_and_conn_stats(report: EvaluationRunReport) -> dict[str, 
     }
 
 
-def run_comparisons(seed: int = DEFAULT_SEED) -> None:
-    """Generate Track A, Track B-Physics, and Raw-vs-Detrended comparison artifacts."""
-    runs_dir = REPO_ROOT / "experiments" / "runs"
-    out_dir = REPO_ROOT / "outputs" / "benchmarks" / "classical"
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    # 1. Track A leaderboard (baseline = random_noise)
-    track_a_cands = [
-        _milestone_report_path(name)
-        for name in (*CLASSICAL_TRACK_A_SOLVERS, "naive_proximity")
-    ]
-    compare_runs(
-        baseline_path=_milestone_report_path("random_noise"),
-        candidate_paths=track_a_cands,
-        out_md=out_dir / "track_a_leaderboard.md",
-        out_json=runs_dir / "classical_track_a_compare_tier1.json",
-        seed=seed,
-    )
-
-    # Pairwise Track A vs naive_proximity check
-    compare_runs(
-        baseline_path=_milestone_report_path("naive_proximity"),
-        candidate_paths=[_milestone_report_path(name) for name in CLASSICAL_TRACK_A_SOLVERS],
-        out_md=out_dir / "track_a_vs_proximity_leaderboard.md",
-        out_json=runs_dir / "classical_track_a_vs_proximity_tier1.json",
-        seed=seed,
-    )
-
-    # 2. Track B-Physics leaderboard (baseline = fpocket, plus random_noise reference)
-    track_b_cands = [
-        _milestone_report_path(name)
-        for name in (*[s for s in CLASSICAL_TRACK_B_SOLVERS if s != "fpocket"], "random_noise")
-    ]
-    compare_runs(
-        baseline_path=_milestone_report_path("fpocket"),
-        candidate_paths=track_b_cands,
-        out_md=out_dir / "track_b_leaderboard.md",
-        out_json=runs_dir / "classical_track_b_compare_tier1.json",
-        seed=seed,
-    )
-
-    # 3. Raw vs. Distance-Detrended paired ablation summary
+def run_comparisons(seed: int = DEFAULT_SEED) -> dict[str, Any]:
+    """Run pre-registered evalpipe compare families and detrending ablation."""
+    RAW_OUT_DIR.mkdir(parents=True, exist_ok=True)
     _, manifest_sha, _ = _load_and_verify_tier_manifest(REPO_ROOT, LOCKED_TIER)
+
+    # Family 1: Track A (m=11) vs random_noise
+    comp_ta_rand = compare_runs(
+        baseline_path=_full_report_path("random_noise"),
+        candidate_paths=[_full_report_path(name) for name in CLASSICAL_TRACK_A_SOLVERS],
+        holm_family_size=len(CLASSICAL_TRACK_A_SOLVERS),
+        out_md=RAW_OUT_DIR / "track_a_vs_random.md",
+        out_json=RAW_OUT_DIR / "track_a_vs_random.json",
+        seed=seed,
+    )
+
+    # Family 2: Track A (m=11) vs naive_proximity
+    comp_ta_prox = compare_runs(
+        baseline_path=_full_report_path("naive_proximity"),
+        candidate_paths=[_full_report_path(name) for name in CLASSICAL_TRACK_A_SOLVERS],
+        holm_family_size=len(CLASSICAL_TRACK_A_SOLVERS),
+        out_md=RAW_OUT_DIR / "track_a_vs_proximity.md",
+        out_json=RAW_OUT_DIR / "track_a_vs_proximity.json",
+        seed=seed,
+    )
+
+    # Family 3: Track B Pure Classical (m=16 non-anchor) vs fpocket_volume
+    tb_non_anchor = [s for s in CLASSICAL_TRACK_B_SOLVERS if s != "fpocket_volume"]
+    comp_tb_fpvol = compare_runs(
+        baseline_path=_full_report_path("fpocket_volume"),
+        candidate_paths=[_full_report_path(name) for name in tb_non_anchor],
+        holm_family_size=len(tb_non_anchor),
+        out_md=RAW_OUT_DIR / "track_b_vs_fpocket_volume.md",
+        out_json=RAW_OUT_DIR / "track_b_vs_fpocket_volume.json",
+        seed=seed,
+    )
+
+    # Family 4: Track B Pure Classical (m=17) vs random_noise
+    comp_tb_rand = compare_runs(
+        baseline_path=_full_report_path("random_noise"),
+        candidate_paths=[_full_report_path(name) for name in CLASSICAL_TRACK_B_SOLVERS],
+        holm_family_size=len(CLASSICAL_TRACK_B_SOLVERS),
+        out_md=RAW_OUT_DIR / "track_b_vs_random.md",
+        out_json=RAW_OUT_DIR / "track_b_vs_random.json",
+        seed=seed,
+    )
+
+    # Raw vs. Distance-Detrended paired ablation (6 pairs)
     detrend_pairs_out: list[dict[str, Any]] = []
     for raw_name, det_name in CLASSICAL_DETRENDED_PAIRS:
-        raw_path = _milestone_report_path(raw_name)
-        det_path = _milestone_report_path(det_name)
+        raw_path = _full_report_path(raw_name)
+        det_path = _full_report_path(det_name)
         raw_rep = EvaluationRunReport.model_validate_json(raw_path.read_text(encoding="utf-8"))
         det_rep = EvaluationRunReport.model_validate_json(det_path.read_text(encoding="utf-8"))
         comp_rep = compare_runs(
             baseline_path=raw_path,
             candidate_paths=[det_path],
+            holm_family_size=len(CLASSICAL_DETRENDED_PAIRS),
             seed=seed,
         )
         pair_comp = comp_rep.comparisons[0]
@@ -295,37 +332,29 @@ def run_comparisons(seed: int = DEFAULT_SEED) -> None:
         det_diag = _extract_control2a_and_conn_stats(det_rep)
 
         def _delta(a: float | None, b: float | None) -> float | None:
-            if a is None or b is None:
-                return None
-            return float(b - a)
+            return float(b - a) if (a is not None and b is not None) else None
 
+        pr_gate = (pair_comp.neutral_superiority_gate or {}).get("pr_auc_gate") or {}
+        pr_wilc = pr_gate.get("wilcoxon") or {}
         detrend_pairs_out.append(
             {
                 "raw_solver": raw_name,
                 "detrended_solver": det_name,
                 "track": raw_rep.solver_metadata.track,
                 "n_paired_targets": pair_comp.n_paired_targets,
-                "raw_mean_pr_auc": pair_comp.mean_pr_auc_baseline,
-                "detrended_mean_pr_auc": pair_comp.mean_pr_auc_candidate,
-                "delta_pr_auc": pair_comp.delta_pr_auc,
-                "raw_mean_auroc": pair_comp.mean_auroc_baseline,
-                "detrended_mean_auroc": pair_comp.mean_auroc_candidate,
-                "delta_auroc": pair_comp.delta_auroc,
-                "raw_mean_max_ji_top5": pair_comp.mean_max_ji_top5_baseline,
-                "detrended_mean_max_ji_top5": pair_comp.mean_max_ji_top5_candidate,
-                "delta_max_ji_top5": pair_comp.delta_max_ji_top5,
-                "stratum_summary": pair_comp.stratum_summary,
+                "raw_mean_pr_auc": round(pair_comp.mean_pr_auc_baseline, 6),
+                "detrended_mean_pr_auc": round(pair_comp.mean_pr_auc_candidate, 6),
+                "delta_pr_auc": round(pair_comp.delta_pr_auc, 6),
+                "p_wilcoxon_pr_auc": pr_wilc.get("p_two_sided"),
+                "p_holm_pr_auc": pr_gate.get("p_holm"),
+                "raw_mean_auroc": round(pair_comp.mean_auroc_baseline, 6),
+                "detrended_mean_auroc": round(pair_comp.mean_auroc_candidate, 6),
+                "delta_auroc": round(pair_comp.delta_auroc, 6),
+                "raw_mean_max_ji_top5": round(pair_comp.mean_max_ji_top5_baseline, 6),
+                "detrended_mean_max_ji_top5": round(pair_comp.mean_max_ji_top5_candidate, 6),
+                "delta_max_ji_top5": round(pair_comp.delta_max_ji_top5, 6),
                 "verdict": pair_comp.verdict,
-                "neutral_superiority_gate": pair_comp.neutral_superiority_gate,
                 "control2a": {
-                    "raw_mean_z": raw_diag["c2a_mean_z"],
-                    "detrended_mean_z": det_diag["c2a_mean_z"],
-                    "delta_mean_z": _delta(raw_diag["c2a_mean_z"], det_diag["c2a_mean_z"]),
-                    "raw_emp_pass_rate": raw_diag["c2a_emp_pass_rate"],
-                    "detrended_emp_pass_rate": det_diag["c2a_emp_pass_rate"],
-                    "delta_emp_pass_rate": _delta(
-                        raw_diag["c2a_emp_pass_rate"], det_diag["c2a_emp_pass_rate"]
-                    ),
                     "raw_patch_mean_z": raw_diag["c2a_patch_mean_z"],
                     "detrended_patch_mean_z": det_diag["c2a_patch_mean_z"],
                     "delta_patch_mean_z": _delta(
@@ -333,43 +362,95 @@ def run_comparisons(seed: int = DEFAULT_SEED) -> None:
                     ),
                     "raw_patch_pass_rate": raw_diag["c2a_patch_pass_rate"],
                     "detrended_patch_pass_rate": det_diag["c2a_patch_pass_rate"],
-                    "delta_patch_pass_rate": _delta(
-                        raw_diag["c2a_patch_pass_rate"], det_diag["c2a_patch_pass_rate"]
-                    ),
-                    "raw_mwu_pass_rate": raw_diag["c2a_mwu_pass_rate"],
-                    "detrended_mwu_pass_rate": det_diag["c2a_mwu_pass_rate"],
-                    "raw_mean_cliffs_delta": raw_diag["c2a_mean_cliffs_delta"],
-                    "detrended_mean_cliffs_delta": det_diag["c2a_mean_cliffs_delta"],
                 },
                 "connectivity": {
                     "raw_axis3_pass_rate": raw_diag["axis3_pass_rate"],
                     "detrended_axis3_pass_rate": det_diag["axis3_pass_rate"],
-                    "delta_axis3_pass_rate": _delta(
-                        raw_diag["axis3_pass_rate"], det_diag["axis3_pass_rate"]
-                    ),
                     "raw_all_axes_pass_rate": raw_diag["conn_all_axes_pass_rate"],
                     "detrended_all_axes_pass_rate": det_diag["conn_all_axes_pass_rate"],
-                    "delta_all_axes_pass_rate": _delta(
-                        raw_diag["conn_all_axes_pass_rate"],
-                        det_diag["conn_all_axes_pass_rate"],
-                    ),
                 },
             }
         )
 
-    detrend_payload = {
+    def _compact_comp(rep: Any) -> list[dict[str, Any]]:
+        rows = []
+        for c in rep.comparisons:
+            pr_g = (c.neutral_superiority_gate or {}).get("pr_auc_gate") or {}
+            pr_w = pr_g.get("wilcoxon") or {}
+            pr_ci = pr_g.get("bca_ci") or {}
+            au_g = (c.neutral_superiority_gate or {}).get("auroc_gate") or {}
+            au_w = au_g.get("wilcoxon") or {}
+            rows.append(
+                {
+                    "candidate_solver": c.candidate_name,
+                    "baseline_solver": c.baseline_name,
+                    "n_paired_targets": c.n_paired_targets,
+                    "n_family_tests": c.n_family_tests,
+                    "mean_pr_auc_candidate": round(c.mean_pr_auc_candidate, 6),
+                    "mean_pr_auc_baseline": round(c.mean_pr_auc_baseline, 6),
+                    "delta_pr_auc": round(c.delta_pr_auc, 6),
+                    "ci95_pr_auc": (
+                        [round(float(pr_ci["ci_low"]), 6), round(float(pr_ci["ci_high"]), 6)]
+                        if "ci_low" in pr_ci and "ci_high" in pr_ci
+                        else None
+                    ),
+                    "r_rb_pr_auc": round(float(pr_g["r_rb"]), 6) if pr_g.get("r_rb") is not None else None,
+                    "p_wilcoxon_pr_auc": pr_w.get("p_two_sided"),
+                    "p_holm_pr_auc": pr_g.get("p_holm"),
+                    "mean_auroc_candidate": round(c.mean_auroc_candidate, 6),
+                    "delta_auroc": round(c.delta_auroc, 6),
+                    "p_wilcoxon_auroc": au_w.get("p_two_sided"),
+                    "p_holm_auroc": au_g.get("p_holm"),
+                    "mean_max_ji_top5_candidate": round(c.mean_max_ji_top5_candidate, 6),
+                    "delta_max_ji_top5": round(c.delta_max_ji_top5, 6),
+                    "verdict": c.verdict,
+                    "parity_status": c.parity_status,
+                    "seed_parity": c.seed_parity,
+                    "ml_parity": c.ml_parity,
+                }
+            )
+        return rows
+
+    comparisons_payload = {
+        "schema_version": "2.0.0",
         "harness_version": HARNESS_VERSION,
+        "protocol_version": "3.2",
+        "git_commit_sha": _git_commit_sha(),
         "timestamp_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "tier": LOCKED_TIER,
         "eval_mode": "full",
         "manifest_sha256": manifest_sha,
         "seed": seed,
-        "pairs": detrend_pairs_out,
+        "families": {
+            "track_a_vs_random_noise": {
+                "m": len(CLASSICAL_TRACK_A_SOLVERS),
+                "baseline": "random_noise",
+                "comparisons": _compact_comp(comp_ta_rand),
+            },
+            "track_a_vs_naive_proximity": {
+                "m": len(CLASSICAL_TRACK_A_SOLVERS),
+                "baseline": "naive_proximity",
+                "comparisons": _compact_comp(comp_ta_prox),
+            },
+            "track_b_vs_fpocket_volume": {
+                "m": len(tb_non_anchor),
+                "baseline": "fpocket_volume",
+                "comparisons": _compact_comp(comp_tb_fpvol),
+            },
+            "track_b_vs_random_noise": {
+                "m": len(CLASSICAL_TRACK_B_SOLVERS),
+                "baseline": "random_noise",
+                "comparisons": _compact_comp(comp_tb_rand),
+            },
+        },
+        "detrending_ablation_pairs": detrend_pairs_out,
     }
-    (runs_dir / "classical_detrend_ablation_tier1.json").write_text(
-        json.dumps(detrend_payload, indent=2) + "\n",
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    (RESULTS_DIR / "classical_tier1_comparisons.json").write_text(
+        json.dumps(comparisons_payload, indent=2) + "\n",
         encoding="utf-8",
     )
+    return comparisons_payload
 
 
 def run_r1_to_r3_ablation(
@@ -377,10 +458,9 @@ def run_r1_to_r3_ablation(
     seed: int = DEFAULT_SEED,
     beta: float = DEFAULT_BETA,
 ) -> dict[str, Any]:
-    """Protocol §3.6 synthetic R1 -> R3 dev ablation on tier1_dev across 21 standard solvers."""
+    """Protocol §3.6 synthetic R1 -> R3 dev ablation on v1.0 tier1_dev (n=25)."""
     manifest, manifest_sha, _ = _load_and_verify_tier_manifest(REPO_ROOT, LOCKED_TIER)
 
-    # Pre-load and degrade all 19 tier1_dev structures in memory (never mutates manifests/files).
     degraded_targets: list[tuple[Any, Any, Any]] = []
     for entry in manifest.entries:
         cif_path = REPO_ROOT / entry.apo_cif_path
@@ -399,9 +479,8 @@ def run_r1_to_r3_ablation(
         spec = SOLVER_SPECS[solver_name]
         solver_obj, _ = load_solver(spec, base_dir=REPO_ROOT)
 
-        # Load R1 reference from committed milestone full report
         r1_rep = EvaluationRunReport.model_validate_json(
-            _milestone_report_path(solver_name).read_text(encoding="utf-8")
+            _full_report_path(solver_name).read_text(encoding="utf-8")
         )
         r1_ov = r1_rep.aggregate_summary.get("overall", {})
 
@@ -469,34 +548,38 @@ def run_r1_to_r3_ablation(
             "solver_name": solver_name,
             "track": solver_obj.metadata.track,
             "family": solver_obj.metadata.family,
+            "r3_policy": solver_obj.metadata.r3_policy,
             "r3_compatibility": r3_compat,
             "n_targets_total": n_total,
             "r1_n_failed": r1_rep.n_failed,
             "r3_n_ok": n_ok,
             "r3_n_failed": n_failed,
             "r3_failure_rate": round(n_failed / n_total, 4) if n_total else 0.0,
-            "r1_mean_pr_auc": r1_pr,
-            "r3_mean_pr_auc": r3_pr,
+            "r1_mean_pr_auc": round(r1_pr, 6) if r1_pr is not None else None,
+            "r3_mean_pr_auc": round(r3_pr, 6) if r3_pr is not None else None,
             "delta_pr_auc": (
-                float(r3_pr - r1_pr) if (r1_pr is not None and r3_pr is not None) else None
+                round(float(r3_pr - r1_pr), 6) if (r1_pr is not None and r3_pr is not None) else None
             ),
-            "r1_mean_auroc": r1_au,
-            "r3_mean_auroc": r3_au,
+            "r1_mean_auroc": round(r1_au, 6) if r1_au is not None else None,
+            "r3_mean_auroc": round(r3_au, 6) if r3_au is not None else None,
             "delta_auroc": (
-                float(r3_au - r1_au) if (r1_au is not None and r3_au is not None) else None
+                round(float(r3_au - r1_au), 6) if (r1_au is not None and r3_au is not None) else None
             ),
-            "r1_mean_max_ji_top5": r1_ji,
-            "r3_mean_max_ji_top5": r3_ji,
+            "r1_mean_max_ji_top5": round(r1_ji, 6) if r1_ji is not None else None,
+            "r3_mean_max_ji_top5": round(r3_ji, 6) if r3_ji is not None else None,
             "delta_max_ji_top5": (
-                float(r3_ji - r1_ji) if (r1_ji is not None and r3_ji is not None) else None
+                round(float(r3_ji - r1_ji), 6) if (r1_ji is not None and r3_ji is not None) else None
             ),
-            "r1_top5_hit_rate": r1_ov.get("top5_hit_rate"),
-            "r3_top5_hit_rate": r3_ov.get("top5_hit_rate"),
-            "r1_top5_any_overlap_rate": r1_ov.get("top5_any_overlap_rate"),
-            "r3_top5_any_overlap_rate": r3_ov.get("top5_any_overlap_rate"),
-            "r3_preformed_pr_auc": r3_agg["preformed"].get("mean_pr_auc"),
-            "r3_cryptic_pr_auc": r3_agg["cryptic"].get("mean_pr_auc"),
-            "r3_mean_runtime_sec": r3_agg.get("mean_runtime_sec"),
+            "r3_preformed_pr_auc": (
+                round(r3_agg["preformed"]["mean_pr_auc"], 6)
+                if r3_agg["preformed"].get("mean_pr_auc") is not None
+                else None
+            ),
+            "r3_cryptic_pr_auc": (
+                round(r3_agg["cryptic"]["mean_pr_auc"], 6)
+                if r3_agg["cryptic"].get("mean_pr_auc") is not None
+                else None
+            ),
             "wall_sec": round(wall_sec, 2),
             "error_samples": error_samples,
         }
@@ -504,8 +587,7 @@ def run_r1_to_r3_ablation(
         print(
             f"[R1->R3] {solver_name:30s} compat={r3_compat:12s} "
             f"ok={n_ok:2d}/{n_total} PR-AUC: {_fmt_metric(r1_pr)} -> {_fmt_metric(r3_pr)} "
-            f"({_fmt_metric(row['delta_pr_auc'], signed=True)}) "
-            f"AUROC: {_fmt_metric(r1_au)} -> {_fmt_metric(r3_au)} ({wall_sec:.1f}s)",
+            f"({_fmt_metric(row['delta_pr_auc'], signed=True)}) ({wall_sec:.1f}s)",
             flush=True,
         )
 
@@ -513,7 +595,6 @@ def run_r1_to_r3_ablation(
         "harness_version": HARNESS_VERSION,
         "timestamp_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "tier": LOCKED_TIER,
-        "eval_mode": "full",
         "ablation": "synthetic_r1_to_r3_protocol_sec3_6",
         "manifest_sha256": manifest_sha,
         "beta": float(beta),
@@ -521,26 +602,326 @@ def run_r1_to_r3_ablation(
         "n_targets": len(degraded_targets),
         "solvers": solver_results,
     }
-    out_path = REPO_ROOT / "experiments" / "runs" / "classical_r1_to_r3_ablation_tier1.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    RAW_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (RAW_OUT_DIR / "classical_r1_to_r3_ablation.json").write_text(
+        json.dumps(payload, indent=2) + "\n",
+        encoding="utf-8",
+    )
     return payload
 
 
+def run_rigid_negatives_calibration(
+    *,
+    seed: int = DEFAULT_SEED,
+    beta: float = DEFAULT_BETA,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    """Evaluate classical standard solvers + controls on aux_rigid_negatives (n=14)."""
+    _, rn_sha, _ = _load_and_verify_tier_manifest(REPO_ROOT, RIGID_NEG_TIER)
+    solvers_to_eval = ("random_noise", "naive_proximity", *CLASSICAL_STANDARD_SOLVERS)
+    rows: list[dict[str, Any]] = []
+
+    for solver_name in solvers_to_eval:
+        spec = SOLVER_SPECS[solver_name]
+        solver_obj, solver_sha = load_solver(spec, base_dir=REPO_ROOT)
+        rn_path = _rigid_neg_report_path(solver_name)
+        rn_path.parent.mkdir(parents=True, exist_ok=True)
+
+        rn_rep = evaluate_solver(
+            solver_obj,
+            tier=RIGID_NEG_TIER,
+            mode="fast",
+            beta=beta,
+            seed=seed,
+            timeout_sec=timeout_sec,
+            verify_invariance=False,
+            base_dir=REPO_ROOT,
+            solver_spec=spec,
+            solver_sha256=solver_sha,
+            output_path=rn_path,
+        )
+
+        # Extract tier1_dev Top-1 projected site scores
+        t1_rep = EvaluationRunReport.model_validate_json(
+            _full_report_path(solver_name).read_text(encoding="utf-8")
+        )
+        t1_top1_all: list[float] = []
+        t1_top1_hits: list[float] = []
+        for rec in t1_rep.records:
+            if rec.stratum in ("blind", "rigid_negative"):
+                continue
+            s_top1 = float(rec.top5_sites[0].score) if rec.top5_sites else 0.0
+            if not np.isfinite(s_top1):
+                s_top1 = 0.0
+            t1_top1_all.append(s_top1)
+            if rec.top5_hit or rec.top5_any_overlap:
+                t1_top1_hits.append(s_top1)
+
+        rn_top1_scores: list[float] = []
+        for rec in rn_rep.records:
+            s_top1 = float(rec.top5_sites[0].score) if rec.top5_sites else 0.0
+            if not np.isfinite(s_top1):
+                s_top1 = 0.0
+            rn_top1_scores.append(s_top1)
+
+        sep_auroc = _compute_auroc_binary(t1_top1_all, rn_top1_scores)
+        if t1_top1_hits:
+            threshold = float(np.median(t1_top1_hits))
+            threshold_source = "tier1_dev_median_true_hit_top1"
+        else:
+            threshold = float(np.median(t1_top1_all)) if t1_top1_all else 0.0
+            threshold_source = "tier1_dev_median_all_top1_fallback"
+
+        n_false_alarm = sum(1 for v in rn_top1_scores if v > threshold)
+        far = (n_false_alarm / float(len(rn_top1_scores))) if rn_top1_scores else None
+
+        row = {
+            "solver_name": solver_name,
+            "taxonomy_group": solver_obj.metadata.taxonomy_group,
+            "track": solver_obj.metadata.track,
+            "uses_orthosteric_seed": solver_obj.metadata.uses_orthosteric_seed,
+            "n_rigid_negatives": len(rn_rep.records),
+            "n_rn_evaluated": rn_rep.n_evaluated + rn_rep.n_blind,
+            "n_rn_failed": rn_rep.n_failed,
+            "tier1_top1_median": round(float(np.median(t1_top1_all)), 6) if t1_top1_all else None,
+            "rigid_neg_top1_median": (
+                round(float(np.median(rn_top1_scores)), 6) if rn_top1_scores else None
+            ),
+            "adaptive_threshold": round(threshold, 6),
+            "threshold_source": threshold_source,
+            "n_tier1_true_hits": len(t1_top1_hits),
+            "cross_protein_top1_auroc": round(sep_auroc, 6) if sep_auroc is not None else None,
+            "adaptive_false_alarm_rate": round(far, 6) if far is not None else None,
+            "n_false_alarms": n_false_alarm,
+        }
+        rows.append(row)
+        print(
+            f"[RIGID-NEG] {solver_name:28s} ok={rn_rep.n_evaluated:2d}/{len(rn_rep.records)} "
+            f"Top1-AUROC={_fmt_metric(sep_auroc)} FAR={_fmt_metric(far)} "
+            f"(thr={threshold:.4f}, n_hits={len(t1_top1_hits)})",
+            flush=True,
+        )
+
+    payload = {
+        "schema_version": "1.0.0",
+        "harness_version": HARNESS_VERSION,
+        "protocol_version": "3.2",
+        "timestamp_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "tier": RIGID_NEG_TIER,
+        "manifest_sha256": rn_sha,
+        "seed": int(seed),
+        "beta": float(beta),
+        "n_targets": 14,
+        "solvers": rows,
+    }
+    RAW_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (RAW_OUT_DIR / "rigid_negatives_classical.json").write_text(
+        json.dumps(payload, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return payload
+
+
+def distill_compact_results(
+    *,
+    seed: int = DEFAULT_SEED,
+    beta: float = DEFAULT_BETA,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Distill compact <= 250 KB summary and ablation JSONs into experiments/results/."""
+    manifest, manifest_sha, _ = _load_and_verify_tier_manifest(REPO_ROOT, LOCKED_TIER)
+    entry_map = {e.target_id: e for e in manifest.entries}
+    n_targets = len(manifest.entries)
+    n_cryptic = sum(1 for e in manifest.entries if e.stratum == "cryptic")
+    n_preformed = sum(1 for e in manifest.entries if e.stratum == "preformed")
+    n_oligo = sum(1 for e in manifest.entries if len(e.apo_chains) > 1)
+    n_mono = n_targets - n_oligo
+    ref_rep = EvaluationRunReport.model_validate_json(
+        _full_report_path("random_noise").read_text(encoding="utf-8")
+    )
+    n_r3 = sum(1 for r in ref_rep.records if r.resolution_tier == "R3")
+    n_r1 = n_targets - n_r3
+    clusters = {e.homolog_cluster or e.target_id for e in manifest.entries}
+
+    solvers_summary: dict[str, Any] = {}
+    for solver_name in ALL_SOLVER_ORDER:
+        rep = EvaluationRunReport.model_validate_json(
+            _full_report_path(solver_name).read_text(encoding="utf-8")
+        )
+        ov = rep.aggregate_summary.get("overall", {})
+        pr_ov = rep.aggregate_summary.get("preformed", {})
+        cr_ov = rep.aggregate_summary.get("cryptic", {})
+        diag = _extract_control2a_and_conn_stats(rep)
+
+        oligo_recs = [r for r in rep.records if len(entry_map[r.target_id].apo_chains) > 1]
+        mono_recs = [r for r in rep.records if len(entry_map[r.target_id].apo_chains) <= 1]
+        oligo_agg, _ = _summarize_records(oligo_recs)
+        mono_agg, _ = _summarize_records(mono_recs)
+
+        inv = rep.invariance_check or {}
+        meta = rep.solver_metadata
+        total_rt = sum(float(r.runtime_sec) for r in rep.records)
+        solvers_summary[solver_name] = {
+            "track": meta.track,
+            "taxonomy_group": meta.taxonomy_group,
+            "family": meta.family,
+            "uses_external_ml": meta.uses_external_ml,
+            "uses_custom_graph": meta.uses_custom_graph,
+            "uses_orthosteric_seed": meta.uses_orthosteric_seed,
+            "r3_policy": meta.r3_policy,
+            "uses_se3_canonicalization": meta.uses_se3_canonicalization,
+            "invariance_passed": inv.get("passed"),
+            "invariance_max_drift": inv.get("max_abs_score_drift"),
+            "n_evaluated": rep.n_evaluated,
+            "n_failed": rep.n_failed,
+            "runtime_total_s": round(total_rt, 4),
+            "runtime_mean_s": round(total_rt / max(len(rep.records), 1), 4),
+            "mean_pr_auc": round(ov["mean_pr_auc"], 6) if ov.get("mean_pr_auc") is not None else None,
+            "median_pr_auc": (
+                round(ov["median_pr_auc"], 6) if ov.get("median_pr_auc") is not None else None
+            ),
+            "mean_auroc": round(ov["mean_auroc"], 6) if ov.get("mean_auroc") is not None else None,
+            "mean_max_ji_at_5": (
+                round(ov["mean_max_ji_top5"], 6) if ov.get("mean_max_ji_top5") is not None else None
+            ),
+            "top5_hit_rate_ji025": (
+                round(ov["top5_hit_rate"], 6) if ov.get("top5_hit_rate") is not None else None
+            ),
+            "top5_hit_rate_ji000": (
+                round(ov["top5_any_overlap_rate"], 6)
+                if ov.get("top5_any_overlap_rate") is not None
+                else None
+            ),
+            "dca_hit_4a_rate": (
+                round(ov["dca_hit_4a_rate"], 6) if ov.get("dca_hit_4a_rate") is not None else None
+            ),
+            "dcc_hit_10a_rate": (
+                round(ov["dcc_hit_10a_rate"], 6) if ov.get("dcc_hit_10a_rate") is not None else None
+            ),
+            "cryptic_pr_auc": (
+                round(cr_ov["mean_pr_auc"], 6) if cr_ov.get("mean_pr_auc") is not None else None
+            ),
+            "cryptic_auroc": (
+                round(cr_ov["mean_auroc"], 6) if cr_ov.get("mean_auroc") is not None else None
+            ),
+            "preformed_pr_auc": (
+                round(pr_ov["mean_pr_auc"], 6) if pr_ov.get("mean_pr_auc") is not None else None
+            ),
+            "preformed_auroc": (
+                round(pr_ov["mean_auroc"], 6) if pr_ov.get("mean_auroc") is not None else None
+            ),
+            "oligomeric_pr_auc": (
+                round(oligo_agg["overall"]["mean_pr_auc"], 6)
+                if oligo_agg["overall"].get("mean_pr_auc") is not None
+                else None
+            ),
+            "monomeric_pr_auc": (
+                round(mono_agg["overall"]["mean_pr_auc"], 6)
+                if mono_agg["overall"].get("mean_pr_auc") is not None
+                else None
+            ),
+            "c2a_patch_mean_z": (
+                round(diag["c2a_patch_mean_z"], 6) if diag["c2a_patch_mean_z"] is not None else None
+            ),
+            "c2a_patch_pass_count": diag["c2a_patch_pass_count"],
+            "c2a_patch_pass_rate": (
+                round(diag["c2a_patch_pass_rate"], 6)
+                if diag["c2a_patch_pass_rate"] is not None
+                else None
+            ),
+            "axis3_pass_rate": (
+                round(diag["axis3_pass_rate"], 6) if diag["axis3_pass_rate"] is not None else None
+            ),
+            "conn_all_axes_pass_rate": (
+                round(diag["conn_all_axes_pass_rate"], 6)
+                if diag["conn_all_axes_pass_rate"] is not None
+                else None
+            ),
+        }
+
+    # Identify Track B Pure Classical #1 leader
+    tb_ranked = sorted(
+        CLASSICAL_TRACK_B_SOLVERS,
+        key=lambda s: solvers_summary[s]["mean_pr_auc"] or -1.0,
+        reverse=True,
+    )
+    tb_leader = tb_ranked[0]
+
+    summary_payload = {
+        "schema_version": "2.0.0",
+        "harness_version": HARNESS_VERSION,
+        "protocol_version": "3.2",
+        "git_commit_sha": _git_commit_sha(),
+        "timestamp_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "tier": LOCKED_TIER,
+        "mode": "full",
+        "n_targets": n_targets,
+        "n_eff_clusters": len(clusters),
+        "n_cryptic": n_cryptic,
+        "n_preformed": n_preformed,
+        "n_oligomeric": n_oligo,
+        "n_monomeric": n_mono,
+        "n_r1_all_atom": n_r1,
+        "n_r3_ca_only": n_r3,
+        "beta": float(beta),
+        "seed": int(seed),
+        "timeout_sec": DEFAULT_TIMEOUT_SEC,
+        "manifest_sha256": manifest_sha,
+        "n_solvers": len(ALL_SOLVER_ORDER),
+        "track_b_pure_classical_leader": {
+            "solver_name": tb_leader,
+            "mean_pr_auc": solvers_summary[tb_leader]["mean_pr_auc"],
+            "mean_auroc": solvers_summary[tb_leader]["mean_auroc"],
+            "mean_max_ji_at_5": solvers_summary[tb_leader]["mean_max_ji_at_5"],
+        },
+        "solvers": solvers_summary,
+    }
+
+    r3_path = RAW_OUT_DIR / "classical_r1_to_r3_ablation.json"
+    rn_path = RAW_OUT_DIR / "rigid_negatives_classical.json"
+    r3_data = json.loads(r3_path.read_text(encoding="utf-8")) if r3_path.exists() else {}
+    rn_data = json.loads(rn_path.read_text(encoding="utf-8")) if rn_path.exists() else {}
+
+    ablations_payload = {
+        "schema_version": "2.0.0",
+        "harness_version": HARNESS_VERSION,
+        "protocol_version": "3.2",
+        "git_commit_sha": _git_commit_sha(),
+        "timestamp_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "tier": LOCKED_TIER,
+        "manifest_sha256": manifest_sha,
+        "seed": int(seed),
+        "r1_to_r3_ablation": r3_data.get("solvers", []),
+        "aux_rigid_negatives_calibration": rn_data.get("solvers", []),
+    }
+
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    (RESULTS_DIR / "classical_tier1_summary.json").write_text(
+        json.dumps(summary_payload, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (RESULTS_DIR / "classical_tier1_ablations.json").write_text(
+        json.dumps(ablations_payload, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return summary_payload, ablations_payload
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run Classical Physics Baselines on tier1_dev.")
+    parser = argparse.ArgumentParser(
+        description="Run Pure Classical Baselines on v1.0 tier1_dev (n=25) & aux_rigid_negatives (n=14)."
+    )
     parser.add_argument(
         "--solvers",
         nargs="+",
         choices=list(ALL_SOLVER_ORDER),
         default=list(ALL_SOLVER_ORDER),
-        help="Subset of solvers to evaluate (default: all 29).",
+        help="Subset of solvers to evaluate (default: all 30).",
     )
     parser.add_argument(
         "--workers",
         type=int,
-        default=4,
-        help="Parallel worker processes for solver evaluation (default: 4).",
+        default=3,
+        help="Parallel worker processes for solver evaluation (default: 3).",
     )
     parser.add_argument(
         "--seed",
@@ -555,19 +936,30 @@ def main(argv: list[str] | None = None) -> int:
         help="Inverse temperature beta for canonical GraphBundle (default: 0.5).",
     )
     parser.add_argument(
+        "--timeout-sec",
+        type=float,
+        default=DEFAULT_TIMEOUT_SEC,
+        help="Uniform per-target solver timeout in seconds (default: 900.0).",
+    )
+    parser.add_argument(
         "--skip-existing",
         action="store_true",
-        help="Skip solver evaluation if full + milestone JSONs already exist.",
+        help="Skip solver evaluation if raw full JSON already exists.",
     )
     parser.add_argument(
         "--only-compare",
         action="store_true",
-        help="Only run evalpipe compare & detrending summary (requires existing run JSONs).",
+        help="Only run evalpipe compare & compact distillation.",
     )
     parser.add_argument(
         "--only-r3",
         action="store_true",
-        help="Only run Protocol §3.6 synthetic R1->R3 ablation.",
+        help="Only run synthetic R1->R3 ablation.",
+    )
+    parser.add_argument(
+        "--only-rigid-neg",
+        action="store_true",
+        help="Only run aux_rigid_negatives calibration.",
     )
     parser.add_argument(
         "--skip-compare",
@@ -579,28 +971,55 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Skip synthetic R1->R3 ablation stage.",
     )
+    parser.add_argument(
+        "--skip-rigid-neg",
+        action="store_true",
+        help="Skip aux_rigid_negatives calibration stage.",
+    )
     args = parser.parse_args(argv)
 
-    if not args.only_compare and not args.only_r3:
-        # Run covib_allatom_zigzag_fpocket sequentially (it already parallelizes internally)
-        # and run the remaining solvers with the requested worker pool.
-        solvers_to_run = list(args.solvers)
-        heavy_solvers = [s for s in solvers_to_run if s == "covib_allatom_zigzag_fpocket"]
-        pool_solvers = [s for s in solvers_to_run if s != "covib_allatom_zigzag_fpocket"]
+    run_all_stages = not (args.only_compare or args.only_r3 or args.only_rigid_neg)
 
+    if run_all_stages:
+        solvers_to_run = list(args.solvers)
         print(
-            f"=== Classical Baselines tier1_dev (n=19, seed={args.seed}, beta={args.beta}, mode=full) ===",
+            f"=== Pure Classical Baselines v1.0 tier1_dev (n=25, seed={args.seed}, "
+            f"beta={args.beta}, mode=full, timeout={args.timeout_sec}s) ===",
             flush=True,
         )
-        if pool_solvers:
-            if args.workers <= 1 or len(pool_solvers) == 1:
-                for name in pool_solvers:
-                    res = _evaluate_one_solver(
+        if args.workers <= 1 or len(solvers_to_run) == 1:
+            for name in solvers_to_run:
+                res = _evaluate_one_solver(
+                    name,
+                    seed=args.seed,
+                    beta=args.beta,
+                    timeout_sec=args.timeout_sec,
+                    skip_existing=args.skip_existing,
+                )
+                print(
+                    f"[EVAL] {res['solver_name']:32s} Track={res['track']} "
+                    f"ok={res['n_evaluated']:2d} fail={res['n_failed']:2d} "
+                    f"PR-AUC={_fmt_metric(res['mean_pr_auc'])} "
+                    f"AUROC={_fmt_metric(res['mean_auroc'])} "
+                    f"JI@5={_fmt_metric(res['mean_max_ji_top5'])} "
+                    f"inv={res['invariance_passed']} ({res['wall_sec']}s)",
+                    flush=True,
+                )
+        else:
+            with ProcessPoolExecutor(max_workers=args.workers) as ex:
+                fut_map = {
+                    ex.submit(
+                        _evaluate_one_solver,
                         name,
                         seed=args.seed,
                         beta=args.beta,
+                        timeout_sec=args.timeout_sec,
                         skip_existing=args.skip_existing,
-                    )
+                    ): name
+                    for name in solvers_to_run
+                }
+                for fut in as_completed(fut_map):
+                    res = fut.result()
                     print(
                         f"[EVAL] {res['solver_name']:32s} Track={res['track']} "
                         f"ok={res['n_evaluated']:2d} fail={res['n_failed']:2d} "
@@ -610,56 +1029,36 @@ def main(argv: list[str] | None = None) -> int:
                         f"inv={res['invariance_passed']} ({res['wall_sec']}s)",
                         flush=True,
                     )
-            else:
-                with ProcessPoolExecutor(max_workers=args.workers) as ex:
-                    fut_map = {
-                        ex.submit(
-                            _evaluate_one_solver,
-                            name,
-                            seed=args.seed,
-                            beta=args.beta,
-                            skip_existing=args.skip_existing,
-                        ): name
-                        for name in pool_solvers
-                    }
-                    for fut in as_completed(fut_map):
-                        res = fut.result()
-                        print(
-                            f"[EVAL] {res['solver_name']:32s} Track={res['track']} "
-                            f"ok={res['n_evaluated']:2d} fail={res['n_failed']:2d} "
-                            f"PR-AUC={_fmt_metric(res['mean_pr_auc'])} "
-                            f"AUROC={_fmt_metric(res['mean_auroc'])} "
-                            f"JI@5={_fmt_metric(res['mean_max_ji_top5'])} "
-                            f"inv={res['invariance_passed']} ({res['wall_sec']}s)",
-                            flush=True,
-                        )
 
-        for name in heavy_solvers:
-            res = _evaluate_one_solver(
-                name,
-                seed=args.seed,
-                beta=args.beta,
-                skip_existing=args.skip_existing,
-            )
-            print(
-                f"[EVAL] {res['solver_name']:32s} Track={res['track']} "
-                f"ok={res['n_evaluated']:2d} fail={res['n_failed']:2d} "
-                f"PR-AUC={_fmt_metric(res['mean_pr_auc'])} "
-                f"AUROC={_fmt_metric(res['mean_auroc'])} "
-                f"JI@5={_fmt_metric(res['mean_max_ji_top5'])} "
-                f"inv={res['invariance_passed']} ({res['wall_sec']}s)",
-                flush=True,
-            )
-
-    if not args.only_r3 and not args.skip_compare:
-        print("=== Running evalpipe compare & detrending ablation ===", flush=True)
+    if (run_all_stages and not args.skip_compare) or args.only_compare:
+        print("=== Running pre-registered evalpipe compare ===", flush=True)
         run_comparisons(seed=args.seed)
         print("Comparison reports written.", flush=True)
 
-    if not args.only_compare and not args.skip_r3:
-        print("=== Running Protocol §3.6 Synthetic R1 -> R3 Dev Ablation ===", flush=True)
+    if (run_all_stages and not args.skip_r3) or args.only_r3:
+        print("=== Running Protocol §3.6 Synthetic R1 -> R3 Ablation (n=25) ===", flush=True)
         run_r1_to_r3_ablation(seed=args.seed, beta=args.beta)
         print("Synthetic R1 -> R3 ablation written.", flush=True)
+
+    if (run_all_stages and not args.skip_rigid_neg) or args.only_rigid_neg:
+        print("=== Running aux_rigid_negatives Calibration (n=14) ===", flush=True)
+        run_rigid_negatives_calibration(
+            seed=args.seed,
+            beta=args.beta,
+            timeout_sec=args.timeout_sec,
+        )
+        print("Rigid-negatives calibration written.", flush=True)
+
+    if run_all_stages or args.only_compare:
+        print("=== Distilling compact <250 KB experiments/results/classical_tier1_*.json ===", flush=True)
+        summary, _ = distill_compact_results(seed=args.seed, beta=args.beta)
+        leader = summary["track_b_pure_classical_leader"]
+        print(
+            f"[DONE] Track B Pure Classical #1 Leader: {leader['solver_name']} "
+            f"(PR-AUC={leader['mean_pr_auc']:.4f}, AUROC={leader['mean_auroc']:.4f}, "
+            f"JI@5={leader['mean_max_ji_at_5']:.4f})",
+            flush=True,
+        )
 
     return 0
 

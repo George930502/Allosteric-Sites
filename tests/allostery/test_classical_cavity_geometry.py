@@ -21,11 +21,12 @@ from allostery.classical._shared import (
 )
 from allostery.classical.cavity_geometry import (
     AutoSiteSolver,
-    FPocketSolver,
+    FPocketVolumeSolver,
     GHECOMSolver,
     PyKVFinderSolver,
     parse_autosite_output_dir,
     parse_fpocket_output_dir,
+    parse_fpocket_volume_dir,
     parse_ghecom_res_file,
     parse_pykvfinder_output_json,
 )
@@ -195,7 +196,7 @@ def _se3_permute(
 
 def test_cavity_geometry_protocol_and_metadata_compliance() -> None:
     solvers: list[Any] = [
-        FPocketSolver(),
+        FPocketVolumeSolver(),
         GHECOMSolver(),
         PyKVFinderSolver(),
         AutoSiteSolver(),
@@ -204,15 +205,78 @@ def test_cavity_geometry_protocol_and_metadata_compliance() -> None:
         assert isinstance(solver, AllostericSolver)
         meta = solver.metadata
         assert meta.paradigm == "classical_physics"
+        assert meta.taxonomy_group == "classical"
         assert meta.track == "B"
         assert meta.uses_custom_graph is True
         assert meta.uses_external_ml is False
         assert meta.uses_orthosteric_seed is False
+        assert meta.r3_policy == "unsupported"
+        assert meta.uses_se3_canonicalization is True
 
-    assert "HEADER 0" in FPocketSolver().metadata.hyperparameters["score_field"]
+    assert "HEADER 10" in FPocketVolumeSolver().metadata.hyperparameters["score_field"]
     assert AutoSiteSolver().metadata.hyperparameters["uses_force_field"] is True
+    assert "v_buriedness_sq_div_rg" in AutoSiteSolver().metadata.hyperparameters["score_aggregation"]
+    assert PyKVFinderSolver().metadata.hyperparameters["score_aggregation"] == "max_over_lining_cavities_of_volume"
     assert PyKVFinderSolver().metadata.hyperparameters["r3_compatible"] is False
     assert AutoSiteSolver().metadata.hyperparameters["r3_compatible"] is False
+
+
+def test_canonicalize_se3_c4_homotetramer_degenerate_pca_invariance() -> None:
+    """CF-03: verify <= 1e-10 A coordinate drift on a C4-symmetric homotetramer with degenerate PCA."""
+    rng = np.random.default_rng(7)
+    mono = rng.normal(scale=6.0, size=(20, 3)) + np.array([15.0, 0.0, 0.0])
+    coords: list[np.ndarray] = []
+    residues: list[ResidueInfo] = []
+    chains = ["A", "B", "C", "D"]
+    for c_i, ch in enumerate(chains):
+        ang = c_i * np.pi / 2.0
+        rot_z = np.array(
+            [[np.cos(ang), -np.sin(ang), 0.0], [np.sin(ang), np.cos(ang), 0.0], [0.0, 0.0, 1.0]]
+        )
+        for r_i, pt in enumerate(mono @ rot_z.T):
+            coords.append(pt)
+            residues.append(
+                ResidueInfo(
+                    key=f"{ch}:{r_i + 1}",
+                    chain=ch,
+                    auth_seq_id=r_i + 1,
+                    ins_code="",
+                    comp="ALA",
+                    ca_xyz=(float(pt[0]), float(pt[1]), float(pt[2])),
+                    cb_or_centroid_xyz=(float(pt[0]), float(pt[1]), float(pt[2])),
+                    rsasa=0.5,
+                    ca_neighbors_10a=5,
+                )
+            )
+    ca = np.asarray(coords, dtype=np.float64)
+    dmat = np.linalg.norm(ca[:, None, :] - ca[None, :, :], axis=-1)
+    c4_struct = CleanedStructure(
+        pdb_id="SYN_C4",
+        cif_path="syn_c4.cif",
+        chains=chains,
+        method="X-RAY DIFFRACTION",
+        resolution_A=2.0,
+        title="Synthetic C4 homotetramer",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="synthetic",
+        stripped_het_counts={},
+        residues=residues,
+        ca_coords=ca,
+        cb_coords=ca.copy(),
+        rsasa_array=np.full(len(residues), 0.5, dtype=np.float64),
+        ca_neighbors_10a_array=np.full(len(residues), 5, dtype=np.int64),
+        z_b_array=np.zeros(len(residues), dtype=np.float64),
+        ca_dmat=dmat,
+        key_to_idx={r.key: i for i, r in enumerate(residues)},
+        heavy_atoms_by_idx=[[("CA", "C", ca[i])] for i in range(len(residues))],
+    )
+    c4_graph = build_structural_graph(c4_struct)
+    rot_struct, _, inv_perm = _se3_permute(c4_struct, c4_graph, seed=42)
+    c0 = canonicalize_se3_structure(c4_struct)
+    c1 = canonicalize_se3_structure(rot_struct)
+    max_drift = float(np.max(np.abs(c1.ca_coords[inv_perm] - c0.ca_coords)))
+    assert max_drift <= 1e-10, f"Degenerate PCA C4 drift={max_drift:.3e} A"
 
 
 def test_se3_canonicalization_and_coord_hash_invariance(tmp_path: Path) -> None:
@@ -231,12 +295,12 @@ def test_se3_canonicalization_and_coord_hash_invariance(tmp_path: Path) -> None:
 
 def test_cavity_geometry_r3_incompatibility_raises_clean_runtime_error() -> None:
     struct, graph = _make_synthetic_structure(n_residues=10, tier=ResolutionTier.R3)
-    for solver in (FPocketSolver(), GHECOMSolver(), PyKVFinderSolver(), AutoSiteSolver()):
+    for solver in (FPocketVolumeSolver(), GHECOMSolver(), PyKVFinderSolver(), AutoSiteSolver()):
         with pytest.raises(RuntimeError, match="R3"):
             solver.solve(struct, graph, ["AAA:10"], seed=42)
 
 
-def test_fpocket_solver_mocked_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_fpocket_volume_solver_mocked_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     struct, graph = _make_synthetic_structure(n_residues=8, chain_id="AAA")
 
     def fake_run(cmd: list[str], cwd: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -246,6 +310,7 @@ def test_fpocket_solver_mocked_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_p
         (pdir / "pocket1_atm.pdb").write_text(
             "HEADER 0  - Pocket Score                      : 0.4500\n"
             "HEADER 1  - Drug Score                        : 0.8800\n"
+            "HEADER 10 - Pocket volume (convex hull)       : 185.5000\n"
             "ATOM      1  CA  ALA A  10       0.000   0.000   0.000  1.00  0.00           C\n"
             "ATOM      2  CA  LEU A  11       1.000   0.000   0.000  1.00  0.00           C\n",
             encoding="utf-8",
@@ -253,6 +318,7 @@ def test_fpocket_solver_mocked_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_p
         (pdir / "pocket2_atm.pdb").write_text(
             "HEADER 0  - Pocket Score                      : 0.2000\n"
             "HEADER 1  - Drug Score                        : 0.3100\n"
+            "HEADER 10 - Pocket volume (convex hull)       : 92.2500\n"
             "ATOM      1  CA  LEU A  11       1.000   0.000   0.000  1.00  0.00           C\n"
             "ATOM      2  CA  VAL A  12       2.000   0.000   0.000  1.00  0.00           C\n",
             encoding="utf-8",
@@ -260,12 +326,12 @@ def test_fpocket_solver_mocked_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_p
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    solver = FPocketSolver(fpocket_bin=tmp_path / "fpocket")
+    solver = FPocketVolumeSolver(fpocket_bin=tmp_path / "fpocket")
     out = SolverOutput.model_validate(solver.solve(struct, graph, ["AAA:10"], seed=42))
     assert out.connectivity_matrix is None
-    assert out.residue_scores[0] == pytest.approx(0.45)
-    assert out.residue_scores[1] == pytest.approx(0.45)
-    assert out.residue_scores[2] == pytest.approx(0.20)
+    assert out.residue_scores[0] == pytest.approx(185.5)
+    assert out.residue_scores[1] == pytest.approx(185.5)
+    assert out.residue_scores[2] == pytest.approx(92.25)
     assert out.residue_scores[3] == pytest.approx(0.0)
 
 
@@ -295,6 +361,8 @@ def test_ghecom_solver_mocked_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_pa
 def test_cavity_parsers_handle_missing_files_gracefully(tmp_path: Path) -> None:
     drug, pocket, n_p = parse_fpocket_output_dir(tmp_path / "missing_out", [], 4)
     assert n_p == 0 and np.all(drug == 0.0) and np.all(pocket == 0.0)
+    vol, n_v = parse_fpocket_volume_dir(tmp_path / "missing_out", [], 4)
+    assert n_v == 0 and np.all(vol == 0.0)
     g_scores = parse_ghecom_res_file(tmp_path / "missing.res", [], 4)
     assert np.all(g_scores == 0.0)
 
@@ -304,7 +372,7 @@ def test_pykvfinder_and_autosite_parsers_unit(tmp_path: Path) -> None:
     rmap = write_cleaned_pdb(struct, tmp_path / "syn2.pdb")
     n = len(struct.residues)
 
-    # 1. pyKVFinder parser
+    # 1. pyKVFinder parser (HF-03: official Guerra 2021 cavity volume, zero invented depth multiplier)
     scores_kv = parse_pykvfinder_output_json(
         {
             "volume": {"KAA": 40.0, "KAB": 10.0},
@@ -314,8 +382,8 @@ def test_pykvfinder_and_autosite_parsers_unit(tmp_path: Path) -> None:
         rmap,
         n,
     )
-    assert pytest.approx(scores_kv[2], abs=1e-9) == 40.0 * (1.0 + 1.5)
-    assert pytest.approx(scores_kv[3], abs=1e-9) == 100.0
+    assert pytest.approx(scores_kv[2], abs=1e-9) == 40.0
+    assert pytest.approx(scores_kv[3], abs=1e-9) == 40.0
     assert scores_kv[0] == 0.0
 
     # 2. AutoSite parser
@@ -351,7 +419,7 @@ def test_pykvfinder_and_autosite_mocked_subprocess(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(subprocess, "run", _fake_kv_run)
     out_kv = PyKVFinderSolver(biophys_python=fake_bin).solve(struct, graph, ortho)
-    assert pytest.approx(out_kv.residue_scores[1], abs=1e-9) == 50.0
+    assert pytest.approx(out_kv.residue_scores[1], abs=1e-9) == 25.0
 
     # 2. Mock AutoSiteSolver
     def _fake_as_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -398,17 +466,24 @@ def _pykv_autosite_available() -> bool:
 
 @pytest.mark.requires_structures
 @pytest.mark.skipif(not _fpocket_ghecom_available(), reason="Local .tools/ fpocket/ghecom not installed")
-def test_real_fpocket_and_ghecom_on_tier1_4e43_with_invariance_and_r3() -> None:
+def test_real_fpocket_and_ghecom_on_tier1_sample_with_invariance_and_r3() -> None:
     from evalpipe.models import BenchmarkEntry
     from evalpipe.runner import _run_se3_permutation_invariance_check
 
     manifest = json.loads((REPO_ROOT / "data" / "benchmarks" / "tier1_dev.json").read_text(encoding="utf-8"))
-    entry_dict = next(e for e in manifest["entries"] if e["apo_pdb"] == "4E43")
+    entry_dict = min(
+        (
+            e
+            for e in manifest["entries"]
+            if len(e["apo_chains"]) == 1 and (e.get("apo_resolution_A") or 99.0) <= 3.0
+        ),
+        key=lambda e: e["n_residues_apo"],
+    )
     entry = BenchmarkEntry.model_validate(entry_dict)
     struct = load_and_clean_structure(REPO_ROOT / entry.apo_cif_path, entry.apo_chains)
     graph = build_structural_graph(struct)
 
-    for solver in (FPocketSolver(), GHECOMSolver()):
+    for solver in (FPocketVolumeSolver(), GHECOMSolver()):
         out = SolverOutput.model_validate(solver.solve(struct, graph, entry.orthosteric_residues, seed=42))
         scores = np.asarray(out.residue_scores, dtype=np.float64)
         assert len(scores) == len(struct.residues)
@@ -417,7 +492,7 @@ def test_real_fpocket_and_ghecom_on_tier1_4e43_with_invariance_and_r3() -> None:
         assert inv["passed"] is True, f"{solver.metadata.solver_name} failed invariance: {inv}"
 
     s_r3, g_r3 = degrade_structure_to_r3(struct)
-    for r3_fail in (FPocketSolver(), GHECOMSolver()):
+    for r3_fail in (FPocketVolumeSolver(), GHECOMSolver()):
         with pytest.raises(RuntimeError):
             r3_fail.solve(s_r3, g_r3, entry.orthosteric_residues, seed=42)
 
