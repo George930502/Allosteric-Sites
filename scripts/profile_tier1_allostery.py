@@ -1,7 +1,8 @@
-"""Zero-Leakage Empirical Allostery Atlas on tier1_dev (n=19).
+"""Zero-Leakage Empirical Allostery Atlas on v1.0 tier1_dev (n=25).
 
-Strictly operates on ``data/benchmarks/tier1_dev.json`` (14 preformed + 5 cryptic).
-NEVER reads ``tier2a_checkpoint.json``, ``tier2b_holdout.json``, or ``tier3_challenge.json``.
+Strictly operates on ``data/benchmarks/tier1_dev.json`` (18 preformed + 7 cryptic;
+5 Cryo-EM + 20 X-ray; 100% superfamily-unique intact biological assemblies).
+NEVER reads ``tier2_holdout.json`` or ``tier3_challenge.json``.
 
 Computes a 4-way comparative biophysical, chemical, structural, and dynamic atlas:
 1. Distal Allosteric Site (``allosteric_residues_distal``)
@@ -10,21 +11,21 @@ Computes a 4-way comparative biophysical, chemical, structural, and dynamic atla
    ``evalpipe.controls.negative_control_2a_matched_surface_patches``)
 4. Buried Core (rSASA < 0.10) & Non-Site Background
 
-Stratified by Preformed (n=14) vs. Cryptic (n=5), with:
+Stratified by Preformed vs. Cryptic, with:
 - Amino-acid chemistry & heavy-atom interaction densities (H-bond, salt-bridge,
   hydrophobic, aromatic pi, cation-pi, total non-covalent degree)
 - Shrake-Rupley rSASA, burial (ca_neighbors_10a), packing & contact order
-- Tier R1 B-factor z-scores (apo, holo, delta z_B)
-- Live UniProt, InterPro, AlphaFold v6 pLDDT/PAE, RCSB PDB, STRING, and Reactome lookups
+- Tier R1 X-ray B-factor z-scores (apo, holo, delta z_B; disabled when b_factor_valid=False)
+- Live UniProt, InterPro, AlphaFold DB pLDDT/PAE, RCSB PDB, STRING, and Reactome lookups
 - Local contact-energy heterogeneity & static-apo frustration proxy (decoy-contact z-score +
   buried polar/charged fraction)
 - Exact Kirchhoff / GNM 1-body compliance L_jj+(beta) & thermal sensitivity dw/d(beta)
 - 2-body edge-to-edge transfer-current propensity M = (1/2) W B^T L^+ B, GNM cross-correlation
   to orthosteric site, weighted shortest-path & effective resistance to active site
 - Apo -> Holo remodeling (Kabsch C-alpha delta RMSD, delta rSASA, delta z_B, contact gain/loss,
-  and bidirectional orthosteric site remodeling)
-- Paired Wilcoxon signed-rank tests & Cliff's delta effect sizes
-- Literature meta-statistics cross-validation & nomination of 2 representative 3D exemplars
+  and bidirectional orthosteric site remodeling, supporting multi-chain & symmetry-mate assemblies)
+- Paired Wilcoxon signed-rank tests, Mann-Whitney U tests, and Cliff's delta effect sizes
+- Nomination of 2 representative monomeric Tier R1 X-ray 3D exemplars (1 preformed, 1 cryptic)
 """
 
 from __future__ import annotations
@@ -59,6 +60,7 @@ from evalpipe.hygiene import (
     build_structural_graph,
     load_and_clean_structure,
 )
+from evalpipe.manifests import AA3_TO_1, align_sequences_nw
 from evalpipe.stats import cliffs_delta
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -66,7 +68,7 @@ TIER1_MANIFEST = ROOT / "data/benchmarks/tier1_dev.json"
 OUTPUT_JSON = ROOT / "data/structures/tier1_allostery_atlas.json"
 
 HTTP_TIMEOUT = 15.0
-USER_AGENT = "AllostericSites-Stage0-Atlas/1.0 (https://github.com/allosteric-sites)"
+USER_AGENT = "AllostericSites-Atlas/1.0 (https://github.com/allosteric-sites)"
 
 
 def _safe_float(val: Any) -> float | None:
@@ -114,8 +116,8 @@ def _kabsch_align(mobile: np.ndarray, target: np.ndarray) -> np.ndarray:
 def _classify_residue_bonds(struct: CleanedStructure, gbundle: GraphBundle) -> dict[str, np.ndarray]:
     """Compute per-residue heavy-atom non-covalent bond counts by chemical type.
 
-    Uses the exact Tier R1 chemical cutoffs from ``evalpipe.hygiene`` so every
-    edge count is consistent with the frozen Stage 0 structural physics layer.
+    Uses the exact chemical cutoffs from ``evalpipe.hygiene`` so every edge count
+    is consistent with the evaluation harness structural physics layer.
     """
     n = len(struct.residues)
     hbond = np.zeros(n, dtype=float)
@@ -125,7 +127,6 @@ def _classify_residue_bonds(struct: CleanedStructure, gbundle: GraphBundle) -> d
     cation_pi = np.zeros(n, dtype=float)
     total_nc = np.zeros(n, dtype=float)
 
-    # Pre-cache per-residue atom coordinates by chemical role
     polars: list[np.ndarray] = []
     pos_atoms: list[np.ndarray] = []
     neg_atoms: list[np.ndarray] = []
@@ -216,7 +217,6 @@ def _compute_contact_order_and_frustration(
     nc_mask = gbundle.noncovalent_mask
     eps = gbundle.eps_matrix
 
-    # Global non-covalent edge energy statistics
     iu, iv = np.where(np.triu(nc_mask, k=1))
     all_nc_eps = eps[iu, iv] if iu.size > 0 else np.array([0.0])
     global_eps_mean = float(np.mean(all_nc_eps))
@@ -239,7 +239,6 @@ def _compute_contact_order_and_frustration(
                 if struct.residues[j].chain == res.chain:
                     seps.append(abs(struct.residues[j].auth_seq_id - res.auth_seq_id))
                 else:
-                    # Inter-chain contact counts as maximally long-range (>= 50)
                     seps.append(50)
             seps_arr = np.asarray(seps, dtype=float)
             mean_seq_sep[i] = float(np.mean(seps_arr))
@@ -247,7 +246,6 @@ def _compute_contact_order_and_frustration(
             e_vals = eps[i, nbrs]
             eps_mean[i] = float(np.mean(e_vals))
             eps_std[i] = float(np.std(e_vals))
-            # Positive frust_z => less favorable (higher energy) than global native contacts
             frust_z[i] = (eps_mean[i] - global_eps_mean) / global_eps_sd
         else:
             eps_mean[i] = 0.0
@@ -278,12 +276,12 @@ def _compute_kirchhoff_and_coupling(
     """Compute Kirchhoff/GNM 1-body compliance, thermal sensitivity, and 2-body coupling to ortho.
 
     Exact MD-free statistical-mechanical quantities:
-    1. 1-body compliance L_jj+(beta) at beta in {0.5, 1.0, 2.0} and per-chain z(L_jj+).
+    1. 1-body compliance L_jj+(beta) at beta in {0.5, 1.0, 2.0} and z(L_jj+).
     2. Thermal sensitivity:
        - ``dw_dbeta_norm``: sum_k |eps_jk| w_jk / sum_k w_jk at beta=1.0
-       - ``compliance_thermal_ratio``: (L_jj+(2.0) - L_jj+(0.5)) / max(L_jj+(0.5), 1e-12)
+       - ``comp_thermal_shift``: (L_jj+(2.0) - L_jj+(0.5)) / max(L_jj+(0.5), 1e-12)
     3. 2-body bond-to-bond transfer-current propensity M = (1/2) W B^T L^+ B (Amor & Barahona 2016)
-       seeded at all edges incident to ``ortho_indices`` (computed exactly without allocating E x E).
+       seeded at all edges incident to ``ortho_indices``.
     4. 2-body GNM cross-correlation |L_ij+| / sqrt(L_ii+ L_jj+) averaged over orthosteric residues.
     5. Effective resistance R(j, ortho) and weighted shortest-path length to orthosteric site.
     """
@@ -293,7 +291,6 @@ def _compute_kirchhoff_and_coupling(
     def _laplacian_pinv(w_mat: np.ndarray) -> np.ndarray:
         deg = np.sum(w_mat, axis=1)
         lap = np.diag(deg) - w_mat
-        # Symmetric eigendecomposition for exact Moore-Penrose pseudoinverse (drop zero modes)
         evals, evecs = np.linalg.eigh(lap)
         inv_evals = np.where(evals > 1e-9, 1.0 / evals, 0.0)
         return (evecs * inv_evals) @ evecs.T
@@ -306,7 +303,6 @@ def _compute_kirchhoff_and_coupling(
     comp_10 = np.diag(lpinv_10).copy()
     comp_20 = np.diag(lpinv_20).copy()
 
-    # Thermal sensitivity of local weights and compliance
     w10 = gbundle_b10.weight_matrix
     eps10 = gbundle_b10.eps_matrix
     w_sum = np.maximum(np.sum(w10, axis=1), 1e-12)
@@ -314,8 +310,6 @@ def _compute_kirchhoff_and_coupling(
     dw_dbeta_norm = dw_dbeta_abs / w_sum
     comp_thermal_shift = (comp_20 - comp_05) / np.maximum(comp_05, 1e-12)
 
-    # 2-body bond-to-bond transfer-current propensity (beta=1.0)
-    # Edges are all upper-triangular pairs with w10 > 0
     eu, ev = np.where(np.triu(w10 > 0.0, k=1))
     ew = w10[eu, ev]
     ortho_set = set(ortho_indices)
@@ -326,19 +320,14 @@ def _compute_kirchhoff_and_coupling(
 
     propensity_res = np.zeros(n, dtype=float)
     if src_u.size > 0 and eu.size > 0:
-        # V = 0.5 * (L+[:, src_u] - L+[:, src_v]) * src_w  -> shape (N, E_src)
         v_mat = 0.5 * (lpinv_10[:, src_u] - lpinv_10[:, src_v]) * src_w[None, :]
-        # For every edge e'=(u,v), transfer current sum over source edges:
-        # sum_{e in src} |w_{e'} * (V[u, e] - V[v, e])|
         edge_prop = ew * np.sum(np.abs(v_mat[eu, :] - v_mat[ev, :]), axis=1)
         np.add.at(propensity_res, eu, 0.5 * edge_prop)
         np.add.at(propensity_res, ev, 0.5 * edge_prop)
-        # Normalize by total propensity to get probability-like bond propensity
         tot_p = float(np.sum(propensity_res))
         if tot_p > 1e-12:
             propensity_res = propensity_res / tot_p
 
-    # 2-body GNM cross-correlation & effective resistance to orthosteric site
     gnm_corr = np.zeros(n, dtype=float)
     eff_res = np.zeros(n, dtype=float)
     if ortho_arr.size > 0:
@@ -348,7 +337,6 @@ def _compute_kirchhoff_and_coupling(
         r_mat = comp_10[:, None] + comp_10[None, ortho_arr] - 2.0 * lpinv_10[:, ortho_arr]
         eff_res = np.mean(r_mat, axis=1)
 
-    # Weighted shortest-path length to orthosteric site (edge cost = 1 / w_ij)
     g = nx.Graph()
     g.add_nodes_from(range(n))
     for u, v, w_val in zip(eu, ev, ew):
@@ -365,7 +353,6 @@ def _compute_kirchhoff_and_coupling(
         else:
             sp_dist = np.zeros(n, dtype=float)
 
-    # Minimum C-alpha Euclidean distance to orthosteric site
     if ortho_arr.size > 0:
         min_ca_ortho = np.min(struct.ca_dmat[:, ortho_arr], axis=1)
     else:
@@ -387,6 +374,60 @@ def _compute_kirchhoff_and_coupling(
     }
 
 
+def _align_chain_pair(
+    apo_res: list[tuple[int, Any]],
+    holo_res: list[tuple[int, Any]],
+    apo_coords: np.ndarray,
+    holo_coords: np.ndarray,
+) -> tuple[float, float, list[int], list[int]] | None:
+    """Align one apo chain against one holo chain via NW + dominant auth_seq_id offset tie-break.
+
+    Rejects non-homologous hetero-partner chains (sequence identity < 0.70).
+    """
+    aseq = "".join(AA3_TO_1.get(r.comp, "X") for _, r in apo_res)
+    hseq = "".join(AA3_TO_1.get(r.comp, "X") for _, r in holo_res)
+    if len(aseq) < 10 or len(hseq) < 10:
+        return None
+    pairs, _ = align_sequences_nw(
+        aseq,
+        hseq,
+        match_score=2,
+        mismatch_score=-2,
+        gap_open=-4,
+        gap_extend=-1,
+    )
+    if len(pairs) < 10:
+        return None
+    n_ident = sum(1 for i, j in pairs if aseq[i] == hseq[j])
+    sid = n_ident / float(max(1, min(len(aseq), len(hseq))))
+    if sid < 0.70:
+        return None
+
+    offset_counts: dict[int, int] = {}
+    for i, j in pairs:
+        if aseq[i] == hseq[j] and apo_res[i][1].ins_code == holo_res[j][1].ins_code:
+            delta = apo_res[i][1].auth_seq_id - holo_res[j][1].auth_seq_id
+            offset_counts[delta] = offset_counts.get(delta, 0) + 1
+
+    pair_map: dict[int, int] = {apo_res[i][0]: holo_res[j][0] for i, j in pairs}
+    if n_ident > 0 and offset_counts:
+        dom_delta, dom_cnt = max(offset_counts.items(), key=lambda kv: kv[1])
+        if dom_cnt / float(n_ident) >= 0.80:
+            h_by_key = {(r.auth_seq_id, r.ins_code): (idx, r.comp) for idx, r in holo_res}
+            for a_idx, ar in apo_res:
+                cand = h_by_key.get((ar.auth_seq_id - dom_delta, ar.ins_code))
+                if cand is not None and cand[1] == ar.comp:
+                    pair_map[a_idx] = cand[0]
+
+    a_ids = sorted(pair_map.keys())
+    h_ids = [pair_map[a] for a in a_ids]
+    ap = apo_coords[a_ids]
+    hp = holo_coords[h_ids]
+    ha = _kabsch_align(hp, ap)
+    rmsd = float(np.sqrt(np.mean(np.sum((ha - ap) ** 2, axis=1))))
+    return sid, rmsd, a_ids, h_ids
+
+
 def _compute_apo_holo_remodeling(
     apo_struct: CleanedStructure,
     apo_gbundle: GraphBundle,
@@ -394,29 +435,17 @@ def _compute_apo_holo_remodeling(
     apo_chains: list[str],
     holo_chains: list[str],
 ) -> dict[str, Any]:
-    """Align holo onto apo and compute per-residue delta RMSD, delta rSASA, delta z_B, contact gain/loss."""
+    """Align homologous holo chains onto apo via NW + per-chain Kabsch alignment.
+
+    Handles numbering offsets (e.g., 5J71 -> 2BU5), hetero-oligomeric complexes
+    (e.g., 9FJF -> 5LVX, 8JXS -> 7LJC), and symmetry-mate Assembly 1 oligomers
+    (e.g., 1A8I, 1U7C, 5J71) without cross-protein mismatches or rigid-body artifacts.
+    """
     holo_struct = load_and_clean_structure(holo_cif_path, chains=holo_chains)
     holo_gbundle = build_structural_graph(holo_struct, beta=1.0)
 
-    # Map chain index k in apo_chains -> chain index k in holo_chains
-    chain_map: dict[str, str] = {}
-    for ac, hc in zip(apo_chains, holo_chains):
-        chain_map[ac] = hc
-
-    holo_lookup: dict[tuple[str, int, str], int] = {}
-    for j, res in enumerate(holo_struct.residues):
-        holo_lookup[(res.chain, res.auth_seq_id, res.ins_code)] = j
-
-    matched_apo: list[int] = []
-    matched_holo: list[int] = []
-    apo_to_holo: dict[int, int] = {}
-    for i, res in enumerate(apo_struct.residues):
-        hc = chain_map.get(res.chain, res.chain)
-        j = holo_lookup.get((hc, res.auth_seq_id, res.ins_code))
-        if j is not None:
-            matched_apo.append(i)
-            matched_holo.append(j)
-            apo_to_holo[i] = j
+    apo_by_ch = {c: [(i, r) for i, r in enumerate(apo_struct.residues) if r.chain == c] for c in apo_chains}
+    holo_by_ch = {c: [(j, r) for j, r in enumerate(holo_struct.residues) if r.chain == c] for c in holo_chains}
 
     n_apo = len(apo_struct.residues)
     delta_rmsd = np.full(n_apo, np.nan, dtype=float)
@@ -425,25 +454,44 @@ def _compute_apo_holo_remodeling(
     contact_gain = np.full(n_apo, np.nan, dtype=float)
     contact_loss = np.full(n_apo, np.nan, dtype=float)
     contact_net = np.full(n_apo, np.nan, dtype=float)
-    global_rmsd = None
+    both_bfac_valid = bool(apo_struct.b_factor_valid and holo_struct.b_factor_valid)
 
-    if len(matched_apo) >= 10:
+    all_disp: list[float] = []
+    total_matched = 0
+    for ac in apo_chains:
+        ares = apo_by_ch.get(ac, [])
+        if len(ares) < 10:
+            continue
+        base_ac = ac.split("-", 1)[0]
+        cands: list[tuple[int, float, float, str, list[int], list[int]]] = []
+        for hc in holo_chains:
+            hres = holo_by_ch.get(hc, [])
+            aligned = _align_chain_pair(ares, hres, apo_struct.ca_coords, holo_struct.ca_coords)
+            if aligned is None:
+                continue
+            sid, rmsd, a_ids, h_ids = aligned
+            ch_rank = 0 if hc == ac else (1 if hc == base_ac else 2)
+            cands.append((ch_rank, -sid, rmsd, hc, a_ids, h_ids))
+        if not cands:
+            continue
+        cands.sort(key=lambda x: (x[0], x[1], x[2]))
+        _, _, _, _, matched_apo, matched_holo = cands[0]
+
+        total_matched += len(matched_apo)
         apo_pts = apo_struct.ca_coords[matched_apo]
         holo_pts = holo_struct.ca_coords[matched_holo]
         holo_aligned = _kabsch_align(holo_pts, apo_pts)
         disp = np.linalg.norm(holo_aligned - apo_pts, axis=1)
-        global_rmsd = float(np.sqrt(np.mean(disp**2)))
+        all_disp.extend(float(x) for x in disp)
 
-        both_bfac_valid = bool(apo_struct.b_factor_valid and holo_struct.b_factor_valid)
-        holo_to_apo = {h_idx: a_idx for a_idx, h_idx in apo_to_holo.items()}
-
+        apo_to_holo = dict(zip(matched_apo, matched_holo))
+        holo_to_apo = dict(zip(matched_holo, matched_apo))
         for k, (a_idx, h_idx) in enumerate(zip(matched_apo, matched_holo)):
             delta_rmsd[a_idx] = float(disp[k])
             delta_rsasa[a_idx] = float(holo_struct.rsasa_array[h_idx] - apo_struct.rsasa_array[a_idx])
             if both_bfac_valid:
                 delta_zb[a_idx] = float(holo_struct.z_b_array[h_idx] - apo_struct.z_b_array[a_idx])
 
-            # Contact gain / loss on matched residue subgraph
             apo_nbrs = {int(x) for x in np.where(apo_gbundle.noncovalent_mask[a_idx])[0] if int(x) in apo_to_holo}
             holo_nbrs = {
                 holo_to_apo[int(y)]
@@ -456,8 +504,10 @@ def _compute_apo_holo_remodeling(
             contact_loss[a_idx] = float(lost)
             contact_net[a_idx] = float(gained - lost)
 
+    global_rmsd = float(np.sqrt(np.mean(np.square(all_disp)))) if all_disp else None
+
     return {
-        "n_matched_residues": len(matched_apo),
+        "n_matched_residues": total_matched,
         "global_ca_rmsd_A": global_rmsd,
         "holo_b_factor_valid": bool(holo_struct.b_factor_valid),
         "delta_rmsd": delta_rmsd,
@@ -469,8 +519,50 @@ def _compute_apo_holo_remodeling(
     }
 
 
+def _parse_alphafold_plddt(cif_text: str) -> dict[int, float]:
+    """Parse per-residue CA pLDDT from an AlphaFold DB mmCIF using header column indices."""
+    lines = cif_text.splitlines()
+    plddt_map: dict[int, float] = {}
+    i, n = 0, len(lines)
+    while i < n:
+        if lines[i].strip() == "loop_":
+            i += 1
+            cols: list[str] = []
+            while i < n and lines[i].lstrip().startswith("_"):
+                cols.append(lines[i].strip())
+                i += 1
+            if cols and cols[0].startswith("_atom_site."):
+                idx = {c: k for k, c in enumerate(cols)}
+                i_grp = idx.get("_atom_site.group_PDB")
+                i_atm = idx.get("_atom_site.label_atom_id", idx.get("_atom_site.auth_atom_id"))
+                i_seq = idx.get("_atom_site.label_seq_id", idx.get("_atom_site.auth_seq_id"))
+                i_b = idx.get("_atom_site.B_iso_or_equiv")
+                if None in (i_atm, i_seq, i_b):
+                    break
+                ncols = len(cols)
+                while i < n:
+                    ln = lines[i].strip()
+                    if not ln or ln == "loop_" or ln.startswith(("#", "_", "data_")):
+                        break
+                    i += 1
+                    parts = ln.split()
+                    if len(parts) < ncols:
+                        continue
+                    if i_grp is not None and parts[i_grp] != "ATOM":
+                        continue
+                    if parts[i_atm] != "CA":
+                        continue
+                    try:
+                        plddt_map[int(parts[i_seq])] = float(parts[i_b])
+                    except ValueError:
+                        continue
+                break
+        i += 1
+    return plddt_map
+
+
 def _fetch_live_annotations(uniprot_id: str, apo_pdb: str, client: httpx.Client) -> dict[str, Any]:
-    """Fetch live UniProt, InterPro, AlphaFold v6 pLDDT/PAE, RCSB PDB, STRING, and Reactome."""
+    """Fetch live UniProt, InterPro, AlphaFold DB pLDDT/PAE, RCSB PDB, STRING, and Reactome."""
     ann: dict[str, Any] = {
         "uniprot_id": uniprot_id,
         "protein_name": None,
@@ -528,7 +620,7 @@ def _fetch_live_annotations(uniprot_id: str, apo_pdb: str, client: httpx.Client)
     except Exception:
         pass
 
-    # 2. RCSB PDB entry metadata
+    # 2. RCSB PDB entry metadata (plus polymer entity fallback when UniProt entry is inactive)
     try:
         r = client.get(f"https://data.rcsb.org/rest/v1/core/entry/{apo_pdb.upper()}", timeout=HTTP_TIMEOUT)
         if r.status_code == 200:
@@ -537,10 +629,24 @@ def _fetch_live_annotations(uniprot_id: str, apo_pdb: str, client: httpx.Client)
             ann["rcsb_method"] = exptl[0].get("method") if exptl else None
             info = d.get("rcsb_entry_info", {})
             ann["rcsb_oligomer"] = info.get("assembly_count")
+            if not ann["protein_name"]:
+                rp = client.get(
+                    f"https://data.rcsb.org/rest/v1/core/polymer_entity/{apo_pdb.upper()}/1",
+                    timeout=HTTP_TIMEOUT,
+                )
+                if rp.status_code == 200:
+                    pe = rp.json()
+                    ann["protein_name"] = pe.get("rcsb_polymer_entity", {}).get("pdbx_description")
+                    orgs = pe.get("rcsb_entity_source_organism") or []
+                    if orgs and not ann["organism"]:
+                        ann["organism"] = orgs[0].get("ncbi_scientific_name")
+                        ann["taxon_id"] = orgs[0].get("ncbi_taxonomy_id")
+                if not ann["protein_name"]:
+                    ann["protein_name"] = (d.get("struct") or {}).get("title")
     except Exception:
         pass
 
-    # 3. AlphaFold DB API (v4/v6 pLDDT + PAE summary)
+    # 3. AlphaFold DB API (pLDDT + PAE summary)
     try:
         r = client.get(f"https://alphafold.ebi.ac.uk/api/prediction/{uniprot_id}", timeout=HTTP_TIMEOUT)
         if r.status_code == 200:
@@ -553,19 +659,7 @@ def _fetch_live_annotations(uniprot_id: str, apo_pdb: str, client: httpx.Client)
                 if cif_url:
                     rc = client.get(cif_url, timeout=HTTP_TIMEOUT)
                     if rc.status_code == 200:
-                        plddt_map: dict[int, float] = {}
-                        for line in rc.text.splitlines():
-                            if not line.startswith("ATOM "):
-                                continue
-                            parts = line.split()
-                            # Standard AF mmCIF _atom_site: atom_name at col 3, auth_seq_id/label_seq_id at col 8, B_iso (pLDDT) at col 14
-                            if len(parts) >= 15 and parts[3] == "CA":
-                                try:
-                                    seq_i = int(parts[8])
-                                    plddt_val = float(parts[14])
-                                    plddt_map[seq_i] = plddt_val
-                                except ValueError:
-                                    pass
+                        plddt_map = _parse_alphafold_plddt(rc.text)
                         if plddt_map:
                             ann["alphafold_plddt_by_seq"] = plddt_map
                             ann["alphafold_mean_plddt"] = float(np.mean(list(plddt_map.values())))
@@ -633,7 +727,6 @@ def _region_metrics(
 
     return {
         "n_residues": int(n_res),
-        # AA composition
         "hydrophobic_aa_frac": float(hydro_frac),
         "charged_aa_frac": float(charged_frac),
         "pos_aa_frac": float(pos_frac),
@@ -643,41 +736,34 @@ def _region_metrics(
         "gly_pro_frac": float(gly_pro_frac),
         "gly_frac": float(gly_frac),
         "pro_frac": float(pro_frac),
-        # Heavy-atom non-covalent bond densities (per residue)
         "hbond_per_res": float(np.mean(bonds["hbond_deg"][idx])),
         "salt_bridge_per_res": float(np.mean(bonds["salt_deg"][idx])),
         "hydrophobic_contact_per_res": float(np.mean(bonds["hydrophobic_deg"][idx])),
         "aromatic_pi_per_res": float(np.mean(bonds["aromatic_deg"][idx])),
         "cation_pi_per_res": float(np.mean(bonds["cation_pi_deg"][idx])),
         "total_nc_deg_per_res": float(np.mean(bonds["total_nc_deg"][idx])),
-        # rSASA, burial, packing & contact order
         "rsasa_mean": float(np.mean(rsasa)),
         "surface_frac_ge15": float(np.mean(rsasa >= 0.15)),
         "buried_frac_lt10": float(np.mean(rsasa < 0.10)),
         "ca_neighbors_10a": float(np.mean(struct.ca_neighbors_10a_array[idx])),
         "mean_seq_sep": float(np.mean(co_frust["mean_seq_sep"][idx])),
         "long_range_contact_frac": float(np.mean(co_frust["long_range_frac"][idx])),
-        # B-factor & AlphaFold
         "apo_z_b": float(np.mean(struct.z_b_array[idx])) if struct.b_factor_valid else None,
         "alphafold_plddt": _safe_mean(plddt_vals),
-        # Frustration & contact-energy heterogeneity
         "contact_energy_mean": float(np.mean(co_frust["contact_energy_mean"][idx])),
         "contact_energy_std": float(np.mean(co_frust["contact_energy_std"][idx])),
         "frustration_proxy_z": float(np.mean(co_frust["frustration_proxy_z"][idx])),
         "buried_polar_frac": float(np.mean(co_frust["buried_polar_flag"][idx])),
-        # Kirchhoff 1-body compliance & thermal sensitivity
         "compliance_b10": float(np.mean(kirch["compliance_b10"][idx])),
         "z_compliance_b10": float(np.mean(kirch["z_compliance_b10"][idx])),
         "dw_dbeta_norm": float(np.mean(kirch["dw_dbeta_norm"][idx])),
         "comp_thermal_shift": float(np.mean(kirch["comp_thermal_shift"][idx])),
-        # 2-body coupling to orthosteric site
         "bond_propensity": float(np.mean(kirch["bond_propensity"][idx])),
         "z_bond_propensity": float(np.mean(kirch["z_bond_propensity"][idx])),
         "gnm_corr_ortho": float(np.mean(kirch["gnm_corr_ortho"][idx])),
         "eff_res_ortho": float(np.mean(kirch["eff_res_ortho"][idx])),
         "shortest_path_ortho": float(np.mean(kirch["shortest_path_ortho"][idx])),
         "min_ca_dist_ortho": float(np.mean(kirch["min_ca_dist_ortho"][idx])),
-        # Apo -> Holo remodeling
         "delta_rmsd_A": _safe_mean(remod["delta_rmsd"][idx]),
         "delta_rsasa": _safe_mean(remod["delta_rsasa"][idx]),
         "delta_z_b": _safe_mean(remod["delta_zb"][idx]),
@@ -737,7 +823,7 @@ def _unpaired_strata_comparison(
     region: str,
     metrics: list[str],
 ) -> dict[str, dict[str, float | int | None]]:
-    """Compare Cryptic (n=5) vs Preformed (n=14) on a given region via Mann-Whitney U + Cliff's delta."""
+    """Compare Cryptic vs Preformed strata on a given region via Mann-Whitney U + Cliff's delta."""
     out: dict[str, dict[str, float | int | None]] = {}
     for m in metrics:
         vc = [
@@ -774,9 +860,8 @@ def main() -> None:
     if manifest.get("tier") != "tier1_dev":
         raise RuntimeError(f"Zero-leakage violation guard: expected tier1_dev, got {manifest.get('tier')}")
     entries = manifest["entries"]
-    print(f"Loaded {len(entries)} entries from {TIER1_MANIFEST.name} (strictly tier1_dev).")
+    print(f"Loaded {len(entries)} entries from {TIER1_MANIFEST.name} (v{manifest.get('version')}, strictly tier1_dev).")
 
-    # Fetch live structural-biology annotations once per unique UniProt ID
     live_cache: dict[str, dict[str, Any]] = {}
     with httpx.Client(headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
         for e in entries:
@@ -803,7 +888,6 @@ def main() -> None:
         ortho_idx = [apo_struct.key_to_idx[k] for k in e["orthosteric_residues"] if k in apo_struct.key_to_idx]
         allo_idx = [apo_struct.key_to_idx[k] for k in e["allosteric_residues_distal"] if k in apo_struct.key_to_idx]
 
-        # Control 2A matched non-allosteric surface decoy patches (deterministic 20-patch bank)
         dummy_scores = np.zeros(len(apo_struct.residues), dtype=float)
         res_keys = [r.key for r in apo_struct.residues]
         ctrl2a = negative_control_2a_matched_surface_patches(
@@ -845,11 +929,15 @@ def main() -> None:
         }
 
         ann_summary = {k: v for k, v in ann.items() if k != "alphafold_plddt_by_seq"}
+        is_cryoem = "Cryo-EM" in (e.get("scope_note") or "")
         target_records.append(
             {
                 "target_id": tid,
                 "stratum": e["stratum"],
                 "archetype": e["archetype"],
+                "modulator_class": e.get("modulator_class"),
+                "homolog_cluster": e.get("homolog_cluster"),
+                "is_cryoem": is_cryoem,
                 "uniprot_id": e["uniprot_id"],
                 "apo_pdb": e["apo_pdb"],
                 "apo_chains": apo_chains,
@@ -925,7 +1013,7 @@ def main() -> None:
     cryptic_rows = [r for r in target_records if r["stratum"] == "cryptic"]
 
     comparisons = {
-        "all_n19": {
+        f"all_n{len(target_records)}": {
             "allo_vs_control2a_decoys": _paired_comparison(
                 target_records, "allosteric_distal", "control2a_decoys", all_metrics
             ),
@@ -942,7 +1030,7 @@ def main() -> None:
                 target_records, "orthosteric", "background", all_metrics
             ),
         },
-        "preformed_n14": {
+        f"preformed_n{len(preformed_rows)}": {
             "allo_vs_control2a_decoys": _paired_comparison(
                 preformed_rows, "allosteric_distal", "control2a_decoys", all_metrics
             ),
@@ -950,7 +1038,7 @@ def main() -> None:
                 preformed_rows, "allosteric_distal", "orthosteric", all_metrics
             ),
         },
-        "cryptic_n5": {
+        f"cryptic_n{len(cryptic_rows)}": {
             "allo_vs_control2a_decoys": _paired_comparison(
                 cryptic_rows, "allosteric_distal", "control2a_decoys", all_metrics
             ),
@@ -966,16 +1054,23 @@ def main() -> None:
         ),
     }
 
-    # Nominate 2 representative 3D exemplars (1 preformed monomer, 1 cryptic monomer)
-    # Prefer compact/clear monomeric high-resolution X-ray exemplars with exact Control 2A matching
     def _pick_exemplar(rows: list[dict[str, Any]], prefer_monomer: bool = True) -> dict[str, Any]:
-        cands = [r for r in rows if (len(r["apo_chains"]) == 1 if prefer_monomer else True)]
+        cands = [r for r in rows if (len(r["apo_chains"]) == 1 and r["b_factor_valid"] if prefer_monomer else True)]
         if not cands:
-            cands = rows
-        # Sort by exact Control 2A match, good resolution, and clean mid-size chain (250-500 aa)
+            cands = [r for r in rows if (len(r["apo_chains"]) == 1 if prefer_monomer else True)] or rows
+
+        def _tol_rank(tol: str) -> int:
+            if tol == "exact":
+                return 0
+            if tol.startswith("dist_strict"):
+                return 1
+            if tol.startswith("dist_moderate"):
+                return 2
+            return 3
+
         cands.sort(
             key=lambda r: (
-                0 if r["control2a_meta"]["tolerance_level_used"] == "exact" else 1,
+                _tol_rank(str(r["control2a_meta"]["tolerance_level_used"])),
                 abs(r["n_residues_apo"] - 350),
                 r["apo_resolution_A"] or 9.9,
             )
@@ -985,6 +1080,7 @@ def main() -> None:
             "target_id": chosen["target_id"],
             "stratum": chosen["stratum"],
             "archetype": chosen["archetype"],
+            "modulator_class": chosen["modulator_class"],
             "uniprot_id": chosen["uniprot_id"],
             "protein_name": chosen["annotations"].get("protein_name"),
             "organism": chosen["annotations"].get("organism"),
@@ -995,12 +1091,14 @@ def main() -> None:
             "holo_pdb": chosen["holo_pdb"],
             "holo_cif_path": chosen["holo_cif_path"],
             "allosteric_ligand_comp": chosen["allosteric_ligand_comp"],
+            "n_residues_apo": chosen["n_residues_apo"],
             "manifest_pocket_rmsd_A": chosen["manifest_pocket_rmsd_A"],
+            "control2a_tolerance": chosen["control2a_meta"]["tolerance_level_used"],
             "orthosteric_residues": chosen["orthosteric_residues"],
             "allosteric_residues_distal": chosen["allosteric_residues_distal"],
             "control2a_representative_decoy_patch": chosen["control2a_meta"]["representative_decoy_patch_residues"],
             "selection_rationale": (
-                f"Monomeric Tier R1 X-ray exemplar ({chosen['apo_resolution_A']} A, "
+                f"Monomeric Tier {chosen['resolution_tier']} X-ray exemplar ({chosen['apo_resolution_A']} A, "
                 f"N={chosen['n_residues_apo']} aa, Control 2A tolerance={chosen['control2a_meta']['tolerance_level_used']}, "
                 f"pocket RMSD={chosen['manifest_pocket_rmsd_A']} A)."
             ),
@@ -1011,27 +1109,34 @@ def main() -> None:
         "cryptic_exemplar": _pick_exemplar(cryptic_rows, prefer_monomer=True),
     }
 
-    # Aggregate summary counts
     af_avail = sum(1 for r in target_records if r["annotations"].get("alphafold_available"))
     stratum_counts = Counter(r["stratum"] for r in target_records)
     archetype_counts = Counter(r["archetype"] for r in target_records)
+    modulator_counts = Counter(r["modulator_class"] for r in target_records)
+    res_tier_counts = Counter(r["resolution_tier"] for r in target_records)
+    ctrl2a_tol_counts = Counter(r["control2a_meta"]["tolerance_level_used"] for r in target_records)
 
     payload = {
-        "schema_version": "stage0_tier1_allostery_atlas_v1.0",
+        "schema_version": "tier1_allostery_atlas_v1.0",
         "generated_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "zero_leakage_attestation": {
             "manifest_used": "data/benchmarks/tier1_dev.json",
+            "manifest_version": str(manifest.get("version", "1.0")),
             "n_targets": len(target_records),
-            "tier2a_read": False,
-            "tier2b_read": False,
-            "tier3_read": False,
+            "tier2_holdout_read": False,
+            "tier3_challenge_read": False,
         },
         "cohort_summary": {
             "n_total": len(target_records),
             "stratum_counts": dict(stratum_counts),
             "archetype_counts": dict(archetype_counts),
+            "modulator_class_counts": dict(modulator_counts),
+            "resolution_tier_counts": dict(res_tier_counts),
+            "cryoem_count": sum(1 for r in target_records if r["is_cryoem"]),
+            "xray_count": sum(1 for r in target_records if not r["is_cryoem"]),
             "alphafold_coverage_count": af_avail,
             "b_factor_valid_count": sum(1 for r in target_records if r["b_factor_valid"]),
+            "control2a_tolerance_counts": dict(ctrl2a_tol_counts),
         },
         "nominated_3d_exemplars": exemplars,
         "group_comparisons": comparisons,
@@ -1039,7 +1144,7 @@ def main() -> None:
     }
 
     OUTPUT_JSON.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT_JSON.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    OUTPUT_JSON.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     print(f"\nWrote empirical atlas to {OUTPUT_JSON} ({len(target_records)} targets, AF coverage={af_avail}/{len(target_records)}).")
     print(f"Preformed exemplar: {exemplars['preformed_exemplar']['target_id']}")
     print(f"Cryptic exemplar:   {exemplars['cryptic_exemplar']['target_id']}")

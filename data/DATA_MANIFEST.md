@@ -8,26 +8,26 @@
 
 | Path | Contents | Count / Scope | Verification / Role |
 | :--- | :--- | :---: | :--- |
-| [data/benchmarks/tier1_dev.json](benchmarks/tier1_dev.json) | Tier 1 Development benchmark manifest (`ASD v4.10` / `ASBench` `VERIFIED_ALLOSTERIC`) | **`19`** (`14` preformed, `5` cryptic) | Primary development set; SHA-256 locked |
-| [data/benchmarks/tier2a_checkpoint.json](benchmarks/tier2a_checkpoint.json) | Tier 2A Interim OOD Checkpoint manifest | **`11`** (`7` preformed, `4` cryptic) | Strictly reserved for Stage 6A ($\alpha_1 = 0.005166$); SHA-256 locked |
-| [data/benchmarks/tier2b_holdout.json](benchmarks/tier2b_holdout.json) | Tier 2B Sealed Confirmatory Holdout manifest | **`12`** (`8` preformed, `4` cryptic) | Strictly one-shot Stage 6B ($\alpha_2 = 0.047993$); SHA-256 locked |
-| [data/benchmarks/tier3_challenge.json](benchmarks/tier3_challenge.json) | Tier 3 Official Challenge Panel + Dual-Reporting Controls | **`7`** (`4` official + `3` controls) | Zero-shot Stage 6B (`4OBE`, `1OPL`/`2G1T`, `5TBY`/`9I8P`, `1NKP`); SHA-256 locked |
-| [data/benchmarks/manifest_hashes.json](benchmarks/manifest_hashes.json) | Cryptographic SHA-256 digests for all 4 tier manifests | **`4`** hashes | Verified by `make verify-manifests` |
-| [data/benchmarks/leakage_audit.json](benchmarks/leakage_audit.json) | Exhaustive pairwise cross-tier sequence identity & TM-score audit | **`863`** pairs | `0` violations (`max_seq_id = 0.2190 < 0.30`, `max_tm = 0.4965 < 0.50`) |
+| [data/benchmarks/tier1_dev.json](benchmarks/tier1_dev.json) | Tier 1 Development benchmark manifest (`v1.0` `ASD2023` 8-Gate verified; `100%` superfamily-unique, intact `Assembly 1 <= 2,000 aa`) | **`25`** (`18` preformed, `7` cryptic; `5` Cryo-EM) | Primary development set; SHA-256 locked |
+| [data/benchmarks/tier2_holdout.json](benchmarks/tier2_holdout.json) | Tier 2 Sealed Confirmatory Holdout manifest (`v1.0` 2-way split, single confirmatory test $\alpha = 0.05$) | **`24`** (`18` preformed, `6` cryptic; `6` Cryo-EM) | Strictly one-shot confirmatory holdout; SHA-256 locked |
+| [data/benchmarks/tier3_challenge.json](benchmarks/tier3_challenge.json) | Tier 3 Official Challenge Panel + Dual-Reporting Controls | **`7`** (`4` official + `3` controls) | Zero-shot Challenge panel (`4OBE`, `1OPL`/`2G1T`, `5TBY`/`9I8P`, `1NKP`); SHA-256 locked |
+| [data/benchmarks/aux_rigid_negatives.json](benchmarks/aux_rigid_negatives.json) | Auxiliary Rigid Non-Allosteric Specificity Panel (`>= 20` PDBs, `< 0.50 Å` global Cα RMSD, `0` ASD) | **`14`** (`14` rigid negatives) | Inter-protein false-alarm calibration ONLY (excluded from primary PR-AUC/AUROC gates); SHA-256 locked |
+| [data/benchmarks/manifest_hashes.json](benchmarks/manifest_hashes.json) | Cryptographic SHA-256 digests for all 4 `v1.0` tier manifests | **`4`** hashes | Verified by `make verify-manifests` |
+| [data/benchmarks/leakage_audit.json](benchmarks/leakage_audit.json) | Exhaustive pairwise cross-tier sequence identity, TM-score & superfamily audit | **`1,727`** pairs | `0` violations, `0` superfamily overlaps (`max_seq_id = 0.2923 < 0.30`, `max_tm = 0.4592 < 0.50`) |
 | [data/structures/pdb_metadata.json](structures/pdb_metadata.json) | RCSB Data API metadata for the initial 7 challenge PDB entries | **`7`** entries | Resolution, experimental method, chains, ligands |
 | [data/structures/biochemical_profiles.json](structures/biochemical_profiles.json) | Per-residue biochemical & physicochemical profiles for reference targets | `R1` reference set | Input to [biochemical_first_principles.md](../docs/theory/biochemical_first_principles.md) |
 | [data/structures/biochemical_analysis.json](structures/biochemical_analysis.json) | Reference Tier `R1` heavy-atom contact & energy analysis | `R1` reference set | Produced by [reference_biochemistry_r1.py](../scripts/reference_biochemistry_r1.py) |
-| [data/structures/tier1_allostery_atlas.json](structures/tier1_allostery_atlas.json) | Zero-leakage `tier1_dev` (`n=19`) 4-way comparative biophysical & dynamic atlas | **`19`** dev targets | Produced by [profile_tier1_allostery.py](../scripts/profile_tier1_allostery.py) |
-| [docs/references.bib](../docs/references.bib) | Canonical BibTeX bibliography covering all scientific docs & baseline papers | **`173`** BibTeX entries | Single tracked bibliography for the entire repository |
+| [data/structures/tier1_allostery_atlas.json](structures/tier1_allostery_atlas.json) | Zero-leakage `v1.0` `tier1_dev` (`n = 25`) 4-way comparative biophysical & dynamic atlas | **`25`** dev targets | Produced by [profile_tier1_allostery.py](../scripts/profile_tier1_allostery.py) |
+| [docs/references.bib](../docs/references.bib) | Canonical BibTeX bibliography covering all scientific docs & baseline papers | **`182`** BibTeX entries | Single tracked bibliography for the entire repository |
 
-### Locked Benchmark Manifest SHA-256 Digests
+### Locked `v1.0` Benchmark Manifest SHA-256 Digests
 
 | Manifest | Entries | Locked SHA-256 |
 | :--- | :---: | :--- |
-| `data/benchmarks/tier1_dev.json` | 19 | `cd9ecc7c4af0710871b8996f871026f1cfb4d008ff2726077177e6d5ac24c48b` |
-| `data/benchmarks/tier2a_checkpoint.json` | 11 | `6f4e5655314f42eed48dc490cee44671c8229ef5741b1e0cecaed500c7a6e1c2` |
-| `data/benchmarks/tier2b_holdout.json` | 12 | `ce704e81d8738678d6457b210cc1563ebc3fd807ab1610236b2915fa5edf7766` |
-| `data/benchmarks/tier3_challenge.json` | 7 | `0d71f73ae4067193a037933ed2c2233a4fa93248326c240664832a005b714bed` |
+| `data/benchmarks/tier1_dev.json` | 25 | `82b02316336d498f5a15328b18babc5283a1727d9c30dada02ce9bb862fcaa9c` |
+| `data/benchmarks/tier2_holdout.json` | 24 | `517fdc4b13bd8a0f881027c621d09fdd6222864ff150dbb912bcd6911ad3bba2` |
+| `data/benchmarks/tier3_challenge.json` | 7 | `2618bf1708e636e20d9e1de304677ee74d559e90d50b90ddd94927caeda6543d` |
+| `data/benchmarks/aux_rigid_negatives.json` | 14 | `db2225a602ad2007f61c90e3e84421acc94c0573fbe5c7c95bef5aafe6007c27` |
 
 ---
 
@@ -35,11 +35,11 @@
 
 | Path Pattern | Approximate Local Size | Contents | How to Reconstruct |
 | :--- | :---: | :--- | :--- |
-| `data/benchmarks/structures/*.cif` | `~93 MB` (`90` files) | RCSB mmCIF coordinate files for all 49 benchmark entries (apo + holo pairs) | `make fetch-structures` (runs [fetch_structures.py](../scripts/fetch_structures.py)) |
+| `data/benchmarks/structures/*.cif` | `~120 MB` (`118` files) | RCSB mmCIF coordinate files for all `70` `v1.0` benchmark entries (apo + holo pairs, assembly-1 reconstructions & offline anchors) | `make fetch-structures` (runs [fetch_structures.py](../scripts/fetch_structures.py), `135` total required files) |
 | `data/structures/*.cif` | `~7 MB` (`7` files) | Official challenge PDB mmCIFs (`4OBE`, `6OIM`, `1OPL`, `5MO4`, `5TBY`, `6C1H`, `1NKP`) | `make fetch-structures` |
-| `data/structures/alphafold/*` | `~18 MB` (`15` files) | AlphaFold DB reference models & PAE JSONs for structural cross-checks | `make fetch-structures` |
-| `outputs/` | local | Raw per-solver `evalpipe` JSONs (`outputs/benchmarks/`), solver caches (`outputs/cache/`), demo runs (`outputs/demo/`), and ground-truth-free exports (`outputs/exported_inputs/`) | Regenerated via `make demo-eval`, [run_classical_baselines.py](../scripts/run_classical_baselines.py), or [run_ml_baselines.py](../scripts/run_ml_baselines.py) |
-| `.tools/` | local | Isolated local external biophysical binaries, conda/micromamba environments & ML checkpoints (`fpocket`, `ProFlex`, `ADFR`, `R`/`Bio3D`, `P2Rank`, `PeSTo`, `GrASP`, `PocketMiner`, `ESM2`, `ProtT5`) | Installed locally per provenance in [classical_physics.md](../experiments/benchmarks/classical_physics.md) & [ml_dl.md](../experiments/benchmarks/ml_dl.md) |
+| `data/structures/alphafold/*` | `~18 MB` (`10` files) | AlphaFold DB `v6` reference models & PAE JSONs (`5` UniProts × `2` files) for Tier 3 structural cross-checks | `make fetch-structures` |
+| `outputs/` | local | Raw per-solver `evalpipe` JSONs (`outputs/benchmarks/`), solver caches (`outputs/cache/`), demo runs (`outputs/demo/`), and ground-truth-free exports (`outputs/exported_inputs/`) | Regenerated via `make demo-eval`, [run_classical_baselines.py](../scripts/run_classical_baselines.py), or [run_learned_baselines.py](../scripts/run_learned_baselines.py) |
+| `.tools/` | local | Isolated local external biophysical binaries, conda/micromamba environments & ML checkpoints (`fpocket`, `ProFlex`, `ADFR`, `R`/`Bio3D`, `P2Rank`, `PeSTo`, `GrASP`, `PocketMiner`, `ESM2`, `ProtT5`, `UniSite`, `Seq2Pocket`, `Kalasanty`, `PUResNet`) | Installed locally per provenance in [classical_physics.md](../experiments/benchmarks/classical_physics.md), [traditional_ml.md](../experiments/benchmarks/traditional_ml.md), [deep_learning.md](../experiments/benchmarks/deep_learning.md) & [cross_paradigm_reference.md](../experiments/benchmarks/cross_paradigm_reference.md) |
 | `.local/`, `.agents/`, `src/*/AGENTS.md` | local | Personal workspace utilities, scratch tooling, and tool-specific local agent configs (strictly outside shared repo boundary) | Maintained locally; never committed or imported by `src/` |
 | `data/cache/`, `data/downloads/`, `data/corpus*/` | local | Ephemeral HTTP caches and downloaded open-access full-text corpora | Local-only; canonical citations preserved in [docs/references.bib](../docs/references.bib) |
 | `docs_zh/`, `.internal/` | local | Local-only Chinese mirror translations and internal QA dossiers (English `docs/` is authoritative) | Maintained locally; never committed to Git |
@@ -81,7 +81,7 @@ make check-all
 
 ## 4. Scientific Literature Provenance (`docs/references.bib`)
 
-All domain theory, evaluation governance, benchmark-design SOPs, and Stage 1 Classical + ML/DL baseline implementations are grounded in **`173` consolidated BibTeX entries** in [docs/references.bib](../docs/references.bib) (`129` curated foundational papers + `27` additional primary baseline citations):
+All domain theory, evaluation governance, benchmark-design SOPs, and Stage 1 Classical + Traditional ML + Deep Learning + Cross-Paradigm baseline implementations are grounded in **`182` consolidated BibTeX entries** in [docs/references.bib](../docs/references.bib) (`129` curated foundational papers + `53` additional primary baseline & method citations):
 
 | Thematic Pillar | Primary Count | Domain Coverage |
 | :--- | :---: | :--- |
@@ -93,4 +93,4 @@ All domain theory, evaluation governance, benchmark-design SOPs, and Stage 1 Cla
 | Allostery Determinants (`Q1`–`Q4`) | `24` *(31 incl. cross-tags)* | Allosteric vs. orthosteric/decoy pockets (`4`), cryptic vs. breathing cavities (`4`), environmental perturbations (`9`), bidirectional cooperativity (`7`) |
 | Benchmark Design (`BD1`–`BD3`) | `6` *(16 incl. cross-tags)* | Multi-scale de-leaking & clean splits (`4`), artifact filtering & physical validity (`2`), plus cross-tagged benchmark papers |
 | Evaluation Neutrality (`E1`–`E3`) | `13` *(19 incl. cross-tags)* | Metric neutrality & prevalence bias (`7`), statistical benchmarking & ROPE (`4`), structural-bio benchmarking neutrality (`2`) |
-| **Canonical Total** | **`173` BibTeX entries** | **Consolidated in [docs/references.bib](../docs/references.bib)** |
+| **Canonical Total** | **`182` BibTeX entries** | **Consolidated in [docs/references.bib](../docs/references.bib)** |

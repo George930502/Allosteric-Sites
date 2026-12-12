@@ -1,7 +1,7 @@
 """Idempotent benchmark structure fetcher and presence verifier.
 
 Checks (and optionally downloads) all required mmCIF and AlphaFold v6 files:
-- All apo/holo structures referenced by ``data/benchmarks/tier*.json``
+- All apo/holo structures referenced by ``data/benchmarks/tier*.json`` and ``data/benchmarks/aux_*.json``
 - Offline structural calibration anchors (``1S1M``, ``2QLL``, ``31GZ``)
 - Tier 3 challenge structures (``4OBE``, ``6OIM``, ``1OPL``, ``5MO4``, ``5TBY``, ``6C1H``, ``1NKP``)
 - AlphaFold v6 model ``.cif`` and PAE ``.json`` for Tier 3 UniProts
@@ -48,6 +48,7 @@ ALPHAFOLD_UNIPROTS: tuple[str, ...] = (
 )
 
 RCSB_CIF_GZ_URL = "https://files.rcsb.org/download/{pdb_id}.cif.gz"
+RCSB_ASM1_CIF_GZ_URL = "https://files.rcsb.org/download/{pdb_id}-assembly1.cif.gz"
 ALPHAFOLD_FILE_URL = "https://alphafold.ebi.ac.uk/files/{filename}"
 
 
@@ -61,14 +62,16 @@ class StructureAsset:
 
 
 def collect_required_assets(repo_root: Path = REPO_ROOT) -> list[StructureAsset]:
-    """Build the deduplicated, sorted list of required Stage 0 structure assets."""
+    """Build the deduplicated, sorted list of required v1.0 benchmark and reference structure assets."""
     assets: dict[str, StructureAsset] = {}
 
     benchmarks_dir = repo_root / "data" / "benchmarks"
-    manifest_paths = sorted(benchmarks_dir.glob("tier*.json"))
+    manifest_paths = sorted(
+        list(benchmarks_dir.glob("tier*.json")) + list(benchmarks_dir.glob("aux_*.json"))
+    )
     if len(manifest_paths) < 4:
         raise FileNotFoundError(
-            f"Expected 4 tier*.json manifests in {benchmarks_dir}, found {len(manifest_paths)}"
+            f"Expected 4 v1.0 manifests (tier*.json + aux_*.json) in {benchmarks_dir}, found {len(manifest_paths)}"
         )
 
     for manifest_path in manifest_paths:
@@ -77,11 +80,16 @@ def collect_required_assets(repo_root: Path = REPO_ROOT) -> list[StructureAsset]
             apo_path = entry.get("apo_cif_path")
             apo_pdb = str(entry.get("apo_pdb", "")).strip().upper()
             if apo_path and apo_pdb:
+                apo_url = (
+                    RCSB_ASM1_CIF_GZ_URL.format(pdb_id=apo_pdb)
+                    if str(apo_path).endswith("_asm1.cif")
+                    else RCSB_CIF_GZ_URL.format(pdb_id=apo_pdb)
+                )
                 assets.setdefault(
                     apo_path,
                     StructureAsset(
                         rel_path=apo_path,
-                        url=RCSB_CIF_GZ_URL.format(pdb_id=apo_pdb),
+                        url=apo_url,
                         is_gzipped=True,
                     ),
                 )
@@ -150,7 +158,7 @@ def _download_asset(client: httpx.Client, asset: StructureAsset, dest: Path) -> 
 
 
 def run(check_only: bool = False, repo_root: Path = REPO_ROOT, timeout_sec: float = 60.0) -> int:
-    """Verify and optionally fetch all required Stage 0 structures."""
+    """Verify and optionally fetch all required v1.0 benchmark and reference structures."""
     assets = collect_required_assets(repo_root)
     missing = [asset for asset in assets if not _is_present(repo_root / asset.rel_path)]
 
@@ -192,7 +200,7 @@ def run(check_only: bool = False, repo_root: Path = REPO_ROOT, timeout_sec: floa
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = argparse.ArgumentParser(
-        description="Check or idempotently download all Stage 0 mmCIF and AlphaFold v6 structures."
+        description="Check or idempotently download all v1.0 benchmark mmCIF and AlphaFold v6 structures."
     )
     parser.add_argument(
         "--check-only",

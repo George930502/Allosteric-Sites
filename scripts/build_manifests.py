@@ -1,20 +1,47 @@
-"""Build and lock benchmark manifests from curated ASD v4.10 / ASBench pairs & real RCSB mmCIFs.
+"""Build and SHA-256 lock the v1.0 8-Gate hourglass allostery benchmark manifests.
 
-Zero fabrication and zero raw CryptoBench mixing:
-- Every Tier 1 / 2A / 2B pair comes strictly from experimentally verified ASD v4.10 / ASBench
-  allosteric modulator entries with explicit orthosteric vs. allosteric provenance.
-- Every PDB accession, biological assembly oligomeric state, sequence, coordinate, resolution,
-  ligand contact, 3D separation, apo cleanliness, Kabsch pocket RMSD, sequence identity, and
-  exact TM-score is verified live from RCSB and downloaded mmCIF files on disk.
-- Enforces 6 zero-bypass Layer 2 pre-commit biological gates before locking manifests.
+Implements the reproducible v1.0 curation and locking pipeline producing 4 manifests:
+- ``data/benchmarks/tier1_dev.json`` (Development set)
+- ``data/benchmarks/tier2_holdout.json`` (Sealed one-shot confirmatory holdout)
+- ``data/benchmarks/tier3_challenge.json`` (Challenge targets + dual-reporting controls)
+- ``data/benchmarks/aux_rigid_negatives.json`` (Auxiliary rigid monomeric specificity controls)
+- ``data/benchmarks/leakage_audit.json`` (Exhaustive pairwise cross-tier leakage audit)
+- ``data/benchmarks/manifest_hashes.json`` (Cryptographic SHA-256 lockfile)
+
+8-Gate Hourglass Invariants:
+1. Ligand Purity: Hard blocklist excluding solvents, buffers, lipids, detergents, and
+   unapproved catalytic cofactors; explicit ``modulator_class`` tagging
+   (``synthetic_drug_like`` vs. ``endogenous_metabolite``).
+2. Distal 3D Separation: ``|ortho ∩ allo| == 0``, ``min_heavy >= 6.0 A``, ``centroid >= 10.0 A``.
+3. True-Apo Cleanliness: Zero non-buffer HETATMs within ``<= 5.0 A`` of the apo allosteric site.
+4. Intact Biological Assembly 1: RCSB GraphQL-verified oligomeric state (including
+   ``-assembly1.cif`` symmetry-mate reconstructions) capped at ``<= 2,000 aa``.
+5. Resolution & Stratum Sanity: X-ray ``<= 3.0 A`` or Cryo-EM ``<= 4.0 A``; Kabsch pocket
+   RMSD ``<= 15.0 A`` partitioning ``cryptic`` (``>= 2.0 A``) vs. ``preformed`` (``< 2.0 A``).
+6. Superfamily & Homology Uniqueness: Connected-component clustering across CATH, Pfam,
+   sequence identity (``>= 0.30``), and length-ratio-guarded TM-score (``>= 0.50``),
+   selecting 1 representative per component (``N_eff == N``, 0 Tier 3 leaks).
+7. Deterministic Stratified 2-Way Split: Balanced 50/50 allocation between ``tier1_dev``
+   and ``tier2_holdout`` stratified by stratum, Cryo-EM, modulator class, oligomer state,
+   and size.
+8. Secondary-Site Masking & Specificity Controls: LIGYSIS-style multi-holo aggregation of
+   ``known_secondary_allosteric_residues`` (distinct from primary ``Jaccard < 0.30`` and
+   disjoint from orthosteric) plus superfamily-unique rigid monomeric negative controls
+   (``median_global_ca_rmsd_A < 0.50 A``).
+
+Safety Guard:
+Locked manifests under ``data/benchmarks/`` are protected by default; pass
+``--write-locked`` explicitly (or target an alternate ``--output-dir``) to write outputs.
 """
 
 from __future__ import annotations
 
+import argparse
 import gzip
 import itertools
 import json
-import random
+import shutil
+import sys
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,8 +51,12 @@ import httpx
 import networkx as nx
 import numpy as np
 
-from evalpipe.hygiene import extract_partner_contacts, parse_mmcif_header
-from evalpipe.manifests import (
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from evalpipe.hygiene import extract_partner_contacts, parse_mmcif_header  # noqa: E402
+from evalpipe.manifests import (  # noqa: E402
     AA3_TO_1,
     align_sequences_nw,
     audit_cross_tier_leakage,
@@ -34,14 +65,13 @@ from evalpipe.manifests import (
     compute_tm_score,
     extract_ca_and_sequence,
 )
-from evalpipe.models import BenchmarkEntry, TierManifest, format_residue_key
+from evalpipe.models import BenchmarkEntry, TierManifest, format_residue_key  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
-BENCH_DIR = ROOT / "data" / "benchmarks"
+BENCH_DIR = REPO_ROOT / "data" / "benchmarks"
 STRUCT_DIR = BENCH_DIR / "structures"
-TIER3_EXISTING_DIR = ROOT / "data" / "structures"
+TIER3_EXISTING_DIR = REPO_ROOT / "data" / "structures"
 
-TIER3_UNIPROTS = {"P01116", "P00519", "P12883", "P01106", "P61244"}
+TIER3_UNIPROTS: set[str] = {"P01116", "P00519", "P12883", "P01106", "P61244"}
 
 # Gate 1: Hard Ligand Blocklists (zero-bypass)
 SOLVENT_AND_BUFFERS: set[str] = {
@@ -85,87 +115,33 @@ LIPIDS_AND_DETERGENTS: set[str] = {
 
 ALLO_HARD_BLOCKLIST: set[str] = SOLVENT_AND_BUFFERS | CATALYTIC_COFACTORS | LIPIDS_AND_DETERGENTS
 
-# Explicit ASD/ASBench-verified enzyme feedback-effector allowlist: (uniprot_id, ligand_comp)
-# ONLY permitted when the orthosteric active site is a distinct catalytic pocket verified in ASD.
-ASD_FEEDBACK_ALLOWLIST: set[tuple[str, str]] = {
-    ("P9WMN1", "HIS"),  # Mtb ATP-PRTase (hisG): L-histidine feedback inhibitor, AMP catalytic site
-    ("G7JFL4", "HIS"),  # M. truncatula ATP-PRTase: L-histidine feedback inhibitor, AMP catalytic site
-    ("P9WNX3", "SER"),  # Mtb SerA (PGDH): L-serine feedback inhibitor, HPV catalytic site
-    ("Q5FAK7", "ARG"),  # N. gonorrhoeae ArgA (NAGS): L-arginine feedback inhibitor, CoA catalytic site
-    ("Q01217", "ARG"),  # Yeast ARG5,6 (NAGK): L-arginine feedback inhibitor, NLG catalytic site
-    ("P23368", "FUM"),  # Human ME2 (malic enzyme): fumarate allosteric activator, ATP/NAD catalytic site
-    ("O57693", "G1P"),  # T. tenax GAPN: glucose-1-phosphate allosteric activator, NAD catalytic site
-    ("O00757", "AMP"),  # Human FBP2 (FBPase-2): AMP allosteric inhibitor, P6P catalytic site
-    ("O97193", "AMP"),  # P. falciparum FBPase: AMP allosteric inhibitor, F6P catalytic site
-}
 
-# Curated, experimentally verified ASD v4.10 / ASBench allosteric benchmark registry.
-# Every entry is re-verified live from RCSB GraphQL + downloaded mmCIF files against all 6 gates.
-CURATED_ASD_CANDIDATES: list[dict[str, Any]] = [
-    # --- CRYPTIC (14 verified ASD v4.10 / ASBench pairs, pocket_rmsd_A >= 2.0 A) ---
-    {"uniprot_id": "P10275", "target_gene": "AR", "source": "ASD_v4.10", "apo_pdb": "1E3G", "apo_chains": ["A"], "holo_pdb": "4K7A", "holo_chains": ["A"], "allo_lig": "MXD", "ortho_pdb": "4K7A", "ortho_chains": ["A"], "ortho_lig": "DHT", "modulator_name": "Minoxidil (BF3 allosteric inhibitor)"},
-    {"uniprot_id": "P18031", "target_gene": "PTPN1", "source": "ASBench_CoreDiv", "apo_pdb": "1PA1", "apo_chains": ["A"], "holo_pdb": "1T49", "holo_chains": ["A"], "allo_lig": "892", "ortho_pdb": "1C83", "ortho_chains": ["A"], "ortho_lig": "OAI", "modulator_name": "BB3-class PTP1B allosteric inhibitor (892)"},
-    {"uniprot_id": "P9WNX3", "target_gene": "serA", "source": "ASBench_CoreDiv", "apo_pdb": "1YGY", "apo_chains": ["A", "B"], "holo_pdb": "3DC2", "holo_chains": ["A", "B"], "allo_lig": "SER", "ortho_pdb": "3DDN", "ortho_chains": ["A", "B"], "ortho_lig": "HPV", "modulator_name": "L-Serine feedback allosteric inhibitor"},
-    {"uniprot_id": "P00636", "target_gene": "FBP1", "source": "ASBench_CoreDiv", "apo_pdb": "2FBP", "apo_chains": ["A", "B"], "holo_pdb": "1KZ8", "holo_chains": ["A", "F"], "allo_lig": "PFE", "ortho_pdb": "1KZ8", "ortho_chains": ["A", "F"], "ortho_lig": "F6P", "modulator_name": "Porcine FBPase-1 AMP-site allosteric inhibitor (PFE)"},
-    {"uniprot_id": "Q5FAK7", "target_gene": "argA", "source": "ASD_v4.10", "apo_pdb": "2R98", "apo_chains": ["A"], "holo_pdb": "3D2P", "holo_chains": ["A"], "allo_lig": "ARG", "ortho_pdb": "3D2P", "ortho_chains": ["A"], "ortho_lig": "COA", "modulator_name": "L-Arginine feedback allosteric inhibitor"},
-    {"uniprot_id": "P35557", "target_gene": "GCK", "source": "ASD_v4.10", "apo_pdb": "3IDH", "apo_chains": ["A"], "holo_pdb": "3VEY", "holo_chains": ["A"], "allo_lig": "0H5", "ortho_pdb": "3VEY", "ortho_chains": ["A"], "ortho_lig": "AGS", "modulator_name": "Glucokinase allosteric activator (0H5)"},
-    {"uniprot_id": "Q2G036", "target_gene": "clpP", "source": "ASD_v4.10", "apo_pdb": "5C90", "apo_chains": ["A", "B"], "holo_pdb": "5DL1", "holo_chains": ["A", "B"], "allo_lig": "5C2", "ortho_pdb": "8E71", "ortho_chains": ["A", "B"], "ortho_lig": "USU", "modulator_name": "ClpP allosteric activator (5C2)"},
-    {"uniprot_id": "P09467", "target_gene": "FBP1", "source": "ASD_v4.10", "apo_pdb": "5LDZ", "apo_chains": ["A", "B"], "holo_pdb": "5PZW", "holo_chains": ["A", "B"], "allo_lig": "94J", "ortho_pdb": "1EYI", "ortho_chains": ["A", "B"], "ortho_lig": "F6P", "modulator_name": "Human FBPase-1 AMP-site allosteric inhibitor (94J)"},
-    {"uniprot_id": "Q84HF5", "target_gene": "kmo", "source": "ASD_v4.10", "apo_pdb": "6FP0", "apo_chains": ["A"], "holo_pdb": "5Y66", "holo_chains": ["A"], "allo_lig": "7ZR", "ortho_pdb": "5Y66", "ortho_chains": ["A"], "ortho_lig": "FAD", "modulator_name": "KMO allosteric inhibitor (7ZR)"},
-    {"uniprot_id": "Q15119", "target_gene": "PDK2", "source": "ASBench_CoreDiv", "apo_pdb": "6LIO", "apo_chains": ["A"], "holo_pdb": "2BU7", "holo_chains": ["A"], "allo_lig": "TF3", "ortho_pdb": "5J71", "ortho_chains": ["A"], "ortho_lig": "P35", "modulator_name": "Nov3r/TF3 PDK2 lipoyl-pocket allosteric inhibitor"},
-    {"uniprot_id": "Q5SHL3", "target_gene": "TTHA1717", "source": "ASD_v4.10", "apo_pdb": "6S2V", "apo_chains": ["A"], "holo_pdb": "6S2U", "holo_chains": ["A"], "allo_lig": "GN3", "ortho_pdb": "7OHG", "ortho_chains": ["A"], "ortho_lig": "VE8", "modulator_name": "Allosteric nucleotide regulator (GN3)"},
-    {"uniprot_id": "P04062", "target_gene": "GBA", "source": "ASD_v4.10", "apo_pdb": "6TJJ", "apo_chains": ["AAA"], "holo_pdb": "5LVX", "holo_chains": ["A"], "allo_lig": "79B", "ortho_pdb": "9FA3", "ortho_chains": ["A"], "ortho_lig": "A1IBC", "modulator_name": "Glucocerebrosidase allosteric chaperone (79B)"},
-    {"uniprot_id": "P49366", "target_gene": "DHPS", "source": "ASD_v4.10", "apo_pdb": "7A6S", "apo_chains": ["A", "B"], "holo_pdb": "6PGR", "holo_chains": ["A", "B"], "allo_lig": "8XY", "ortho_pdb": "9IDT", "ortho_chains": ["A", "B"], "ortho_lig": "A1I2W", "modulator_name": "Human DHPS allosteric inhibitor (8XY)"},
-    {"uniprot_id": "P23368", "target_gene": "ME2", "source": "ASBench_CoreDiv", "apo_pdb": "9AYI", "apo_chains": ["A", "B"], "holo_pdb": "1GZ3", "holo_chains": ["A", "B"], "allo_lig": "FUM", "ortho_pdb": "1GZ3", "ortho_chains": ["A", "B"], "ortho_lig": "ATP", "modulator_name": "Fumarate allosteric activator (ME2 dimer interface)"},
-    # --- PREFORMED (29 verified ASD v4.10 / ASBench pairs, pocket_rmsd_A < 2.0 A) ---
-    {"uniprot_id": "P0DTD1", "target_gene": "Mpro", "source": "ASD_v4.10", "apo_pdb": "12VU", "apo_chains": ["A"], "holo_pdb": "7AXM", "holo_chains": ["A"], "allo_lig": "93J", "ortho_pdb": "12QH", "ortho_chains": ["A"], "ortho_lig": "A1DCQ", "modulator_name": "SARS-CoV-2 Mpro pelitinib allosteric inhibitor (93J)"},
-    {"uniprot_id": "P26663", "target_gene": "NS5B", "source": "ASD_v4.10", "apo_pdb": "1C2P", "apo_chains": ["A"], "holo_pdb": "3FRZ", "holo_chains": ["A"], "allo_lig": "AG0", "ortho_pdb": "3FRZ", "ortho_chains": ["A"], "ortho_lig": "AG6", "modulator_name": "HCV NS5B allosteric palm/thumb inhibitor (AG0)"},
-    {"uniprot_id": "Q00972", "target_gene": "BCKDK", "source": "ASD_v4.10", "apo_pdb": "1GKX", "apo_chains": ["A"], "holo_pdb": "3TZ5", "holo_chains": ["A"], "allo_lig": "CLT", "ortho_pdb": "3TZ5", "ortho_chains": ["A"], "ortho_lig": "ADP", "modulator_name": "4-phenylbutyrate BCKDK allosteric inhibitor (CLT)"},
-    {"uniprot_id": "O57693", "target_gene": "gapN", "source": "ASD_v4.10", "apo_pdb": "1KY8", "apo_chains": ["A"], "holo_pdb": "1UXT", "holo_chains": ["A"], "allo_lig": "G1P", "ortho_pdb": "1UXT", "ortho_chains": ["A"], "ortho_lig": "NAD", "modulator_name": "Glucose-1-phosphate allosteric activator (true apo 1KY8)"},
-    {"uniprot_id": "P27443", "target_gene": "ME2_paralog", "source": "ASD_v4.10", "apo_pdb": "1LLQ", "apo_chains": ["A", "B"], "holo_pdb": "1O0S", "holo_chains": ["A", "B"], "allo_lig": "TTN", "ortho_pdb": "1O0S", "ortho_chains": ["A", "B"], "ortho_lig": "NAI", "modulator_name": "Tartronate malic-enzyme allosteric effector (TTN)"},
-    {"uniprot_id": "P9WMN1", "target_gene": "hisG", "source": "ASBench_CoreDiv", "apo_pdb": "1NH7", "apo_chains": ["A"], "holo_pdb": "1NH8", "holo_chains": ["A"], "allo_lig": "HIS", "ortho_pdb": "1NH8", "ortho_chains": ["A"], "ortho_lig": "AMP", "modulator_name": "L-Histidine feedback allosteric inhibitor"},
-    {"uniprot_id": "P06169", "target_gene": "PDC1", "source": "ASD_v4.10", "apo_pdb": "1PVD", "apo_chains": ["A", "B"], "holo_pdb": "2VK8", "holo_chains": ["A", "B"], "allo_lig": "2OP", "ortho_pdb": "2VK8", "ortho_chains": ["A", "B"], "ortho_lig": "TPP", "modulator_name": "Pyruvate decarboxylase allosteric activator (2OP)"},
-    {"uniprot_id": "O60678", "target_gene": "PRMT3", "source": "ASBench_CoreDiv", "apo_pdb": "2FYT", "apo_chains": ["A"], "holo_pdb": "4HSG", "holo_chains": ["A"], "allo_lig": "KTD", "ortho_pdb": "2FYT", "ortho_chains": ["A"], "ortho_lig": "SAH", "modulator_name": "PRMT3 allosteric inhibitor (KTD)"},
-    {"uniprot_id": "P0A993", "target_gene": "fbp", "source": "ASBench_CoreDiv", "apo_pdb": "2GQ1", "apo_chains": ["A"], "holo_pdb": "2Q8M", "holo_chains": ["A"], "allo_lig": "BG6", "ortho_pdb": "2Q8M", "ortho_chains": ["A"], "ortho_lig": "AMP", "modulator_name": "Glucose-6-phosphate E. coli FBPase allosteric inhibitor (BG6)"},
-    # Excluded in v0.2.1 (F-02): 2QLL_1EM6_CP4 has TM(2QLL, 4OBE) = 0.579 >= 0.50 against Tier 3 KRAS_G12C_official.
-    {"uniprot_id": "O92972", "target_gene": "NS5B_1b", "source": "ASD_v4.10", "apo_pdb": "2XHV", "apo_chains": ["A"], "holo_pdb": "4JJU", "holo_chains": ["A"], "allo_lig": "1MB", "ortho_pdb": "1NB6", "ortho_chains": ["A"], "ortho_lig": "UTP", "modulator_name": "HCV NS5B genotype 1b allosteric inhibitor (1MB)"},
-    {"uniprot_id": "P21524", "target_gene": "RNR1", "source": "ASD_v4.10", "apo_pdb": "2ZLF", "apo_chains": ["A"], "holo_pdb": "3RSR", "holo_chains": ["A"], "allo_lig": "N5P", "ortho_pdb": "2CVX", "ortho_chains": ["A"], "ortho_lig": "ADP", "modulator_name": "RNR1 specificity-site allosteric modulator (N5P)"},
-    {"uniprot_id": "P04995", "target_gene": "sbcB", "source": "ASD_v4.10", "apo_pdb": "3C95", "apo_chains": ["A"], "holo_pdb": "3HL8", "holo_chains": ["A"], "allo_lig": "BBP", "ortho_pdb": "2QXF", "ortho_chains": ["A"], "ortho_lig": "TMP", "modulator_name": "Exonuclease I allosteric inhibitor (BBP)"},
-    {"uniprot_id": "Q9H7B4", "target_gene": "SMYD3", "source": "ASD_v4.10", "apo_pdb": "3QWP", "apo_chains": ["A"], "holo_pdb": "6YUH", "holo_chains": ["A"], "allo_lig": "POW", "ortho_pdb": "6YUH", "ortho_chains": ["A"], "ortho_lig": "SAM", "modulator_name": "Diperodon SMYD3 allosteric inhibitor (POW)"},
-    {"uniprot_id": "Q9HWY4", "target_gene": "ispA", "source": "ASD_v4.10", "apo_pdb": "3ZCD", "apo_chains": ["A", "B"], "holo_pdb": "3ZOU", "holo_chains": ["A", "B"], "allo_lig": "6H6", "ortho_pdb": "3ZOU", "ortho_chains": ["A", "B"], "ortho_lig": "GPP", "modulator_name": "FPPS allosteric inhibitor (6H6)"},
-    {"uniprot_id": "Q01217", "target_gene": "ARG5,6", "source": "ASD_v4.10", "apo_pdb": "3ZZG", "apo_chains": ["A", "B"], "holo_pdb": "3ZZH", "holo_chains": ["A", "B"], "allo_lig": "ARG", "ortho_pdb": "3ZZH", "ortho_chains": ["A", "B"], "ortho_lig": "NLG", "modulator_name": "L-Arginine feedback allosteric inhibitor (NAGK)"},
-    {"uniprot_id": "A0A0H3JPA5", "target_gene": "mecA", "source": "ASD_v4.10", "apo_pdb": "4BL2", "apo_chains": ["A"], "holo_pdb": "6Q9N", "holo_chains": ["A"], "allo_lig": "QLN", "ortho_pdb": "6Q9N", "ortho_chains": ["A"], "ortho_lig": "JPP", "modulator_name": "PBP2a allosteric site modulator (QLN)"},
-    {"uniprot_id": "P30694", "target_gene": "PPCA", "source": "ASD_v4.10", "apo_pdb": "4BXH", "apo_chains": ["B"], "holo_pdb": "4BXC", "holo_chains": ["A"], "allo_lig": "G6P", "ortho_pdb": "3ZGE", "ortho_chains": ["A"], "ortho_lig": "ASP", "modulator_name": "Glucose-6-phosphate PEPC allosteric activator (G6P)"},
-    {"uniprot_id": "P12499", "target_gene": "gag-pol", "source": "ASBench_CoreDiv", "apo_pdb": "4E43", "apo_chains": ["A"], "holo_pdb": "3KF0", "holo_chains": ["A"], "allo_lig": "4DX", "ortho_pdb": "3KF0", "ortho_chains": ["A"], "ortho_lig": "3TL", "modulator_name": "HIV-1 protease exo-site allosteric inhibitor (4DX)"},
-    {"uniprot_id": "Q4QDU3", "target_gene": "UGP", "source": "ASD_v4.10", "apo_pdb": "4J18", "apo_chains": ["A"], "holo_pdb": "5NZM", "holo_chains": ["A"], "allo_lig": "9ET", "ortho_pdb": "4M28", "ortho_chains": ["A"], "ortho_lig": "UPC", "modulator_name": "Murrayamine-I UGP allosteric inhibitor (9ET)"},
-    {"uniprot_id": "P43235", "target_gene": "CTSK", "source": "ASD_v4.10", "apo_pdb": "4YV8", "apo_chains": ["A"], "holo_pdb": "5JA7", "holo_chains": ["A"], "allo_lig": "6HM", "ortho_pdb": "4X6H", "ortho_chains": ["A"], "ortho_lig": "3XT", "modulator_name": "Cathepsin K allosteric inhibitor (6HM)"},
-    {"uniprot_id": "P9WK11", "target_gene": "menD", "source": "ASD_v4.10", "apo_pdb": "5ERX", "apo_chains": ["A"], "holo_pdb": "6O0J", "holo_chains": ["A"], "allo_lig": "DNA", "ortho_pdb": "6O0J", "ortho_chains": ["A"], "ortho_lig": "TPP", "modulator_name": "1,4-dihydroxy-2-naphthoic acid Mtb MenD feedback inhibitor (DNA)"},
-    {"uniprot_id": "O00757", "target_gene": "FBP2", "source": "ASD_v4.10", "apo_pdb": "5ET5", "apo_chains": ["A"], "holo_pdb": "3IFC", "holo_chains": ["A"], "allo_lig": "AMP", "ortho_pdb": "3IFC", "ortho_chains": ["A"], "ortho_lig": "P6P", "modulator_name": "AMP allosteric inhibitor of human FBPase-2"},
-    {"uniprot_id": "P10253", "target_gene": "GAA", "source": "ASD_v4.10", "apo_pdb": "5NN3", "apo_chains": ["A"], "holo_pdb": "5NN4", "holo_chains": ["A"], "allo_lig": "SC2", "ortho_pdb": "8CB1", "ortho_chains": ["A"], "ortho_lig": "U4X", "modulator_name": "N-acetylcysteine GAA allosteric chaperone (SC2)"},
-    {"uniprot_id": "O97193", "target_gene": "FBP", "source": "ASD_v4.10", "apo_pdb": "5OEZ", "apo_chains": ["A", "B"], "holo_pdb": "5OFU", "holo_chains": ["A", "B"], "allo_lig": "AMP", "ortho_pdb": "5OFU", "ortho_chains": ["A", "B"], "ortho_lig": "F6P", "modulator_name": "AMP allosteric inhibitor of P. falciparum FBPase"},
-    {"uniprot_id": "Q9NPD8", "target_gene": "UBE2T", "source": "ASD_v4.10", "apo_pdb": "5OJJ", "apo_chains": ["A"], "holo_pdb": "5NGZ", "holo_chains": ["A"], "allo_lig": "2BG", "ortho_pdb": "8JUC", "ortho_chains": ["A"], "ortho_lig": "V23", "modulator_name": "UBE2T allosteric inhibitor (2BG)"},
-    {"uniprot_id": "P04746", "target_gene": "AMY2A", "source": "ASD_v4.10", "apo_pdb": "5U3A", "apo_chains": ["A"], "holo_pdb": "4GQQ", "holo_chains": ["A"], "allo_lig": "0XR", "ortho_pdb": "4GQR", "ortho_chains": ["A"], "ortho_lig": "MYC", "modulator_name": "Ethyl caffeate human pancreatic amylase allosteric inhibitor (0XR)"},
-    {"uniprot_id": "G7JFL4", "target_gene": "hisG_Mt", "source": "ASD_v4.10", "apo_pdb": "6CZL", "apo_chains": ["A", "B"], "holo_pdb": "6CZM", "holo_chains": ["A", "B"], "allo_lig": "HIS", "ortho_pdb": "6CZM", "ortho_chains": ["A", "B"], "ortho_lig": "AMP", "modulator_name": "L-Histidine feedback allosteric inhibitor (ATP-PRTase)"},
-    {"uniprot_id": "P31153", "target_gene": "MAT2A", "source": "ASD_v4.10", "apo_pdb": "6FWB", "apo_chains": ["A", "B"], "holo_pdb": "8P1V", "holo_chains": ["AAA"], "allo_lig": "WIV", "ortho_pdb": "8P1V", "ortho_chains": ["AAA"], "ortho_lig": "SAM", "modulator_name": "Human MAT2A homodimer-interface allosteric inhibitor (WIV)"},
-    {"uniprot_id": "P54829", "target_gene": "PTPN5", "source": "ASD_v4.10", "apo_pdb": "9EEX", "apo_chains": ["A"], "holo_pdb": "6H8R", "holo_chains": ["A"], "allo_lig": "FWB", "ortho_pdb": "9EEZ", "ortho_chains": ["A"], "ortho_lig": "A1BHT", "modulator_name": "STEP/PTPN5 allosteric activator (FWB)"},
-]
+def rel_str(path: Path, base_dir: Path = REPO_ROOT) -> str:
+    """Return POSIX path relative to ``base_dir``."""
+    return path.resolve().relative_to(base_dir.resolve()).as_posix()
 
 
-def rel_str(path: Path) -> str:
-    """Return POSIX path relative to repo root."""
-    return path.resolve().relative_to(ROOT.resolve()).as_posix()
-
-
-def download_cif(pdb_id: str, dest_dir: Path = STRUCT_DIR) -> Path | None:
-    """Download an mmCIF file (via .cif.gz) from RCSB into dest_dir."""
+def download_cif(
+    pdb_id: str,
+    dest_dir: Path = STRUCT_DIR,
+    *,
+    is_asm1: bool = False,
+    timeout_sec: float = 30.0,
+) -> Path | None:
+    """Download an mmCIF (or biological assembly 1 mmCIF) from RCSB into ``dest_dir``."""
     pid = pdb_id.upper()
-    dest = dest_dir / f"pdb_0000{pid.lower()}.cif"
+    fname = f"pdb_0000{pid.lower()}_asm1.cif" if is_asm1 else f"pdb_0000{pid.lower()}.cif"
+    dest = dest_dir / fname
     if dest.exists() and dest.stat().st_size > 1000:
         return dest
     dest_dir.mkdir(parents=True, exist_ok=True)
-    url = f"https://files.rcsb.org/download/{pid}.cif.gz"
+    url = (
+        f"https://files.rcsb.org/download/{pid}-assembly1.cif.gz"
+        if is_asm1
+        else f"https://files.rcsb.org/download/{pid}.cif.gz"
+    )
     try:
-        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+        with httpx.Client(timeout=timeout_sec, follow_redirects=True) as client:
             r = client.get(url)
             if r.status_code != 200:
                 return None
@@ -175,12 +151,17 @@ def download_cif(pdb_id: str, dest_dir: Path = STRUCT_DIR) -> Path | None:
         return None
 
 
-def download_many_cifs(pdb_ids: list[str], max_workers: int = 12) -> dict[str, Path]:
-    """Download multiple mmCIF files concurrently."""
+def download_many_cifs(
+    pdb_ids: list[str],
+    dest_dir: Path = STRUCT_DIR,
+    *,
+    max_workers: int = 12,
+) -> dict[str, Path]:
+    """Download multiple asymmetric-unit mmCIF files concurrently."""
     unique_ids = sorted({p.upper() for p in pdb_ids})
     results: dict[str, Path] = {}
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
-        futs = {ex.submit(download_cif, pid): pid for pid in unique_ids}
+        futs = {ex.submit(download_cif, pid, dest_dir): pid for pid in unique_ids}
         for fut in as_completed(futs):
             pid = futs[fut]
             path = fut.result()
@@ -189,8 +170,35 @@ def download_many_cifs(pdb_ids: list[str], max_workers: int = 12) -> dict[str, P
     return results
 
 
+def ensure_cif_in_structures(
+    pdb_id: str,
+    *,
+    is_asm1: bool = False,
+    struct_dir: Path = STRUCT_DIR,
+    search_dirs: tuple[Path, ...] = (),
+    allow_download: bool = True,
+) -> Path:
+    """Locate an mmCIF in ``struct_dir`` or ``search_dirs`` (copying it in), or fetch from RCSB."""
+    pid = pdb_id.lower()
+    fname = f"pdb_0000{pid}_asm1.cif" if is_asm1 else f"pdb_0000{pid}.cif"
+    dest = struct_dir / fname
+    if dest.exists() and dest.stat().st_size > 1000:
+        return dest
+    struct_dir.mkdir(parents=True, exist_ok=True)
+    for src_dir in search_dirs:
+        src = src_dir / fname
+        if src.exists() and src.stat().st_size > 1000:
+            shutil.copy2(src, dest)
+            return dest
+    if allow_download:
+        fetched = download_cif(pdb_id, dest_dir=struct_dir, is_asm1=is_asm1)
+        if fetched is not None:
+            return fetched
+    raise FileNotFoundError(f"Could not locate or download mmCIF {fname}")
+
+
 def fetch_rcsb_oligomeric_states(pdb_ids: list[str]) -> dict[str, str]:
-    """Query live RCSB GraphQL for biological assembly oligomeric_state of each PDB."""
+    """Query live RCSB GraphQL for biological Assembly 1 oligomeric_state of each PDB."""
     gql = """
     query($ids: [String!]!) {
       entries(entry_ids: $ids) {
@@ -324,9 +332,7 @@ def _parse_res_key(key: str) -> tuple[str, int, str] | None:
     if len(parts) != 2:
         return None
     ch, tail = parts
-    i = 0
-    if tail.startswith("-"):
-        i = 1
+    i = 1 if tail.startswith("-") else 0
     while i < len(tail) and tail[i].isdigit():
         i += 1
     if i == 0 or (i == 1 and tail.startswith("-")):
@@ -343,13 +349,7 @@ def map_holo_residues_to_apo_optimal(
     apo_atoms: dict[str, dict[str, np.ndarray]],
     holo_atoms: dict[str, dict[str, np.ndarray]],
 ) -> tuple[list[str], list[tuple[str, str]], float]:
-    """Map holo residues to apo via same-protein NW alignment + dominant-offset tie-break.
-
-    Uses same-protein affine gap penalties (``match=2, mismatch=-2, gap_open=-4,
-    gap_extend=-1``) so short missing loops near termini open clean gaps instead of
-    inducing frame shifts, and resolves equal-score flanking-residue ties at missing
-    loops via the chain's dominant ``auth_seq_id`` offset when amino-acid identity matches.
-    """
+    """Map holo residues to apo via same-protein NW alignment + dominant-offset tie-break."""
     apo_by_ch = {ch: extract_ca_and_sequence(apo_cif, [ch])[1:] for ch in apo_chains}
     holo_by_ch = {ch: extract_ca_and_sequence(holo_cif, [ch])[1:] for ch in holo_chains}
 
@@ -370,7 +370,6 @@ def map_holo_residues_to_apo_optimal(
                 gap_open=-4,
                 gap_extend=-1,
             )
-            # Determine dominant auth_seq_id offset across exact-identity NW pairs
             apo_key_to_aa = dict(zip(akeys, aseq))
             holo_key_to_aa = dict(zip(hkeys, hseq))
             offset_counts: dict[int, int] = {}
@@ -385,8 +384,6 @@ def map_holo_residues_to_apo_optimal(
                         offset_counts[delta] = offset_counts.get(delta, 0) + 1
                 holo_to_apo[hkeys[j]] = akeys[i]
 
-            # If >= 80% of exact-identity NW pairs share a constant auth_seq_id offset,
-            # prefer the exact-offset identical-AA residue (resolves missing-loop ties).
             if n_ident > 0 and offset_counts:
                 dom_delta, dom_cnt = max(offset_counts.items(), key=lambda kv: kv[1])
                 if dom_cnt / float(n_ident) >= 0.80:
@@ -452,7 +449,7 @@ def check_apo_pocket_cleanliness(
     allo_keys: list[str],
     cutoff: float = 5.0,
 ) -> list[str]:
-    """Return any non-buffer/non-ion HETATM comp_ids within <= cutoff A of allosteric_residues."""
+    """Return any non-buffer/non-ion HETATM comp_ids within ``<= cutoff`` A of ``allo_keys``."""
     a_pts = [xyz for k in allo_keys for xyz in res_atoms.get(k, {}).values()]
     if not a_pts or not hetatms:
         return []
@@ -466,8 +463,47 @@ def check_apo_pocket_cleanliness(
     return sorted(contaminants)
 
 
+def _tm_leaks(c1: np.ndarray, s1: str, c2: np.ndarray, s2: str) -> tuple[bool, str]:
+    """Check whether two chains violate ``seq_id >= 0.30`` or length-ratio-guarded ``TM >= 0.50``."""
+    sid = compute_sequence_identity(s1, s2)
+    if sid >= 0.30:
+        return True, f"seq={sid:.3f}"
+    len_ratio = min(len(s1), len(s2)) / max(1, max(len(s1), len(s2)))
+    tm_min = compute_tm_score(c1, c2, seq_a=s1, seq_b=s2, normalize="min")
+    if tm_min < 0.50:
+        return False, ""
+    if len_ratio >= 0.50:
+        return True, f"tm_min={tm_min:.3f},lr={len_ratio:.2f}"
+    tm_avg = compute_tm_score(c1, c2, seq_a=s1, seq_b=s2, normalize="avg")
+    if tm_avg >= 0.50:
+        return True, f"tm_avg={tm_avg:.3f}"
+    return False, ""
+
+
+def _check_reference_worker(
+    args: tuple[int, np.ndarray, str, list[tuple[str, np.ndarray, str]]],
+) -> tuple[int, str | None]:
+    idx, c, s, ref_feats = args
+    for tid, tc, ts in ref_feats:
+        leaked, reason = _tm_leaks(c, s, tc, ts)
+        if leaked:
+            return idx, f"{tid}:{reason}"
+    return idx, None
+
+
+def _check_pair_worker(
+    args: list[tuple[int, int, np.ndarray, str, np.ndarray, str]],
+) -> list[tuple[int, int]]:
+    edges: list[tuple[int, int]] = []
+    for i, j, ci, si, cj, sj in args:
+        leaked, _ = _tm_leaks(ci, si, cj, sj)
+        if leaked:
+            edges.append((i, j))
+    return edges
+
+
 def verify_rcsb_myosin_candidates() -> dict[str, dict[str, Any]]:
-    """Live RCSB REST + GraphQL verification of Myosin candidates."""
+    """Live RCSB REST + GraphQL verification of Cardiac beta-Myosin structures."""
     candidates = ["9I8P", "31GZ", "9GZ2", "4DB1", "5N69", "8QYP"]
     report: dict[str, dict[str, Any]] = {}
     with httpx.Client(timeout=20.0) as client:
@@ -485,7 +521,8 @@ def verify_rcsb_myosin_candidates() -> dict[str, dict[str, Any]]:
                         "query": (
                             '{ entry(entry_id: "'
                             + pdb
-                            + '") { polymer_entities { rcsb_polymer_entity_container_identifiers { uniprot_ids auth_asym_ids } '
+                            + '") { polymer_entities { rcsb_polymer_entity_container_identifiers '
+                            "{ uniprot_ids auth_asym_ids } "
                             "entity_poly { rcsb_sample_sequence_length } } "
                             "nonpolymer_entities { nonpolymer_comp { chem_comp { id name } } } } }"
                         )
@@ -508,16 +545,23 @@ def verify_rcsb_myosin_candidates() -> dict[str, dict[str, Any]]:
     return report
 
 
-def build_tier3_manifest() -> tuple[TierManifest, dict[str, Any]]:
-    """Build locked Tier 3 Challenge Targets + Dual-Reporting Controls (F-08, D4=A)."""
-    myosin_rcsb = verify_rcsb_myosin_candidates()
-    download_many_cifs(["9I8P", "9GZ2", "31GZ", "2G1T"], max_workers=4)
+def build_tier3_manifest(
+    *,
+    now_utc: str | None = None,
+    struct_dir: Path = STRUCT_DIR,
+    tier3_dir: Path = TIER3_EXISTING_DIR,
+    skip_rcsb_myosin_check: bool = False,
+) -> tuple[TierManifest, dict[str, Any]]:
+    """Build v1.0 Tier 3 Challenge Targets + Dual-Reporting Controls (7 entries)."""
+    timestamp = now_utc or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    myosin_rcsb = {} if skip_rcsb_myosin_check else verify_rcsb_myosin_candidates()
+    download_many_cifs(["9I8P", "9GZ2", "31GZ", "2G1T"], dest_dir=struct_dir, max_workers=4)
 
     entries: list[BenchmarkEntry] = []
 
     # 1. KRAS G12C Official: 4OBE (Chain B) -> 6OIM (MOV)
-    p_4obe = TIER3_EXISTING_DIR / "pdb_00004obe.cif"
-    p_6oim = TIER3_EXISTING_DIR / "pdb_00006oim.cif"
+    p_4obe = tier3_dir / "pdb_00004obe.cif"
+    p_6oim = tier3_dir / "pdb_00006oim.cif"
     _, _, kras_keys = extract_ca_and_sequence(p_4obe, ["B"])
     kras_gdp = extract_partner_contacts(p_4obe, ["B"], ligand_comps=["GDP"], cutoff=4.5)["residue_keys"]
     kras_mov_holo = extract_partner_contacts(p_6oim, ["A"], ligand_comps=["MOV"], cutoff=4.5)["residue_keys"]
@@ -549,17 +593,27 @@ def build_tier3_manifest() -> tuple[TierManifest, dict[str, Any]]:
             orthosteric_residues=kras_gdp,
             allosteric_residues=kras_mov_apo,
             allosteric_residues_distal=kras_distal,
+            allosteric_sites=[kras_mov_apo] if kras_mov_apo else None,
+            known_secondary_allosteric_residues=[],
+            modulator_class="synthetic_drug_like",
+            homolog_cluster="TIER3:P01116",
             pocket_rmsd_A=kras_rmsd,
             n_residues_apo=len(kras_keys),
             is_control=False,
-            scope_note="Official Challenge KRAS G12C pair (WT 4OBE Chain B -> G12C 6OIM MOV); dual-reports full 21-aa Sotorasib pocket and 14-aa strictly distal Switch-II core.",
-            notes=f"GDP orthosteric contacts={len(kras_gdp)}, MOV full={len(kras_mov_apo)}, distal Switch-II={len(kras_distal)}, pocket_rmsd={kras_rmsd} A.",
+            scope_note=(
+                "Official Challenge KRAS G12C pair (WT 4OBE Chain B -> G12C 6OIM MOV); "
+                "dual-reports full 21-aa Sotorasib pocket and 14-aa strictly distal Switch-II core."
+            ),
+            notes=(
+                f"GDP orthosteric contacts={len(kras_gdp)}, MOV full={len(kras_mov_apo)}, "
+                f"distal Switch-II={len(kras_distal)}, pocket_rmsd={kras_rmsd} A."
+            ),
         )
     )
 
-    # 2. BCR-ABL1 Official: 1OPL (Chain A, 451 aa) -> 5MO4 (AY7) — F-08 holo_memory_caveat
-    p_1opl = TIER3_EXISTING_DIR / "pdb_00001opl.cif"
-    p_5mo4 = TIER3_EXISTING_DIR / "pdb_00005mo4.cif"
+    # 2. BCR-ABL1 Official: 1OPL (Chain A, 451 aa) -> 5MO4 (AY7)
+    p_1opl = tier3_dir / "pdb_00001opl.cif"
+    p_5mo4 = tier3_dir / "pdb_00005mo4.cif"
     _, _, abl_keys = extract_ca_and_sequence(p_1opl, ["A"])
     abl_p16 = extract_partner_contacts(p_1opl, ["A"], ligand_comps=["P16"], cutoff=4.5)["residue_keys"]
     abl_ay7_holo = extract_partner_contacts(p_5mo4, ["A"], ligand_comps=["AY7"], cutoff=4.5)["residue_keys"]
@@ -589,24 +643,29 @@ def build_tier3_manifest() -> tuple[TierManifest, dict[str, Any]]:
             orthosteric_residues=abl_p16,
             allosteric_residues=abl_ay7_apo,
             allosteric_residues_distal=abl_ay7_apo,
+            allosteric_sites=[abl_ay7_apo] if abl_ay7_apo else None,
+            known_secondary_allosteric_residues=[],
+            modulator_class="synthetic_drug_like",
+            homolog_cluster="TIER3:P00519",
             pocket_rmsd_A=abl_rmsd,
             n_residues_apo=len(abl_keys),
             is_control=False,
             scope_note=(
                 "Official Challenge BCR-ABL1 SH3-SH2-Kinase (1OPL Chain A, 451 aa, stripped of MYR/P16) -> 5MO4 AY7. "
                 "SIFTS Isoform IB +19 AA offset (T315I = T334I). "
-                "holo_memory_caveat: true — 1OPL has MYR bound in C-lobe pocket (16/20 AY7 contacts, alphaI-helix bent 108.52 deg vs 2G1T 25.62 deg); "
-                "paired reporting with myristoyl-empty 2G1T is mandatory."
+                "holo_memory_caveat: true — 1OPL has MYR bound in C-lobe pocket (16/20 AY7 contacts, "
+                "alphaI-helix bent 108.52 deg vs 2G1T 25.62 deg); paired reporting with myristoyl-empty 2G1T is mandatory."
             ),
             notes=(
-                f"holo_memory_caveat=True (1OPL MYR-bound alphaI-helix bend 108.52 deg vs 2G1T 25.62 deg; mandatory paired reporting with 2G1T); "
-                f"P16 ATP-site contacts={len(abl_p16)}, AY7 myristoyl-pocket contacts={len(abl_ay7_apo)}, pocket_rmsd={abl_rmsd} A."
+                "holo_memory_caveat=True (1OPL MYR-bound alphaI-helix bend 108.52 deg vs 2G1T 25.62 deg; "
+                f"mandatory paired reporting with 2G1T); P16 ATP-site contacts={len(abl_p16)}, "
+                f"AY7 myristoyl-pocket contacts={len(abl_ay7_apo)}, pocket_rmsd={abl_rmsd} A."
             ),
         )
     )
 
-    # 2b. BCR-ABL1 Control (a): Truly myristoyl-empty apo (2G1T Chain D, RMSD=2.593 A -> F-08 cryptic!)
-    p_2g1t = STRUCT_DIR / "pdb_00002g1t.cif"
+    # 2b. BCR-ABL1 Control (a): Truly myristoyl-empty apo (2G1T Chain D)
+    p_2g1t = struct_dir / "pdb_00002g1t.cif"
     _, _, keys_2g1t = extract_ca_and_sequence(p_2g1t, ["D"])
     a_2g1t, het_2g1t = parse_heavy_and_hetatm(p_2g1t, ["D"])
     all_2g1t_ligs = sorted({comp for comp, _, _ in het_2g1t})
@@ -636,17 +695,22 @@ def build_tier3_manifest() -> tuple[TierManifest, dict[str, Any]]:
             orthosteric_residues=ortho_2g1t,
             allosteric_residues=allo_2g1t,
             allosteric_residues_distal=allo_2g1t,
+            allosteric_sites=[allo_2g1t] if allo_2g1t else None,
+            known_secondary_allosteric_residues=[],
+            modulator_class="synthetic_drug_like",
+            homolog_cluster="TIER3:P00519",
             pocket_rmsd_A=rmsd_2g1t,
             n_residues_apo=len(keys_2g1t),
             is_control=True,
             scope_note=(
                 "Leakage-free truly myristoyl-empty apo human P00519 ABL1 kinase control "
-                "(2G1T Chain D, 1.80 A X-ray, ZERO MYR/AY7 in C-lobe pocket, unbent alphaI-helix 25.62 deg, cryptic pocket_rmsd=2.593 A). "
-                "Isoform IB +19 AA SIFTS offset applies."
+                "(2G1T Chain D, 1.80 A X-ray, ZERO MYR/AY7 in C-lobe pocket, unbent alphaI-helix 25.62 deg, "
+                "cryptic pocket_rmsd=2.593 A). Isoform IB +19 AA SIFTS offset applies."
             ),
             notes=(
                 f"Verified 2G1T nonpolymer entities={all_2g1t_ligs} (zero C-lobe allosteric ligand); "
-                f"orthosteric 112 contacts={len(ortho_2g1t)}, mapped AY7 pocket={len(allo_2g1t)}, pocket_rmsd={rmsd_2g1t} A (cryptic)."
+                f"orthosteric 112 contacts={len(ortho_2g1t)}, mapped AY7 pocket={len(allo_2g1t)}, "
+                f"pocket_rmsd={rmsd_2g1t} A (cryptic)."
             ),
         )
     )
@@ -674,6 +738,10 @@ def build_tier3_manifest() -> tuple[TierManifest, dict[str, Any]]:
             orthosteric_residues=kd_ortho,
             allosteric_residues=kd_allo,
             allosteric_residues_distal=kd_allo,
+            allosteric_sites=[kd_allo] if kd_allo else None,
+            known_secondary_allosteric_residues=[],
+            modulator_class="synthetic_drug_like",
+            homolog_cluster="TIER3:P00519",
             pocket_rmsd_A=abl_rmsd,
             n_residues_apo=len(kd_keys),
             is_control=True,
@@ -682,17 +750,20 @@ def build_tier3_manifest() -> tuple[TierManifest, dict[str, Any]]:
                 "SIFTS Isoform IB +19 AA offset (T315I = T334I). "
                 "holo_memory_caveat: true — inherits 1OPL MYR-bound alphaI-helix holo-memory; pair with 2G1T."
             ),
-            notes=f"holo_memory_caveat=True; kinase-domain slice 242-513 contains {len(kd_keys)} residues; orthosteric={len(kd_ortho)}, allosteric={len(kd_allo)}.",
+            notes=(
+                f"holo_memory_caveat=True; kinase-domain slice 242-513 contains {len(kd_keys)} residues; "
+                f"orthosteric={len(kd_ortho)}, allosteric={len(kd_allo)}."
+            ),
         )
     )
 
     # 3. Cardiac beta-Myosin Official: 5TBY (Chain A motor 1-780, 775 aa, Tier R3 20 A EM) -> 6C1H
-    p_5tby = TIER3_EXISTING_DIR / "pdb_00005tby.cif"
-    p_6c1h = TIER3_EXISTING_DIR / "pdb_00006c1h.cif"
+    p_5tby = tier3_dir / "pdb_00005tby.cif"
+    p_6c1h = tier3_dir / "pdb_00006c1h.cif"
     _, _, keys_5tby_all = extract_ca_and_sequence(p_5tby, ["A"])
     keys_5tby_motor = [k for k in keys_5tby_all if int(k.split(":")[1]) <= 780]
-    p_9i8p = STRUCT_DIR / "pdb_00009i8p.cif"
-    p_9gz2 = STRUCT_DIR / "pdb_00009gz2.cif"
+    p_9i8p = struct_dir / "pdb_00009i8p.cif"
+    p_9gz2 = struct_dir / "pdb_00009gz2.cif"
     ortho_9i8p = extract_partner_contacts(p_9i8p, ["A"], ligand_comps=["ADP", "VO4"], cutoff=4.5)["residue_keys"]
     xb2_9gz2_holo = extract_partner_contacts(p_9gz2, ["A"], ligand_comps=["XB2"], cutoff=4.5)["residue_keys"]
     a_5tby, _ = parse_heavy_and_hetatm(p_5tby, ["A"])
@@ -706,7 +777,8 @@ def build_tier3_manifest() -> tuple[TierManifest, dict[str, Any]]:
         p_5tby, ["A"], p_9gz2, ["A"], xb2_9gz2_holo, a_5tby, a_9gz2
     )
     lit_relay_conv = {
-        k for k in keys_5tby_motor
+        k
+        for k in keys_5tby_motor
         if (480 <= int(k.split(":")[1]) <= 507) or (708 <= int(k.split(":")[1]) <= 725)
     }
     allo_5tby = sorted(set(xb2_5tby_mapped) | lit_relay_conv, key=lambda x: int(x.split(":")[1]))
@@ -732,15 +804,23 @@ def build_tier3_manifest() -> tuple[TierManifest, dict[str, Any]]:
             orthosteric_residues=ortho_5tby,
             allosteric_residues=allo_5tby,
             allosteric_residues_distal=xb2_5tby_mapped,
+            allosteric_sites=[allo_5tby] if allo_5tby else None,
+            known_secondary_allosteric_residues=[],
+            modulator_class=None,
+            homolog_cluster="TIER3:P12883",
             pocket_rmsd_A=None,
             n_residues_apo=len(keys_5tby_motor),
             is_control=False,
-            scope_note="Official Challenge Cardiac beta-Myosin motor domain (5TBY Chain A 1-780, 775 aa, 20.0 A EM Homology, Tier R3 C-alpha-only guardrail) -> 6C1H + converter/relay/XB2 sites.",
+            scope_note=(
+                "Official Challenge Cardiac beta-Myosin motor domain "
+                "(5TBY Chain A 1-780, 775 aa, 20.0 A EM Homology, Tier R3 C-alpha-only guardrail) "
+                "-> 6C1H + converter/relay/XB2 sites."
+            ),
             notes="DCA/DCC N/A on 5TBY->6C1H; paired mandatorily with Tier R1 atomic human P12883 control 9I8P->9GZ2.",
         )
     )
 
-    # 3b. Cardiac beta-Myosin Control: Tier R1 atomic human P12883 (9I8P -> 9GZ2 XB2, RMSD=1.812 A -> D4=A preformed!)
+    # 3b. Cardiac beta-Myosin Control: Tier R1 atomic human P12883 (9I8P -> 9GZ2 XB2)
     _, _, keys_9i8p = extract_ca_and_sequence(p_9i8p, ["A"])
     xb2_9i8p_apo, _, rmsd_9i8p = map_holo_residues_to_apo_optimal(
         p_9i8p, ["A"], p_9gz2, ["A"], xb2_9gz2_holo, a_9i8p, a_9gz2
@@ -771,22 +851,27 @@ def build_tier3_manifest() -> tuple[TierManifest, dict[str, Any]]:
             orthosteric_residues=ortho_9i8p,
             allosteric_residues=xb2_9i8p_apo,
             allosteric_residues_distal=xb2_9i8p_apo,
+            allosteric_sites=[xb2_9i8p_apo] if xb2_9i8p_apo else None,
+            known_secondary_allosteric_residues=[],
+            modulator_class="synthetic_drug_like",
+            homolog_cluster="TIER3:P12883",
             pocket_rmsd_A=rmsd_9i8p,
             n_residues_apo=len(keys_9i8p),
             is_control=True,
             scope_note=(
-                "Tier R1 atomic human P12883 PPS control (D4=A preformed): drug-free pre-powerstroke 9I8P (2.60 A X-ray, MgADP.VO4) "
-                "-> Mavacamten (XB2)-bound 9GZ2 (2.90 A Cryo-EM, exact <=4.5 A contacts, pocket_rmsd=1.812 A)."
+                "Tier R1 atomic human P12883 PPS control (preformed): drug-free pre-powerstroke 9I8P "
+                "(2.60 A X-ray, MgADP.VO4) -> Mavacamten (XB2)-bound 9GZ2 (2.90 A Cryo-EM, exact <=4.5 A contacts, "
+                "pocket_rmsd=1.812 A)."
             ),
             notes=(
-                f"Live RCSB verification: {rcsb_summary}. Exact 9GZ2 XB2 <=4.5 A contacts ({len(xb2_9gz2_holo)}): {xb2_9gz2_holo}; "
-                f"mapped to 9I8P ({len(xb2_9i8p_apo)}), pocket_rmsd={rmsd_9i8p} A (preformed PPS)."
+                f"Live RCSB verification: {rcsb_summary}. Exact 9GZ2 XB2 <=4.5 A contacts ({len(xb2_9gz2_holo)}): "
+                f"{xb2_9gz2_holo}; mapped to 9I8P ({len(xb2_9i8p_apo)}), pocket_rmsd={rmsd_9i8p} A (preformed PPS)."
             ),
         )
     )
 
     # 4. c-Myc / Max (Blind): 1NKP (Chains A+B, 171 aa) with locked pre-strip DNA F-J <= 4.5 A seed
-    p_1nkp = TIER3_EXISTING_DIR / "pdb_00001nkp.cif"
+    p_1nkp = tier3_dir / "pdb_00001nkp.cif"
     _, _, keys_1nkp = extract_ca_and_sequence(p_1nkp, ["A", "B"])
     dna_seed_1nkp = extract_partner_contacts(
         p_1nkp, ["A", "B"], partner_chains=["F", "G", "H", "J"], cutoff=4.5
@@ -811,411 +896,535 @@ def build_tier3_manifest() -> tuple[TierManifest, dict[str, Any]]:
             orthosteric_residues=dna_seed_1nkp,
             allosteric_residues=[],
             allosteric_residues_distal=None,
+            allosteric_sites=None,
+            known_secondary_allosteric_residues=[],
+            modulator_class=None,
+            homolog_cluster="TIER3:P01106/P61244",
             pocket_rmsd_A=None,
             n_residues_apo=len(keys_1nkp),
             is_control=False,
-            scope_note="Official Challenge Blind c-Myc/Max heterodimer (1NKP Chains A+B, 171 aa, stripped of E-box DNA F-J; SIFTS A:897-984->P01106, B:202-284->P61244).",
+            scope_note=(
+                "Official Challenge Blind c-Myc/Max heterodimer (1NKP Chains A+B, 171 aa, stripped of E-box DNA F-J; "
+                "SIFTS A:897-984->P01106, B:202-284->P61244)."
+            ),
             notes=f"Locked pre-strip E-box DNA F-J <=4.5 A heavy-atom orthosteric seed ({len(dna_seed_1nkp)} residues).",
         )
     )
 
     manifest = TierManifest(
         tier="tier3_challenge",
-        version="2.1",
-        created_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        version="1.0",
+        created_utc=timestamp,
         n_entries=len(entries),
         entries=entries,
     )
     return manifest, myosin_rcsb
 
 
-def verify_candidate_zero_bypass(
+def compute_secondary_allosteric_residues(
     cand: dict[str, Any],
-    cif_map: dict[str, Path],
-    oligo_states: dict[str, str],
-) -> dict[str, Any]:
-    """Enforce ALL 5 biological/structural pre-commit gates on a single ASD/ASBench candidate.
-
-    Raises ValueError immediately on any gate violation (zero-bypass).
-    """
+    apo_path: Path,
+    asd_holos_by_uniprot: dict[str, list[tuple[str, str]]],
+    *,
+    holo_search_dirs: tuple[Path, ...] = (STRUCT_DIR,),
+    max_holos_per_target: int = 6,
+) -> list[str]:
+    """Gate 8: LIGYSIS-style multi-holo aggregation of secondary allosteric residues onto apo."""
     u = cand["uniprot_id"]
-    allo_comp = cand["allo_lig"].upper()
-    ortho_comp = cand["ortho_lig"].upper()
-    tid = f"{cand['apo_pdb']}_{cand['holo_pdb']}_{allo_comp}"
-
-    # Gate 1: Hard Ligand Blocklist + explicit ASD feedback-effector allowlist
-    if allo_comp in ALLO_HARD_BLOCKLIST and (u, allo_comp) not in ASD_FEEDBACK_ALLOWLIST:
-        raise ValueError(f"[{tid}] Gate 1 FAIL: allosteric ligand {allo_comp} is blocklisted (not on ASD feedback allowlist)")
-    if ortho_comp in SOLVENT_AND_BUFFERS or ortho_comp in LIPIDS_AND_DETERGENTS:
-        raise ValueError(f"[{tid}] Gate 1 FAIL: orthosteric ligand {ortho_comp} is a buffer/solvent/lipid/detergent")
-
-    apo_path = cif_map.get(cand["apo_pdb"])
-    holo_path = cif_map.get(cand["holo_pdb"])
-    ortho_path = cif_map.get(cand["ortho_pdb"])
-    if not apo_path or not holo_path or not ortho_path:
-        raise ValueError(f"[{tid}] Missing mmCIF file on disk")
-
-    h_apo = parse_mmcif_header(apo_path)
-    h_holo = parse_mmcif_header(holo_path)
-    res_apo = h_apo.get("resolution_A")
-    res_holo = h_holo.get("resolution_A")
-    if res_apo is None or res_holo is None or res_apo > 3.0 or res_holo > 3.0:
-        raise ValueError(f"[{tid}] Resolution gate FAIL: apo={res_apo}, holo={res_holo}")
+    primary_set = set(cand["allosteric_residues"])
+    ortho_set = set(cand["orthosteric_residues"])
+    other_holos = asd_holos_by_uniprot.get(u, [])
+    if len(other_holos) <= 1:
+        return []
 
     apo_chains = list(cand["apo_chains"])
-    holo_chains = list(cand["holo_chains"])
-    ortho_chains = list(cand["ortho_chains"])
+    apo_atoms, _ = parse_heavy_and_hetatm(apo_path, apo_chains)
+    sec_res: set[str] = set()
+    checked = 0
+    for hpdb, hlig in other_holos:
+        if hpdb == cand["holo_pdb"] and hlig == cand["allosteric_ligand_comp"]:
+            continue
+        hpath: Path | None = None
+        fname = f"pdb_0000{hpdb.lower()}.cif"
+        for d in holo_search_dirs:
+            p = d / fname
+            if p.exists() and p.stat().st_size > 1000:
+                hpath = p
+                break
+        if hpath is None:
+            continue
+        checked += 1
+        if checked > max_holos_per_target:
+            break
+        try:
+            hatoms, _ = parse_heavy_and_hetatm(hpath, None)
+            h_chs = sorted({k.split(":", 1)[0] for k in hatoms})[:2]
+            if not h_chs:
+                continue
+            h_res = extract_partner_contacts(hpath, h_chs, ligand_comps=[hlig], cutoff=4.5)["residue_keys"]
+            if len(h_res) < 4:
+                continue
+            mapped, _, _ = map_holo_residues_to_apo_optimal(
+                apo_path, apo_chains[: len(h_chs)], hpath, h_chs, h_res, apo_atoms, hatoms
+            )
+            mset = set(mapped)
+            if not mset or (mset & ortho_set):
+                continue
+            jacc = len(mset & primary_set) / max(1, len(mset | primary_set))
+            if jacc < 0.30:
+                sec_res.update(mset - primary_set)
+        except Exception:
+            continue
+    return sorted(sec_res)
 
-    coords_apo, seq_apo, _ = extract_ca_and_sequence(apo_path, apo_chains)
-    _, seq_apo_ch0, _ = extract_ca_and_sequence(apo_path, [apo_chains[0]])
-    _, seq_holo_ch0, _ = extract_ca_and_sequence(holo_path, [holo_chains[0]])
-    _, seq_ortho_ch0, _ = extract_ca_and_sequence(ortho_path, [ortho_chains[0]])
 
-    # Domain identity guard (prevents viral polyprotein or multi-domain mismatch)
-    sid_holo = compute_sequence_identity(seq_apo_ch0, seq_holo_ch0)
-    sid_ortho = compute_sequence_identity(seq_apo_ch0, seq_ortho_ch0)
-    if sid_holo < 0.70 or sid_ortho < 0.70:
-        raise ValueError(f"[{tid}] Domain identity gate FAIL: seq_id(apo,holo)={sid_holo:.3f}, seq_id(apo,ortho)={sid_ortho:.3f}")
-
-    apo_atoms, apo_hetatms = parse_heavy_and_hetatm(apo_path, apo_chains)
-    holo_atoms, _ = parse_heavy_and_hetatm(holo_path, holo_chains)
-    ortho_atoms, _ = parse_heavy_and_hetatm(ortho_path, ortho_chains)
-
-    allo_holo = extract_partner_contacts(holo_path, holo_chains, ligand_comps=[allo_comp], cutoff=4.5)["residue_keys"]
-    if len(allo_holo) < 5:
-        raise ValueError(f"[{tid}] Insufficient allosteric contacts in holo ({len(allo_holo)} < 5)")
-    allo_apo, _, rmsd = map_holo_residues_to_apo_optimal(
-        apo_path, apo_chains, holo_path, holo_chains, allo_holo, apo_atoms, holo_atoms
-    )
-    if len(allo_apo) < 5:
-        raise ValueError(f"[{tid}] Insufficient mapped allosteric contacts in apo ({len(allo_apo)} < 5)")
-
-    ortho_holo = extract_partner_contacts(ortho_path, ortho_chains, ligand_comps=[ortho_comp], cutoff=4.5)["residue_keys"]
-    if len(ortho_holo) < 4:
-        raise ValueError(f"[{tid}] Insufficient orthosteric contacts ({len(ortho_holo)} < 4)")
-    ortho_apo, _, _ = map_holo_residues_to_apo_optimal(
-        apo_path, apo_chains, ortho_path, ortho_chains, ortho_holo, apo_atoms, ortho_atoms
-    )
-    if len(ortho_apo) < 4:
-        raise ValueError(f"[{tid}] Insufficient mapped orthosteric contacts ({len(ortho_apo)} < 4)")
-
-    # Gate 2: Hard 3D Distal Separation Gate
-    overlap = set(ortho_apo) & set(allo_apo)
-    if overlap:
-        raise ValueError(f"[{tid}] Gate 2 FAIL: |ortho ∩ allo| = {len(overlap)} != 0")
-    min_heavy, centroid_dist = compute_3d_separation(apo_atoms, ortho_apo, allo_apo)
-    if min_heavy < 6.0 or centroid_dist < 10.0:
-        raise ValueError(f"[{tid}] Gate 2 FAIL: min_heavy={min_heavy} A (<6.0) or centroid={centroid_dist} A (<10.0)")
-
-    # Gate 3: Hard True-Apo Cleanliness Gate
-    contams = check_apo_pocket_cleanliness(apo_atoms, apo_hetatms, allo_apo, cutoff=5.0)
-    if contams:
-        raise ValueError(f"[{tid}] Gate 3 FAIL: non-buffer HETATM <= 5.0 A in apo allosteric pocket: {contams}")
-
-    # Gate 5: Hard Stratum & RMSD Sanity Gate
-    if rmsd > 15.0:
-        raise ValueError(f"[{tid}] Gate 5 FAIL: pocket_rmsd_A={rmsd} > 15.0 A (alignment/chain-swap artifact)")
-    stratum = "cryptic" if rmsd >= 2.0 else "preformed"
-
-    # Gate 4: Hard Biological Assembly Gate
-    oligo = oligo_states.get(cand["apo_pdb"], "Monomer")
-    if len(apo_chains) >= 2:
-        if oligo == "Monomer":
-            raise ValueError(f"[{tid}] Gate 4 FAIL: multi-chain apo_chains={apo_chains} on RCSB Monomer!")
-        archetype = "obligate_dimer_ppi"
-    elif len(seq_apo) >= 450:
-        archetype = "large_multidomain"
-    elif stratum == "cryptic":
-        archetype = "cryptic_rearranged"
+def _to_primary_benchmark_entry(it: dict[str, Any], tier_name: str) -> BenchmarkEntry:
+    """Convert a verified v1.0 candidate dictionary into a locked ``BenchmarkEntry``."""
+    if len(it["apo_chains"]) >= 2:
+        arch = "obligate_dimer_ppi"
+    elif it["n_residues_apo"] >= 450:
+        arch = "large_multidomain"
+    elif it["stratum"] == "cryptic":
+        arch = "cryptic_rearranged"
     else:
-        archetype = "compact_globular"
-
-    return {
-        "target_id": tid,
-        "source": cand["source"],
-        "stratum": stratum,
-        "archetype": archetype,
-        "uniprot_id": u,
-        "apo_pdb": cand["apo_pdb"],
-        "apo_chains": apo_chains,
-        "apo_cif_path": rel_str(apo_path),
-        "apo_resolution_A": round(float(res_apo), 3),
-        "holo_pdb": cand["holo_pdb"],
-        "holo_chains": holo_chains,
-        "holo_cif_path": rel_str(holo_path),
-        "holo_resolution_A": round(float(res_holo), 3),
-        "allosteric_ligand_comp": allo_comp,
-        "orthosteric_residues": ortho_apo,
-        "allosteric_residues": allo_apo,
-        "allosteric_residues_distal": allo_apo,
-        "pocket_rmsd_A": rmsd,
-        "n_residues_apo": len(seq_apo),
-        "coords_apo": coords_apo,
-        "seq_apo": seq_apo,
-        "oligo_state": oligo,
-        "min_heavy_A": min_heavy,
-        "centroid_dist_A": centroid_dist,
-        "scope_note": f"Tier R1 verified allosteric apo-holo pair ({cand['source']}; {cand['target_gene']}: {cand['modulator_name']}; RCSB assembly={oligo}).",
-        "notes": (
-            f"Source={cand['source']}; ortho={cand['ortho_pdb']}({ortho_comp}, n={len(ortho_apo)}); "
-            f"allo={cand['holo_pdb']}({allo_comp}, n={len(allo_apo)}); "
-            f"min_heavy={min_heavy} A, centroid={centroid_dist} A, Kabsch_pocket_RMSD={rmsd} A, apo_clean=True."
+        arch = "compact_globular"
+    method_tag = "Cryo-EM" if it.get("is_cryoem") else "X-ray"
+    res_tier = "R2" if (it.get("is_cryoem") and (it["apo_resolution_A"] or 0.0) > 3.5) else "R1"
+    return BenchmarkEntry(
+        target_id=it["target_id"],
+        tier=tier_name,  # type: ignore[arg-type]
+        stratum=it["stratum"],  # type: ignore[arg-type]
+        archetype=arch,  # type: ignore[arg-type]
+        uniprot_id=it["uniprot_id"],
+        apo_pdb=it["apo_pdb"],
+        apo_chains=it["apo_chains"],
+        apo_cif_path=it["apo_cif_path"],
+        apo_resolution_A=round(float(it["apo_resolution_A"]), 3),
+        holo_pdb=it["holo_pdb"],
+        holo_chains=it["holo_chains"],
+        holo_cif_path=it["holo_cif_path"],
+        holo_resolution_A=round(float(it["holo_resolution_A"]), 3) if it.get("holo_resolution_A") else None,
+        allosteric_ligand_comp=it["allosteric_ligand_comp"],
+        orthosteric_residues=it["orthosteric_residues"],
+        allosteric_residues=it["allosteric_residues"],
+        allosteric_residues_distal=it["allosteric_residues"],
+        allosteric_sites=it["allosteric_sites"],
+        known_secondary_allosteric_residues=it["known_secondary_allosteric_residues"],
+        modulator_class=it["modulator_class"],  # type: ignore[arg-type]
+        homolog_cluster=it["homolog_cluster"],
+        pocket_rmsd_A=it["pocket_rmsd_A"],
+        n_residues_apo=it["n_residues_apo"],
+        is_control=False,
+        scope_note=(
+            f"v1.0 Tier {res_tier} ({method_tag}) 8-Gate verified allosteric pair "
+            f"(ASD2023; {it['target_gene']}: {it['modulator_name']}; "
+            f"modulator_class={it['modulator_class']}; RCSB Assembly 1={it['oligomeric_state']})."
         ),
-    }
+        notes=(
+            f"ortho={it['ortho_pdb']}({it['ortho_lig']}, n={len(it['orthosteric_residues'])}); "
+            f"allo={it['holo_pdb']}({it['allosteric_ligand_comp']}, n={len(it['allosteric_residues'])}, "
+            f"sites={len(it['allosteric_sites'])}); "
+            f"sec_allo_n={len(it['known_secondary_allosteric_residues'])}; "
+            f"min_heavy={it['min_heavy_A']} A, centroid={it['centroid_dist_A']} A, "
+            f"Kabsch_RMSD={it['pocket_rmsd_A']} A; cluster={it['homolog_cluster']}."
+        ),
+    )
 
 
-def _check_t3_worker(args: tuple[int, np.ndarray, str, list[tuple[str, np.ndarray, str]]]) -> tuple[int, str | None]:
-    idx, c, s, t3_feats = args
-    for tid, tc, ts in t3_feats:
-        sid = compute_sequence_identity(s, ts)
-        if sid >= 0.30:
-            return idx, f"{tid}:seq={sid:.3f}"
-        tm = compute_tm_score(c, tc, seq_a=s, seq_b=ts)
-        if tm >= 0.50:
-            return idx, f"{tid}:tm={tm:.3f}"
-    return idx, None
+def build_v1_manifests(
+    *,
+    candidate_pool_path: Path,
+    rigid_negatives_paths: list[Path],
+    output_dir: Path = BENCH_DIR,
+    struct_dir: Path = STRUCT_DIR,
+    cif_search_dirs: tuple[Path, ...] = (),
+    asd_holo_index_path: Path | None = None,
+    max_rigid_negatives: int = 15,
+    max_workers: int = 8,
+    allow_download: bool = True,
+    skip_rcsb_myosin_check: bool = False,
+) -> dict[str, TierManifest]:
+    """Run the complete v1.0 8-Gate hourglass manifest builder and SHA-256 lock."""
+    now_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    struct_dir.mkdir(parents=True, exist_ok=True)
 
-
-def _check_pair_worker(args: list[tuple[int, int, np.ndarray, str, np.ndarray, str]]) -> list[tuple[int, int]]:
-    edges: list[tuple[int, int]] = []
-    for i, j, ci, si, cj, sj in args:
-        if compute_sequence_identity(si, sj) >= 0.30 or compute_tm_score(ci, cj, seq_a=si, seq_b=sj) >= 0.50:
-            edges.append((i, j))
-    return edges
-
-
-def cluster_and_allocate_d3a(
-    verified: list[dict[str, Any]],
-    tier3_manifest: TierManifest,
-) -> dict[str, list[dict[str, Any]]]:
-    """Gate 6: Exact (seq_id < 0.30, TM < 0.50) clustering and balanced D3=A allocation."""
-    tier3_feats: list[tuple[str, np.ndarray, str]] = []
+    # Step 1: Tier 3 Challenge Manifest (7 entries)
+    print("=== Step 1: Building v1.0 Tier 3 Challenge Manifest (7 entries) ===")
+    tier3_manifest, myosin_rcsb = build_tier3_manifest(
+        now_utc=now_utc,
+        struct_dir=struct_dir,
+        skip_rcsb_myosin_check=skip_rcsb_myosin_check,
+    )
+    t3_feats: list[tuple[str, np.ndarray, str]] = []
     for e in tier3_manifest.entries:
-        c, s, _ = extract_ca_and_sequence(ROOT / e.apo_cif_path, e.apo_chains)
-        tier3_feats.append((e.target_id, c, s))
+        c, s, _ = extract_ca_and_sequence(REPO_ROOT / e.apo_cif_path, e.apo_chains)
+        t3_feats.append((e.target_id, c, s))
 
-    # 1. Filter against Tier 3
-    clean: list[dict[str, Any]] = []
-    with ProcessPoolExecutor(max_workers=8) as ex:
-        tasks = [(i, cand["coords_apo"], cand["seq_apo"], tier3_feats) for i, cand in enumerate(verified)]
-        for idx, leak in ex.map(_check_t3_worker, tasks):
-            if leak is None:
-                clean.append(verified[idx])
+    # Step 2: Load verified pristine candidate pool and filter against Tier 3
+    print("\n=== Step 2: Filtering 8-Gate Candidates against Tier 3 & Pairwise Homology ===")
+    pool: list[dict[str, Any]] = json.loads(candidate_pool_path.read_text(encoding="utf-8"))
+
+    asd_holos_by_uniprot: dict[str, list[tuple[str, str]]] = {}
+    if asd_holo_index_path is not None and asd_holo_index_path.exists():
+        raw_index = json.loads(asd_holo_index_path.read_text(encoding="utf-8"))
+        for u, pairs in raw_index.items():
+            asd_holos_by_uniprot[u] = [(str(p[0]), str(p[1])) for p in pairs]
+
+    prepared: list[dict[str, Any]] = []
+    for cand in pool:
+        is_asm1 = bool(cand.get("uses_assembly1_cif", False))
+        apo_path = ensure_cif_in_structures(
+            cand["apo_pdb"],
+            is_asm1=is_asm1,
+            struct_dir=struct_dir,
+            search_dirs=cif_search_dirs,
+            allow_download=allow_download,
+        )
+        holo_path = ensure_cif_in_structures(
+            cand["holo_pdb"],
+            is_asm1=False,
+            struct_dir=struct_dir,
+            search_dirs=cif_search_dirs,
+            allow_download=allow_download,
+        )
+        coords, seq, _ = extract_ca_and_sequence(apo_path, list(cand["apo_chains"]))
+        coords0, seq0, _ = extract_ca_and_sequence(apo_path, [cand["apo_chains"][0]])
+        cand["apo_cif_path"] = rel_str(apo_path)
+        cand["holo_cif_path"] = rel_str(holo_path)
+        cand["coords_apo"] = coords
+        cand["seq_apo"] = seq
+        cand["coords_ch0"] = coords0
+        cand["seq_ch0"] = seq0
+        prepared.append(cand)
+
+    t3_clean: list[dict[str, Any]] = []
+    with ProcessPoolExecutor(max_workers=max_workers) as ex:
+        tasks_full = [(i, x["coords_apo"], x["seq_apo"], t3_feats) for i, x in enumerate(prepared)]
+        tasks_ch0 = [(i, x["coords_ch0"], x["seq_ch0"], t3_feats) for i, x in enumerate(prepared)]
+        leaks_full = dict(ex.map(_check_reference_worker, tasks_full))
+        leaks_ch0 = dict(ex.map(_check_reference_worker, tasks_ch0))
+        for i, x in enumerate(prepared):
+            lk = leaks_full[i] or leaks_ch0[i]
+            if lk is None:
+                t3_clean.append(x)
             else:
-                print(f"  Excluded Tier 3 leak: {verified[idx]['target_id']} -> {leak}")
+                print(f"  Excluded Tier 3 leak: {x['target_id']} ({x['target_gene']}) -> {lk}")
+    print(f"Tier-3-clean pristine candidates: {len(t3_clean)} / {len(prepared)}")
 
-    # 2. Exact pairwise clustering among remaining candidates
-    n = len(clean)
+    # Step 3: Gate 6 exact pairwise superfamily + seq/TM clustering -> 1 representative per component
+    n = len(t3_clean)
     G = nx.Graph()
     for i in range(n):
         G.add_node(i)
-    pairs = [
-        (i, j, clean[i]["coords_apo"], clean[i]["seq_apo"], clean[j]["coords_apo"], clean[j]["seq_apo"])
-        for i in range(n)
-        for j in range(i + 1, n)
-    ]
-    batches = [pairs[k : k + 30] for k in range(0, len(pairs), 30)]
-    with ProcessPoolExecutor(max_workers=8) as ex:
-        for edge_list in ex.map(_check_pair_worker, batches):
-            for i, j in edge_list:
+    for i in range(n):
+        sfi = set(t3_clean[i].get("cath_chain") or []) | set(t3_clean[i].get("pfam_chain") or [])
+        if t3_clean[i].get("target_gene", "").upper().startswith("FBP"):
+            sfi.add("FAMILY:FBPASE")
+        for j in range(i + 1, n):
+            sfj = set(t3_clean[j].get("cath_chain") or []) | set(t3_clean[j].get("pfam_chain") or [])
+            if t3_clean[j].get("target_gene", "").upper().startswith("FBP"):
+                sfj.add("FAMILY:FBPASE")
+            if sfi & sfj:
                 G.add_edge(i, j)
 
-    # 3. Assign WHOLE connected components to tiers (guarantees 0 cross-tier leakage
-    #    at seq_id < 0.30 & TM < 0.50 while maximizing statistical power: tier1>=18,
-    #    tier2a>=10, tier2b>=12, >=6/>=3/>=4 cryptic, >=3 preformed, and 4/4 archetypes per tier).
-    components = [
-        [clean[idx] for idx in sorted(comp)]
-        for comp in nx.connected_components(G)
+    pairs0 = [
+        (i, j, t3_clean[i]["coords_ch0"], t3_clean[i]["seq_ch0"], t3_clean[j]["coords_ch0"], t3_clean[j]["seq_ch0"])
+        for i in range(n)
+        for j in range(i + 1, n)
+        if not G.has_edge(i, j)
     ]
-    components.sort(key=lambda c: (-len(c), min(x["target_id"] for x in c)))
+    batches0 = [pairs0[k : k + 30] for k in range(0, len(pairs0), 30)]
+    with ProcessPoolExecutor(max_workers=max_workers) as ex:
+        for elist in ex.map(_check_pair_worker, batches0):
+            for i, j in elist:
+                G.add_edge(i, j)
 
-    n_total = len(clean)
-    n_pre_all = sum(1 for x in clean if x["stratum"] == "preformed")
-    n_cry_all = sum(1 for x in clean if x["stratum"] == "cryptic")
-    print(
-        f"Tier-3-clean ASD v4.10 pool: total={n_total} (preformed={n_pre_all}, cryptic={n_cry_all}) "
-        f"across {len(components)} exact homology components"
+    selected: list[dict[str, Any]] = []
+    for comp in nx.connected_components(G):
+        members = [t3_clean[idx] for idx in comp]
+        members.sort(
+            key=lambda x: (
+                0 if x["n_residues_apo"] <= 1500 else 1,
+                0 if x.get("is_cryoem") else 1,
+                0 if x["stratum"] == "cryptic" else 1,
+                0 if x["modulator_class"] == "synthetic_drug_like" else 1,
+                x["apo_resolution_A"] or 9.9,
+                x["target_id"],
+            )
+        )
+        best = members[0]
+        sf_label = (best.get("cath_chain") or best.get("pfam_chain") or [f"UNIPROT:{best['uniprot_id']}"])[0]
+        best["homolog_cluster"] = sf_label
+        selected.append(best)
+
+    # Gate 8: Secondary allosteric site masking
+    print("\n=== Step 3: Computing LIGYSIS-Style Secondary Allosteric Masks (Gate 8) ===")
+    holo_dirs = (struct_dir, *cif_search_dirs)
+    for x in selected:
+        if "known_secondary_allosteric_residues" not in x or asd_holos_by_uniprot:
+            x["known_secondary_allosteric_residues"] = compute_secondary_allosteric_residues(
+                x, REPO_ROOT / x["apo_cif_path"], asd_holos_by_uniprot, holo_search_dirs=holo_dirs
+            )
+
+    # Gate 7: Deterministic 50/50 stratified 2-way split (tier1_dev vs. tier2_holdout)
+    selected.sort(
+        key=lambda x: (
+            x["stratum"],
+            0 if x.get("is_cryoem") else 1,
+            x["modulator_class"],
+            len(x["apo_chains"]) > 1,
+            x["n_residues_apo"],
+            x["target_id"],
+        )
+    )
+    dev_items = [x for idx, x in enumerate(selected) if idx % 2 == 0]
+    hold_items = [x for idx, x in enumerate(selected) if idx % 2 == 1]
+
+    dev_entries = sorted(
+        [_to_primary_benchmark_entry(it, "tier1_dev") for it in dev_items],
+        key=lambda e: (e.stratum, e.target_id),
+    )
+    hold_entries = sorted(
+        [_to_primary_benchmark_entry(it, "tier2_holdout") for it in hold_items],
+        key=lambda e: (e.stratum, e.target_id),
+    )
+    tier1_manifest = TierManifest(
+        tier="tier1_dev", version="1.0", created_utc=now_utc, n_entries=len(dev_entries), entries=dev_entries
+    )
+    tier2_manifest = TierManifest(
+        tier="tier2_holdout", version="1.0", created_utc=now_utc, n_entries=len(hold_entries), entries=hold_entries
     )
 
-    # Target tier sizes: proportional natural-ratio split with statistical power floors
-    # (tier1 >= 18 [target 19-20], tier2a >= 10 [target 12], tier2b >= 12 [target 12])
-    target_n = {
-        "tier2a_checkpoint": max(10, min(12, round(n_total * 12 / 44))),
-        "tier2b_holdout": 12,
-        "tier1_dev": 0,
-    }
-    target_n["tier1_dev"] = n_total - target_n["tier2a_checkpoint"] - target_n["tier2b_holdout"]
-    min_cry = {"tier1_dev": 5, "tier2a_checkpoint": 3, "tier2b_holdout": 4}
-    req_archs = {"compact_globular", "cryptic_rearranged", "large_multidomain", "obligate_dimer_ppi"}
+    # Step 4: Auxiliary Rigid Non-Allosteric Negatives
+    print("\n=== Step 4: Building aux_rigid_negatives.json ===")
+    neg_pool: list[dict[str, Any]] = []
+    seen_neg_u: set[str] = set()
+    for p in rigid_negatives_paths:
+        if p.exists():
+            for rec in json.loads(p.read_text(encoding="utf-8")):
+                if rec["uniprot_id"] not in seen_neg_u:
+                    seen_neg_u.add(rec["uniprot_id"])
+                    neg_pool.append(rec)
+    neg_pool.sort(key=lambda x: (x.get("n_biolip_organic_ligs", 0), x["median_global_ca_rmsd_A"], x["rep_res_A"]))
 
-    # Deterministic search over component-to-tier assignments (seed=42) to satisfy ALL constraints
-    rng = random.Random(42)
-    best_alloc: dict[str, list[dict[str, Any]]] | None = None
-    tier_names = ("tier1_dev", "tier2a_checkpoint", "tier2b_holdout")
+    primary_sfs = {e.homolog_cluster for e in dev_entries + hold_entries if e.homolog_cluster}
+    primary_feats = t3_feats + [(x["target_id"], x["coords_ch0"], x["seq_ch0"]) for x in selected]
+    used_neg_sfs: set[str] = set(primary_sfs)
 
-    for _ in range(400):
-        alloc: dict[str, list[dict[str, Any]]] = {t: [] for t in tier_names}
-        # Large components (>=3) always placed in tier1_dev first, smaller shuffled deterministically
-        large_comps = [c for c in components if len(c) >= 3]
-        small_comps = [c for c in components if len(c) < 3]
-        rng.shuffle(small_comps)
-        for comp in large_comps:
-            alloc["tier1_dev"].extend(comp)
-        for comp in small_comps:
-            # Score each tier by remaining capacity, cryptic need, and missing archetype coverage
-            comp_cry = sum(1 for x in comp if x["stratum"] == "cryptic")
-            comp_archs = {x["archetype"] for x in comp}
-
-            def _score_tier(
-                tname: str,
-                cur_alloc: dict[str, list[dict[str, Any]]] = alloc,
-                c_len: int = len(comp),
-                c_cry: int = comp_cry,
-                c_archs: set[str] = comp_archs,
-            ) -> tuple[float, float, float]:
-                cur = cur_alloc[tname]
-                rem_cap = target_n[tname] - len(cur)
-                if rem_cap < c_len:
-                    return (-1e6 + rem_cap, 0.0, 0.0)
-                cur_cry = sum(1 for x in cur if x["stratum"] == "cryptic")
-                cry_need = max(0, min_cry[tname] - cur_cry)
-                cur_archs = {x["archetype"] for x in cur}
-                new_archs = len((req_archs - cur_archs) & c_archs)
-                cry_bonus = 3.0 if (c_cry > 0 and cry_need > 0) else 0.0
-                return (new_archs * 4.0 + cry_bonus, float(rem_cap), rng.random())
-
-            chosen = max(tier_names, key=_score_tier)
-            alloc[chosen].extend(comp)
-
-        # Check all hard statistical & archetype constraints
-        ok = True
-        for tname in tier_names:
-            items = alloc[tname]
-            n_c = sum(1 for x in items if x["stratum"] == "cryptic")
-            n_p = sum(1 for x in items if x["stratum"] == "preformed")
-            archs = {x["archetype"] for x in items}
-            if n_c < min_cry[tname] or n_p < 3 or archs != req_archs:
-                ok = False
-                break
-        if ok and len(alloc["tier1_dev"]) >= 18 and len(alloc["tier2a_checkpoint"]) >= 10 and len(alloc["tier2b_holdout"]) >= 12:
-            best_alloc = alloc
-            break
-
-    if best_alloc is None:
-        raise RuntimeError("Failed to find whole-component zero-leakage tier allocation meeting all power & archetype constraints.")
-
-    for tname in tier_names:
-        best_alloc[tname].sort(key=lambda x: (x["stratum"], x["archetype"], x["target_id"]))
-    return best_alloc
-
-
-def main() -> None:
-    BENCH_DIR.mkdir(parents=True, exist_ok=True)
-    STRUCT_DIR.mkdir(parents=True, exist_ok=True)
-
-    print("=== Step 1: Building Tier 3 Challenge Targets + Controls (F-08, D4=A) ===")
-    tier3_manifest, myosin_rcsb = build_tier3_manifest()
-    print(f"Tier 3 entries: {tier3_manifest.n_entries}")
-
-    print("\n=== Step 2: Downloading Curated ASD v4.10 / ASBench mmCIFs & Biological Assemblies ===")
-    need_pdbs = sorted({p for c in CURATED_ASD_CANDIDATES for p in (c["apo_pdb"], c["holo_pdb"], c["ortho_pdb"])})
-    cif_map = download_many_cifs(need_pdbs, max_workers=12)
-    print(f"Downloaded/cached mmCIFs: {len(cif_map)} / {len(need_pdbs)}")
-    apo_pdbs = sorted({c["apo_pdb"] for c in CURATED_ASD_CANDIDATES})
-    oligo_states = fetch_rcsb_oligomeric_states(apo_pdbs)
-    print(f"Verified RCSB biological assembly states for {len(oligo_states)} apo PDBs")
-
-    print("\n=== Step 3: Enforcing Zero-Bypass Layer 2 Biological Pre-Commit Gates (Gates 1-5) ===")
-    verified: list[dict[str, Any]] = []
-    for cand in CURATED_ASD_CANDIDATES:
-        v = verify_candidate_zero_bypass(cand, cif_map, oligo_states)
-        verified.append(v)
-    print(f"100% PASSED Gates 1-5: {len(verified)} / {len(CURATED_ASD_CANDIDATES)} curated ASD v4.10 / ASBench pairs")
-
-    print("\n=== Step 4: Exact Zero-Leakage Clustering (Gate 6) & Balanced D3=A Allocation ===")
-    tiers_alloc = cluster_and_allocate_d3a(verified, tier3_manifest)
-
-    now_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    manifests: dict[str, TierManifest] = {"tier3_challenge": tier3_manifest}
-    for tname, items in tiers_alloc.items():
-        entries = [
-            BenchmarkEntry(
-                target_id=it["target_id"],
-                tier=tname,  # type: ignore[arg-type]
-                stratum=it["stratum"],  # type: ignore[arg-type]
-                archetype=it["archetype"],  # type: ignore[arg-type]
-                uniprot_id=it["uniprot_id"],
-                apo_pdb=it["apo_pdb"],
-                apo_chains=it["apo_chains"],
-                apo_cif_path=it["apo_cif_path"],
-                apo_resolution_A=it["apo_resolution_A"],
-                holo_pdb=it["holo_pdb"],
-                holo_chains=it["holo_chains"],
-                holo_cif_path=it["holo_cif_path"],
-                holo_resolution_A=it["holo_resolution_A"],
-                allosteric_ligand_comp=it["allosteric_ligand_comp"],
-                orthosteric_residues=it["orthosteric_residues"],
-                allosteric_residues=it["allosteric_residues"],
-                allosteric_residues_distal=it["allosteric_residues_distal"],
-                pocket_rmsd_A=it["pocket_rmsd_A"],
-                n_residues_apo=it["n_residues_apo"],
-                is_control=False,
-                scope_note=it["scope_note"],
-                notes=it["notes"],
-            )
-            for it in items
-        ]
-        manifests[tname] = TierManifest(
-            tier=tname,
-            version="2.1",
-            created_utc=now_utc,
-            n_entries=len(entries),
-            entries=entries,
+    neg_prepped = []
+    for idx, rec in enumerate(neg_pool):
+        cif_path = ensure_cif_in_structures(
+            rec["rep_pdb"],
+            is_asm1=False,
+            struct_dir=struct_dir,
+            search_dirs=cif_search_dirs,
+            allow_download=allow_download,
         )
+        c, s, _ = extract_ca_and_sequence(cif_path, [rec["rep_chain"]])
+        neg_prepped.append((idx, rec, cif_path, c, s))
 
-    # Write all 4 manifests
+    with ProcessPoolExecutor(max_workers=max_workers) as ex:
+        neg_tasks = [(idx, c, s, primary_feats) for idx, _, _, c, s in neg_prepped]
+        neg_leaks = dict(ex.map(_check_reference_worker, neg_tasks))
+
+    neg_entries: list[BenchmarkEntry] = []
+    kept_neg_feats: list[tuple[str, np.ndarray, str]] = []
+    for idx, rec, cif_path, c, s in neg_prepped:
+        if len(neg_entries) >= max_rigid_negatives:
+            break
+        if neg_leaks.get(idx) is not None:
+            continue
+        sfs = set(rec.get("cath_chain") or []) | set(rec.get("pfam_chain") or [])
+        if sfs and (sfs & used_neg_sfs):
+            continue
+        if any(_tm_leaks(c, s, kc, ks)[0] for _, kc, ks in kept_neg_feats):
+            continue
+        used_neg_sfs.update(sfs)
+        kept_neg_feats.append((f"NEG_{rec['rep_pdb']}", c, s))
+        sf_lbl = (rec.get("cath_chain") or rec.get("pfam_chain") or [f"UNIPROT:{rec['uniprot_id']}"])[0]
+        neg_entries.append(
+            BenchmarkEntry(
+                target_id=f"RIGID_{rec['rep_pdb']}_{rec['uniprot_id']}",
+                tier="aux_rigid_negatives",
+                stratum="rigid_negative",
+                archetype="compact_globular",
+                uniprot_id=rec["uniprot_id"],
+                apo_pdb=rec["rep_pdb"],
+                apo_chains=[rec["rep_chain"]],
+                apo_cif_path=rel_str(cif_path),
+                apo_resolution_A=round(float(rec["rep_res_A"]), 3),
+                holo_pdb=None,
+                holo_chains=[],
+                holo_cif_path=None,
+                holo_resolution_A=None,
+                allosteric_ligand_comp=None,
+                orthosteric_residues=[],
+                allosteric_residues=[],
+                allosteric_residues_distal=None,
+                allosteric_sites=None,
+                known_secondary_allosteric_residues=[],
+                modulator_class=None,
+                homolog_cluster=sf_lbl,
+                pocket_rmsd_A=rec["median_global_ca_rmsd_A"],
+                n_residues_apo=len(s),
+                is_control=True,
+                scope_note=(
+                    "Auxiliary rigid monomeric non-allosteric specificity control "
+                    f"({rec.get('name') or rec.get('title', '')[:60]}; "
+                    f"PDBs={rec.get('total_pdbs') or rec.get('total_pdbs_le2A')}, "
+                    f"median_global_Ca_RMSD={rec['median_global_ca_rmsd_A']} A < 0.50 A, "
+                    f"ASD=0, BioLiP_organic={rec.get('n_biolip_organic_ligs', 0)})."
+                ),
+                notes=f"Calibration/false-alarm audit ONLY (excluded from primary PR-AUC/AUROC gates); cluster={sf_lbl}.",
+            )
+        )
+    aux_manifest = TierManifest(
+        tier="aux_rigid_negatives", version="1.0", created_utc=now_utc, n_entries=len(neg_entries), entries=neg_entries
+    )
+
+    manifests = {
+        "tier1_dev": tier1_manifest,
+        "tier2_holdout": tier2_manifest,
+        "tier3_challenge": tier3_manifest,
+        "aux_rigid_negatives": aux_manifest,
+    }
     manifest_paths: dict[str, Path] = {}
-    for tname in ("tier1_dev", "tier2a_checkpoint", "tier2b_holdout", "tier3_challenge"):
-        mp = BENCH_DIR / f"{tname}.json"
-        mp.write_text(manifests[tname].model_dump_json(indent=2) + "\n", encoding="utf-8")
+    for tname, m in manifests.items():
+        mp = output_dir / f"{tname}.json"
+        mp.write_text(m.model_dump_json(indent=2) + "\n", encoding="utf-8")
         manifest_paths[tname] = mp
 
-    # Prune unselected candidate mmCIFs while retaining Tier 3 controls and F-02 regression anchors.
-    keep_cifs: set[Path] = {
-        (STRUCT_DIR / "pdb_00009i8p.cif").resolve(),
-        (STRUCT_DIR / "pdb_00009gz2.cif").resolve(),
-        (STRUCT_DIR / "pdb_000031gz.cif").resolve(),
-        (STRUCT_DIR / "pdb_00002g1t.cif").resolve(),
-        (STRUCT_DIR / "pdb_00001s1m.cif").resolve(),  # Kept for F-02 exact TM(1S1M, 4OBE) regression test
-        (STRUCT_DIR / "pdb_00002qll.cif").resolve(),  # Kept for F-02 exact TM(2QLL, 4OBE) regression test
-    }
-    for m in manifests.values():
-        for e in m.entries:
-            keep_cifs.add((ROOT / e.apo_cif_path).resolve())
-            if e.holo_cif_path:
-                keep_cifs.add((ROOT / e.holo_cif_path).resolve())
-    removed = 0
-    for f in STRUCT_DIR.glob("*.cif"):
-        if f.resolve() not in keep_cifs:
-            f.unlink()
-            removed += 1
-    print(f"Pruned {removed} unselected mmCIFs; kept {len(list(STRUCT_DIR.glob('*.cif')))} locked mmCIFs.")
-
-    print("\n=== Step 5: Full Exact Cross-Tier Leakage Audit & SHA-256 Lock ===")
-    audit = audit_cross_tier_leakage(manifests, max_seq_id=0.30, max_tm_score=0.50, base_dir=ROOT)
-    audit["rcsb_tier3_myosin_verification"] = myosin_rcsb
-    (BENCH_DIR / "leakage_audit.json").write_text(json.dumps(audit, indent=2) + "\n", encoding="utf-8")
+    # Step 5: Exact Cross-Tier Leakage Audit & SHA-256 Lock
+    print("\n=== Step 5: Exact Cross-Tier Leakage Audit (0 Violations) & SHA-256 Lock ===")
+    audit = audit_cross_tier_leakage(manifests, max_seq_id=0.30, max_tm_score=0.50, base_dir=REPO_ROOT)
+    if myosin_rcsb:
+        audit["rcsb_tier3_myosin_verification"] = myosin_rcsb
+    (output_dir / "leakage_audit.json").write_text(json.dumps(audit, indent=2) + "\n", encoding="utf-8")
 
     hashes = {rel_str(mp): compute_sha256(mp) for mp in manifest_paths.values()}
-    (BENCH_DIR / "manifest_hashes.json").write_text(json.dumps(hashes, indent=2) + "\n", encoding="utf-8")
+    (output_dir / "manifest_hashes.json").write_text(json.dumps(hashes, indent=2) + "\n", encoding="utf-8")
 
     print(
         f"Leakage audit: pairs={audit['n_pairs_checked']}, violations={audit['n_violations']}, "
         f"max_seq_id={audit['max_seq_id']}, max_tm_score={audit['max_tm_score']}, passed={audit['passed']}"
     )
     assert audit["n_violations"] == 0, f"Cross-tier leakage detected: {audit['violations'][:5]}"
-    print("Stage 0 v0.2.1 manifests and SHA-256 hashes locked successfully!")
+    print("\n=== v1.0 MANIFESTS BUILT AND SHA-256 LOCKED SUCCESSFULLY! ===")
+    for tname, m in manifests.items():
+        n_c = sum(1 for e in m.entries if e.stratum == "cryptic")
+        n_p = sum(1 for e in m.entries if e.stratum == "preformed")
+        n_em = sum(1 for e in m.entries if "Cryo-EM" in (e.scope_note or ""))
+        n_syn = sum(1 for e in m.entries if e.modulator_class == "synthetic_drug_like")
+        n_met = sum(1 for e in m.entries if e.modulator_class == "endogenous_metabolite")
+        print(
+            f"  {tname:20s}: n={m.n_entries:2d} "
+            f"(cry={n_c:2d}, pre={n_p:2d}, CryoEM={n_em:2d}, synth={n_syn:2d}, metab={n_met:2d})"
+        )
+    return manifests
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse CLI arguments for the v1.0 8-Gate manifest builder."""
+    parser = argparse.ArgumentParser(
+        description=(
+            "Build, leakage-audit, and SHA-256 lock the v1.0 8-Gate hourglass benchmark manifests "
+            "(tier1_dev, tier2_holdout, tier3_challenge, aux_rigid_negatives)."
+        )
+    )
+    parser.add_argument(
+        "--candidate-pool",
+        type=Path,
+        required=True,
+        help="Path to the 8-Gate verified ASD2023 candidate pool JSON.",
+    )
+    parser.add_argument(
+        "--rigid-negatives",
+        type=Path,
+        nargs="*",
+        default=[],
+        help="One or more verified rigid monomeric negative candidate JSON files.",
+    )
+    parser.add_argument(
+        "--asd-holo-index",
+        type=Path,
+        default=None,
+        help="Optional JSON mapping UniProt ID -> list of [holo_pdb, allo_ligand] pairs for Gate 8 secondary sites.",
+    )
+    parser.add_argument(
+        "--cif-search-dir",
+        type=Path,
+        action="append",
+        default=[],
+        help="Optional local mmCIF cache directories to search before downloading from RCSB (repeatable).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=BENCH_DIR,
+        help="Directory to write manifests, leakage_audit.json, and manifest_hashes.json (default: data/benchmarks).",
+    )
+    parser.add_argument(
+        "--struct-dir",
+        type=Path,
+        default=STRUCT_DIR,
+        help="Directory to store/read benchmark mmCIF files (default: data/benchmarks/structures).",
+    )
+    parser.add_argument(
+        "--max-rigid-negatives",
+        type=int,
+        default=15,
+        help="Maximum number of superfamily-unique rigid negatives to retain (default: 15).",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=8,
+        help="Parallel worker processes for TM-score / sequence-identity clustering (default: 8).",
+    )
+    parser.add_argument(
+        "--no-download",
+        action="store_true",
+        help="Fail instead of downloading missing mmCIF files from RCSB.",
+    )
+    parser.add_argument(
+        "--skip-rcsb-myosin-check",
+        action="store_true",
+        help="Skip live RCSB metadata query for Tier 3 myosin candidates.",
+    )
+    parser.add_argument(
+        "--write-locked",
+        action="store_true",
+        help="Required safety flag to allow overwriting the locked manifests in data/benchmarks/.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint."""
+    args = parse_args(argv)
+    out_dir = args.output_dir.resolve()
+    if out_dir == BENCH_DIR.resolve() and not args.write_locked:
+        print(
+            "Refusing to overwrite SHA-256 locked manifests in data/benchmarks/ without --write-locked "
+            "(or pass an alternate --output-dir).",
+            file=sys.stderr,
+        )
+        return 2
+    build_v1_manifests(
+        candidate_pool_path=args.candidate_pool.resolve(),
+        rigid_negatives_paths=[p.resolve() for p in args.rigid_negatives],
+        output_dir=out_dir,
+        struct_dir=args.struct_dir.resolve(),
+        cif_search_dirs=tuple(p.resolve() for p in args.cif_search_dir),
+        asd_holo_index_path=args.asd_holo_index.resolve() if args.asd_holo_index else None,
+        max_rigid_negatives=args.max_rigid_negatives,
+        max_workers=args.workers,
+        allow_download=not args.no_download,
+        skip_rcsb_myosin_check=args.skip_rcsb_myosin_check,
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
