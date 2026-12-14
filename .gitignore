@@ -27,6 +27,7 @@ docs_zh/
 .local/
 
 # Personal Antigravity coding-agent harness (auto-discovered locally; not shared via Git)
+AGENTS.md
 .agents/
 src/*/AGENTS.md
 
