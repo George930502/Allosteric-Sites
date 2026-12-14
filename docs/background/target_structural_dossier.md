@@ -2,7 +2,7 @@
 
 Quantitative structural analysis of the **Tier 3 Challenge Panel (`7` Tier 3 benchmark entries)** anchored by the official PDB entries specified in `Challenge-Statement.pdf` and their atomic-resolution paired controls, downloaded directly from the **RCSB Protein Data Bank** (`https://www.rcsb.org/pages/usage-policy`) into `data/structures/` and codified in [build_manifests.py](../../scripts/build_manifests.py) and [evaluation_protocol.md](../protocol/evaluation_protocol.md).
 
-> **Locked `v1.0` Benchmark Context (`70` Total Targets, `0 / 1,727` Cross-Tier Leakage):** This dossier documents the **`tier3_challenge` (`7` entries)** panel alongside our **`49` primary superfamily-unique `VERIFIED_ALLOSTERIC`** targets (`tier1_dev = 25` [`18` pre / `7` cry, `5` Cryo-EM], `tier2_holdout = 24` [`18` pre / `6` cry, `6` Cryo-EM]; $N_{\text{eff}} = 49$) and **`14` `aux_rigid_negatives`** inter-protein specificity controls.
+> **Locked `v1.1` Benchmark Context (`71` Total Targets, `0 / 1,773` Cross-Tier Leakage):** This dossier documents the **`tier3_challenge` (`7` entries)** panel alongside our **`50` primary superfamily-unique `VERIFIED_ALLOSTERIC`** targets (`tier1_dev = 25` [`14` pre / `11` cry, `5` Cryo-EM], `tier2_holdout = 25` [`15` pre / `10` cry, `6` Cryo-EM]; $N_{\text{eff}} = 50$, `max_seq_id = 0.2541`, `max_tm_score = 0.4930`) and **`14` size-matched `aux_rigid_negatives`** (`50.0%` oligomeric, med `353 aa`) inter-protein specificity controls.
 
 ---
 
@@ -21,7 +21,7 @@ Quantitative structural analysis of the **Tier 3 Challenge Panel (`7` Tier 3 ben
 | **Cardiac Myosin** (Cardiology) | Paired Atomic Holo Val. | **`9GZ2`** | Cryo-EM, 2.90 Å (**`R1`**, `b_factor_valid=False`) | Human `P12883` β-cardiac myosin + **`XB2`** (live RCSB HTTP 200) | Motor domain | — | **10 qubits** | $K \le 16$ hw-q | **`XB2` (Mavacamten, `12` exact contacts)**; `b_factor_valid=False`, `z_b=0.0` |
 | **c-Myc / Max** (Oncology) | Blind Target | `1NKP` | X-ray, 1.80 Å (**`R1`**) | `A` (Myc `897–984→P01106`, 88 aa) + `B` (Max `202–284→P61244`, 83 aa) + DNA `F–J` | **171** (dimer `A+B`) / 335 | 171 | **8 qubits** | $K \le 16$ hw-q | *(DNA duplex `F–J` stripped; locked pre-strip seed = **`29`** DNA-contacting residues `≤ 4.5 Å`)* |
 
-> **Key Architectural Implication for Quantum Circuit Design (Protocol `v3.2` Hardware Tiers):**
+> **Key Architectural Implication for Quantum Circuit Design (Protocol `v3.3` Hardware Tiers):**
 > - **1-to-1 residue-to-qubit mapping** requires **167 to 775+ qubits** per catalytic domain — far exceeding current NISQ hardware coherence limits without coarse-graining.
 > - **Tier 5B Early-FTQC (Full-$N$ Log-Encoded Circuits):** Amplitude / log-encoding ($\lceil \log_2 N \rceil$ qubits, as in Continuous-Time Quantum Walks on an $N$-node ENM graph or Babbush-style coupled classical oscillators) fits **every single benchmark catalytic domain in just 8 to 10 qubits**, classified under **Tier 5B Early-FTQC** due to deep gate-synthesis overhead for heterogeneous protein Hamiltonians.
 > - **Tier 5A NISQ ($K \le 16$ Coarse-Grained Blocks):** Compressing $N$ residues into **$K \le 16$** dynamic domains/stiff blocks enables near-term **1-to-1 NISQ spin-network / XY / zero-ancilla stochastic phase-kick or $M_{\text{eff}} \le 4$ tiered-bath ENAQT circuits** on AWS Braket and Classiq while directly addressing Secondary Objective 4.2 (Scalability via Coarse-Graining).

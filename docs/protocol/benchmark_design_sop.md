@@ -1,22 +1,22 @@
-# Scientific-Neutral Benchmark Design SOP (`v1.0` Locked Suite)
+# Scientific-Neutral Benchmark Design SOP (`v1.1` Locked Suite)
 
-> **Status:** Locked **`v1.0` 4-Tier Benchmark Suite** (`70` Entries: `25` `tier1_dev` + `24` `tier2_holdout` + `7` `tier3_challenge` + `14` `aux_rigid_negatives`; `4/4` SHA-256 Locked; `0 / 1,727` Cross-Tier Leakage; $N_{\text{eff}} = 49$ Primary Superfamily-Unique).  
-> **Scope Boundary:** Zero-solver-peeking structural/hygiene QC specification ONLY. **ZERO solver runs, ZERO hyperparameter tuning, ZERO feature selection on `tier2_holdout` or `tier3_challenge`.**  
+> **Status:** Locked **`v1.1` 4-Tier Benchmark Suite** (`71` Entries: `25` `tier1_dev` + `25` `tier2_holdout` + `7` `tier3_challenge` + `14` size-matched `aux_rigid_negatives`; `4/4` SHA-256 Locked; `0 / 1,773` Cross-Tier Leakage; $N_{\text{eff}} = 50$ Primary Superfamily-Unique).  
+> **Scope Boundary:** Zero-solver-peeking structural/hygiene QC specification ONLY. **ZERO solver runs, ZERO hyperparameter tuning, ZERO feature selection, and ZERO individual target-ID disclosure on `tier2_holdout` or `tier3_challenge`.**  
 > **Provenance & References:**  
 > - **Curated Literature Foundation:** [references.bib](../references.bib)  
-> - **Protocol, Builder & Leakage Audit:** [evaluation_protocol.md](evaluation_protocol.md) · [target_structural_dossier.md](../background/target_structural_dossier.md) · [build_manifests.py](../../scripts/build_manifests.py) · [leakage_audit.json](../../data/benchmarks/leakage_audit.json) · [negative_results.md](../../experiments/negative_results.md) (`NR-000`, `NR-001`, `NR-005`)
+> - **Protocol, Builder & Leakage Audit:** [evaluation_protocol.md](evaluation_protocol.md) · [target_structural_dossier.md](../background/target_structural_dossier.md) · [build_manifests.py](../../scripts/build_manifests.py) · [leakage_audit.json](../../data/benchmarks/leakage_audit.json) · [negative_results.md](../../experiments/negative_results.md) (`NR-000`, `NR-001`, `NR-005`, `NR-006`)
 
 ---
 
 ## Executive Summary
 
-The locked **`v1.0` 4-tier benchmark suite** (`70` entries, `4/4` SHA-256 locked in `data/benchmarks/`) was constructed via an exhaustive live **8-Gate Apo Benchmark Hourglass** (`scripts/build_manifests.py`) across all `547` small-molecule `ASD2023` UniProts plus `AlloBench` (UniProt+M-CSA seed catalog only; true apo fetched from RCSB), `CASBench`, `BioLiP2`, `LIGYSIS`, and live RCSB PDB metadata. Grounded in `16` live-verified structural-biology benchmarking papers (§5), `v1.0` eliminates every structural, statistical-power, and homology-leakage blind spot falsified during pre-`v1.0` audits (`NR-000`, `NR-001`, `NR-005`):
+The locked **`v1.1` 4-tier benchmark suite** (`71` entries, `4/4` SHA-256 locked in `data/benchmarks/`) was reconstructed via an upgraded, red-team-hardened **8-Gate Apo Benchmark Hourglass with Weighted Maximum Independent Set (MIS) Deduplication** (`scripts/build_manifests.py`) across `ASD2023`, `ASBench`, `CASBench`, `AlloBench`, `CryptoBench`, `BioLiP2`, `LIGYSIS`, and live RCSB PDB metadata. Remediating all `7` systemic `v1.0` `build_manifests.py` bugs and pruning `14/25` defective `v1.0` `tier1_dev` targets + `7/14` defective/undersized `aux_rigid_negatives` (including allosteric serpin `6I7U`, logged in `NR-006`), `v1.1` establishes:
 
-- **Zero Cross-Tier Homology Leakage (`0 / 1,727` pairs):** Global `max_seq_id = 0.2923 < 0.30`, length-ratio-guarded `max_tm_score = 0.4592 < 0.50`, AND **`0` PDB-chain CATH / Pfam / ECOD superfamily overlaps** across all four tiers.
-- **100% Primary Superfamily Uniqueness ($N_{\text{eff}} = 49$):** Every one of the `49` primary targets (`25` `tier1_dev`, `24` `tier2_holdout`) represents a distinct homologous superfamily (`1` representative per superfamily), maximizing effective sample size and statistical power (`92.9%` pooled power at $d = 0.5$, `MDE = 0.408`).
-- **Feasible Cryptic-Stratum Non-Parametric Testing on Both Tiers:** `tier1_dev` (`n_cryptic = 7`, two-sided Wilcoxon `min_p = 0.015625 < 0.05`) and `tier2_holdout` (`n_cryptic = 6`, `min_p = 0.031250 < 0.05`) both support non-parametric significance testing without needing underpowered intermediate splits.
-- **Zero Apo Pocket Cosolvents & Zero Flanking Missing Loops:** `0%` non-water organic cosolvents or polyatomic salts within `<= 4.5 Å` (`G-E2`) and `0%` missing loops `>= 3` residues flanking within `<= 5.0 Å` (`G-E3`) across all `49` primary targets.
-- **Real Cryo-EM, Intact Biological Assemblies, Multi-Site Annotations & Specificity Controls:** `11 / 49` (`22.4%`) real Cryo-EM `R1/R2` apo structures (`5` Dev, `6` Holdout), intact `Assembly 1 <= 2,000 aa`, explicit `synthetic_drug_like` (`40`) vs. `endogenous_metabolite` (`9`) modulator labels, `6/49` LIGYSIS-style `known_secondary_allosteric_residues`, all `7` Tier 3 Challenge entries retained verbatim, and `14` `aux_rigid_negatives` for inter-protein false-alarm calibration.
+- **Zero Cross-Tier Homology Leakage (`0 / 1,773` pairs):** Global `max_seq_id = 0.2541 < 0.30`, length-ratio-guarded `max_tm_score = 0.4930 < 0.50`, AND **`0` PDB-chain CATH / Pfam / ECOD superfamily overlaps** across all four tiers (with UniProt-inherited CATH domain protection).
+- **100% Primary Superfamily Uniqueness via Weighted MIS ($N_{\text{eff}} = 50$):** Replacing single-linkage connected-component percolation with **Weighted Maximum Independent Set (MIS)** preserves exact pairwise superfamily disjointness across all **`50` primary targets (`25` `tier1_dev` + `25` `tier2_holdout`)**, achieving pooled **`MDE = 0.404`** and **`93.4%` statistical power at $d = 0.5$** (`alpha = 0.05`).
+- **Holm-Feasible Cryptic-Stratum Testing on Both Splits:** Expanding cryptic coverage from `7/6` (`v1.0`, where Holm–Bonferroni was mathematically impossible for $m \ge 4$ Dev / $m \ge 2$ Holdout) to **`11` cryptic in `tier1_dev` (`min_p = 0.000977`, `max_m_Holm = 51`)** and **`10` cryptic in `tier2_holdout` (`min_p = 0.001953`, `max_m_Holm = 25`)** unlocks true multiplicity-controlled cryptic significance testing (`21 / 50 = 42.0%` cryptic pooled).
+- **True Zero Cosolvents, AU-Verified Zero Loops & Chaperone-Free Assemblies:** Fixed `build_manifests.py:459` `G-E2` cosolvent bypass, enforced asymmetric-unit `_pdbx_unobs_or_zero_occ_residues` loop auditing for `_asm1.cif` assemblies (`G-E3`), rejected antibody/nanobody/MBP chaperones and stripped nucleic-acid contacts (`G-E5`), raised the intact assembly cap to **`<= 2,200 aa`** (unlocking `2,028 aa` human PKM2), and enforced full homo-oligomer symmetry annotation with per-subunit centroid separation.
+- **Size-Matched Oligomeric Specificity Panel (`aux_rigid_negatives`, `n = 14`):** Replaced `7/14` pruned controls with zero-cosolvent, non-membrane, `< 0.50 Å` RMSD monomeric and oligomeric rigid proteins (**`7` monomers + `7` oligomers = `50.0%` oligomeric**, median **`353 aa`** vs `133 aa` in `v1.0`), paired with Within-Protein $Z_{\text{spatial}}$ and `log(N_surf)` residualization (`evalpipe specificity`).
 
 ---
 
@@ -34,50 +34,50 @@ The locked **`v1.0` 4-tier benchmark suite** (`70` entries, `4/4` SHA-256 locked
 
 ### 1.2 Mandatory 8-Gate Apo Benchmark Establishment SOP
 
-Every primary apo–holo pair in `v1.0` (and any future benchmark expansion) MUST pass all **8 mandatory gates** in sequence before manifest inclusion:
+Every primary apo–holo pair in `v1.1` (and any future benchmark expansion) MUST pass all **8 mandatory gates** in sequence before manifest inclusion:
 
 | Gate | Requirement | Quantitative Pass Criterion | Literature Grounding (Verified DOI) |
 | :---: | :--- | :--- | :--- |
 | **G-E1** | **Authoritative Allosteric Provenance** | Holo modulator & UniProt ID verified in `ASD2023` / `ASBench` / `CASBench` / `AlloBench` / peer-reviewed pharmacology; dual annotation of **orthosteric** AND **distal allosteric** residues (`min_heavy_dist >= 6.0 Å`), plus explicit `modulator_class` (`synthetic_drug_like` vs. `endogenous_metabolite`). | `ASD2023` (`10.1093/nar/gkad915`); `ASBench` (`10.1093/bioinformatics/btv169`); `CASBench` (`10.32607/20758251-2019-11-1-74-80`) |
 | **G-E2** | **True Apo Pocket Cleanliness (Zero Cosolvent Propping)** | **ZERO** non-water HETATMs (neither drug-like ligands NOR organic cosolvents `GOL`/`EDO`/`PEG`/`PG4`/`MPD`/`DMS`/`ACT` NOR polyatomic ions `SO4`/`PO4`) within `<= 4.5 Å` heavy-atom distance of mapped allosteric residues in the **raw** apo mmCIF. Exception: Tier 3 official entries with explicit `holo_memory_caveat=True` paired with a verified empty-apo control. | `BioLiP2` (`10.1093/nar/gkad630`); `CryptoBench` (`10.1093/bioinformatics/btae745`); `PoseBusters` (`10.1039/d3sc04185a`) |
 | **G-E3** | **Coordinate, Loop & Side-Chain Completeness** | `0` missing residues inside the mapped allosteric site; `0` internal missing loops (`>= 3` unobserved residues) flanking `<= 5.0 Å` of the allosteric pocket; `<= 1` stubbed side chain among allosteric residues; deterministic `altLoc` resolution (highest occupancy, `'A'` tie-break). | `PoseBusters` (`10.1039/d3sc04185a`); `ASBench` (`10.1093/bioinformatics/btv169`) |
-| **G-E4** | **Resolution Tier & Experimental Quality** | X-ray `<= 2.8 Å` or Cryo-EM `<= 3.5 Å` (**Tier `R1`**, with `b_factor_valid=False, z_b=0.0` for Cryo-EM); intermediate **Tier `R2`** (`3.5 Å < res <= 5.0 Å`, Cβ/centroid, `b_factor_valid=False`); **Tier `R3`** (`> 5.0 Å` / Cα-only) excluded from primary tiers and permitted only as explicit legacy challenge controls (`5TBY`) with paired atomic controls. | `PoseBusters` (`10.1039/d3sc04185a`); `evalpipe.hygiene` (`0.3.0`) |
-| **G-E5** | **Biological Assembly Fidelity** | Apo input chains MUST match the intact functional biological assembly (`RCSB Assembly 1 <= 2,000 aa`) containing all chains within `<= 8.0 Å` of either the orthosteric or allosteric site (mandatory for obligate dimers/oligomers). | `Wu et al. 2021` (`10.1016/j.patter.2021.100408`); `AlloBench` (`10.1021/acsomega.5c01263`) |
+| **G-E4** | **Resolution Tier & Experimental Quality** | X-ray `<= 2.8 Å` or Cryo-EM `<= 3.5 Å` (**Tier `R1`**, with `b_factor_valid=False, z_b=0.0` for Cryo-EM); intermediate **Tier `R2`** (`3.5 Å < res <= 5.0 Å`, Cβ/centroid, `b_factor_valid=False`); **Tier `R3`** (`> 5.0 Å` / Cα-only) excluded from primary tiers and permitted only as explicit legacy challenge controls (`5TBY`) with paired atomic controls. | `PoseBusters` (`10.1039/d3sc04185a`); `evalpipe.hygiene` (`0.4.0`) |
+| **G-E5** | **Biological Assembly Fidelity** | Apo input chains MUST match the intact functional biological assembly (`RCSB Assembly 1 <= 2,200 aa`, chaperone/Fab/nanobody/MBP-free, zero stripped DNA/RNA `<= 4.5 Å`) containing all chains within `<= 8.0 Å` of either the orthosteric or allosteric site, with symmetric homo-oligomer site annotation and per-subunit centroids. | `Wu et al. 2021` (`10.1016/j.patter.2021.100408`); `AlloBench` (`10.1021/acsomega.5c01263`) |
 | **G-E6** | **Quantitative Conformational-Change Stratification** | Kabsch-aligned apo→holo allosteric pocket heavy-atom RMSD: `preformed` (`< 2.0 Å`) vs. `cryptic` (`>= 2.0 Å`), verified deterministically against raw mmCIF coordinates (`max |diff| <= 0.01 Å`). | `CryptoSite` (`10.1016/j.jmb.2016.01.029`); `CryptoBench` (`10.1093/bioinformatics/btae745`) |
-| **G-E7** | **Multi-Scale Cross-Split De-Leaking** | Across all tiers: (1) global `seq_id < 30%`, (2) length-ratio-guarded multi-seed `TM-score < 0.50`, (3) **PDB-chain/domain-resolved** `CATH` (H-level) / `ECOD` (T-level) / `Pfam` disjointness (never whole-polyprotein UniProt artifacts), and (4) within-tier deduplication to **1 representative per homologous superfamily** ($N_{\text{eff}} = N$). | `DockGen` (`10.48550/arxiv.2402.18396`); `PLINDER` (`10.1101/2024.07.17.603955`); `PDBbind-CleanSplit` (`10.1038/s42256-025-01124-5`); `LP-PDBBind` (`10.1021/acs.jpcb.5c08598`) |
-| **G-E8** | **Multi-Site Completeness, Power & Negative Calibration** | Cross-check PDB/ASD/LIGYSIS records for the same UniProt ID to annotate secondary allosteric sites (`known_secondary_allosteric_residues`); ensure two-sided Wilcoxon feasibility (`min_p < 0.05`) on BOTH preformed and cryptic strata in Dev and Holdout; pair with an auxiliary rigid non-allosteric negative panel (`aux_rigid_negatives`) strictly separated from primary PR-AUC/AUROC gates. | `LIGYSIS` (`10.1186/s13321-024-00923-z`); `AlloReverse` (`10.1093/nar/gkad279`); `PocketMiner` (`10.1038/s41467-023-36699-3`) |
+| **G-E7** | **Multi-Scale Cross-Split De-Leaking & Weighted MIS** | Across all tiers: (1) global `seq_id < 30%`, (2) length-ratio-guarded multi-seed `TM-score < 0.50`, (3) **PDB-chain & UniProt-inherited** `CATH` (H-level) / `ECOD` (T-level) / `Pfam` disjointness, and (4) within-tier **Weighted Maximum Independent Set (MIS)** deduplication guaranteeing **1 representative per homologous superfamily** ($N_{\text{eff}} = N$) without single-linkage percolation loss. | `DockGen` (`10.48550/arxiv.2402.18396`); `PLINDER` (`10.1101/2024.07.17.603955`); `PDBbind-CleanSplit` (`10.1038/s42256-025-01124-5`); `LP-PDBBind` (`10.1021/acs.jpcb.5c08598`) |
+| **G-E8** | **Multi-Site Completeness, Power & Size-Matched Negative Calibration** | Cross-check PDB/ASD/LIGYSIS records for secondary allosteric sites (`known_secondary_allosteric_residues`, masked from negatives in `evalpipe 0.4.0`); ensure Holm-feasible cryptic Wilcoxon power on Dev & Holdout; pair with size-matched monomeric+oligomeric `aux_rigid_negatives` (`50%` oligomeric) evaluated via Within-Protein $Z_{\text{spatial}}$ + `log(N_surf)` residualization. | `LIGYSIS` (`10.1186/s13321-024-00923-z`); `AlloReverse` (`10.1093/nar/gkad279`); `PocketMiner` (`10.1038/s41467-023-36699-3`) |
 
 ---
 
-## 2. Realized `v1.0` 4-Tier Suite Composition & Statistical Power Certification
+## 2. Realized `v1.1` 4-Tier Suite Composition & Statistical Power Certification
 
-Exhaustive 8-Gate screening confirmed that `49` superfamily-unique, cosolvent-free, loop-complete primary allosteric targets represent the realistic experimental ceiling across current public PDB/ASD/AlloBench/CASBench/BioLiP2 archives (documenting in `NR-005` why an earlier aspirational `N >= 150` target is biophysically infeasible without violating `G-E2`/`G-E3`/`G-E7`).
+Upgrading `scripts/build_manifests.py` to fix all 7 `v1.0` curation bugs (`NR-006`) and replacing single-linkage percolation with Weighted MIS yielded **`50` pristine superfamily-unique primary targets (`25` Dev + `25` Holdout; aggregate holdout statistics ONLY reported below)** plus `7` Tier 3 Challenge entries and `14` size-matched `aux_rigid_negatives`:
 
-### 2.1 Locked `v1.0` Tier Composition & Purity Summary
+### 2.1 Locked `v1.1` Tier Composition & Purity Summary (`v1.0 -> v1.1` Aggregate Delta)
 
-| Tier Manifest | Total ($N$) | $N_{\text{eff}}$ | Preformed / Cryptic | Cryo-EM (`R1/R2`) | Modulator Class (`Drug` / `Metab.`) | Hygiene & Leakage Guarantee |
+| Tier Manifest | Total ($N$) | $N_{\text{eff}}$ | Preformed / Cryptic | Cryo-EM (`R1/R2`) | Oligomeric (`%`) & Med. Length | Hygiene & Leakage Guarantee |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **`tier1_dev.json`** | **25** | **25** | `18` / `7` | `5` | `20` / `5` | `0%` cosolvents `<= 4.5 Å`; `0%` flanking loops `<= 5.0 Å`; `0` cross-tier overlaps |
-| **`tier2_holdout.json`** | **24** | **24** | `18` / `6` | `6` | `20` / `4` | Strictly **one-shot** sealed holdout; `0%` cosolvents; `0%` flanking loops; `0` cross-tier overlaps |
-| **`tier3_challenge.json`** | **7** | — | `3` / `3` / `1` blind | `1` `R3` (`5TBY`) + `1` `R1` (`9GZ2` holo) | Challenge panel | All `4` official Challenge targets + `3` atomic/empty-apo paired controls (§3) |
-| **`aux_rigid_negatives.json`** | **14** | **14** | `14` `rigid_negative` | `0` | N/A | `>= 20` PDBs, `< 0.50 Å` global Cα RMSD, `0` ASD/BioLiP2 distal ligands, `0` cross-tier overlaps |
-| **Total `v1.0` Suite** | **70** | **49** *(primary)* | `36` / `13` *(primary)* | `11 / 49` (`22.4%`) | `40` / `9` *(primary)* | **`0 / 1,727` cross-tier pairs** (`max_seq_id = 0.2923`, `max_tm_score = 0.4592`, `0` CATH/Pfam/ECOD); `6/49` LIGYSIS multi-site |
+| **`tier1_dev.json`** | **25** | **25** | `14` / **`11`** *(was `18`/`7`)* | `5` | `16 / 25` (`64.0%`), med `846 aa` | `0%` cosolvents `<= 4.5 Å`; `0%` AU-verified flanking loops; `0` cross-tier overlaps |
+| **`tier2_holdout.json`** *(aggregate only)* | **25** *(was `24`)* | **25** | `15` / **`10`** *(was `18`/`6`)* | `6` | `17 / 25` (`68.0%`), med `739 aa` | Strictly **one-shot** sealed holdout; `0%` cosolvents; `0%` AU-verified loops; `0` cross-tier overlaps |
+| **`tier3_challenge.json`** | **7** | — | `3` / `3` / `1` blind | `1` `R3` (`5TBY`) + `1` `R1` (`9GZ2`) | Challenge panel | All `4` official Challenge targets + `3` atomic/empty-apo paired controls (§3) |
+| **`aux_rigid_negatives.json`** | **14** | **14** | `14` `rigid_negative` | `0` | **`7 / 14` (`50.0%`)**, med **`353 aa`** *(was `133 aa`)* | `< 0.50 Å` global Cα RMSD, `0` organic cosolvents, non-membrane, `0` ASD/distal BioLiP2, `0` overlaps |
+| **Total `v1.1` Suite** | **71** *(was `70`)* | **50** *(primary, was `49`)* | `29` / **`21`** *(primary)* | `11 / 50` (`22.0%`) | Balanced oligomeric support | **`0 / 1,773` cross-tier pairs** (`max_seq_id = 0.2541`, `max_tm_score = 0.4930`, `0` CATH/Pfam/ECOD) |
 
-### 2.2 Statistical Power Certification (`v1.0` Primary Tiers)
+### 2.2 Statistical Power Certification (`v1.1` Primary Tiers)
 
-| Stratum / Split | $n$ ($N_{\text{eff}}$) | Two-Sided $\alpha$ | Min Wilcoxon Two-Sided $p$ | Wilcoxon Feasible? | MDE (Cohen's $d$ @ 80% Power) |
+| Stratum / Split | $n$ ($N_{\text{eff}}$) | Two-Sided $\alpha$ | Min Wilcoxon Two-Sided $p$ | Max Holm Family $m$ (`@ 0.05`) | MDE (Cohen's $d$ @ 80% Power) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| `tier1_dev` **cryptic** | `7` | `0.0500` | **`0.015625`** | **YES** | Descriptive + feasible exact test |
-| `tier1_dev` **preformed** | `18` | `0.0500` | `< 0.0001` | **YES** | — |
-| `tier1_dev` **all** | **`25`** | `0.0500` | `< 1e-6` | **YES** | **`0.584`** |
-| `tier2_holdout` **cryptic** | `6` | `0.0500` | **`0.031250`** | **YES** | Descriptive + feasible exact test |
-| `tier2_holdout` **preformed** | `18` | `0.0500` | `< 0.0001` | **YES** | — |
-| `tier2_holdout` **all** | **`24`** | `0.0500` | `< 1e-6` | **YES** | **`0.597`** |
-| **Pooled primary (`Dev + Holdout`)** | **`49`** (`13` cryptic) | `0.0500` | `< 1e-6` (`0.000244` cry) | **YES** | **`0.408`** (`92.9%` power at $d=0.5$) |
+| `tier1_dev` **cryptic** | **`11`** | `0.0500` | **`0.000977`** | **`51`** | Holm-feasible exact cryptic test |
+| `tier1_dev` **preformed** | `14` | `0.0500` | `0.000122` | `409` | — |
+| `tier1_dev` **all** | **`25`** | `0.0500` | `< 1e-6` | — | **`0.584`** (`67.0%` power at $d=0.5$) |
+| `tier2_holdout` **cryptic** | **`10`** | `0.0500` | **`0.001953`** | **`25`** | Holm-feasible exact cryptic test |
+| `tier2_holdout` **preformed** | `15` | `0.0500` | `0.000061` | `819` | — |
+| `tier2_holdout` **all** | **`25`** | `0.0500` | `< 1e-6` | — | **`0.584`** (`67.0%` power at $d=0.5$) |
+| **Pooled primary (`Dev + Holdout`)** | **`50`** (`21` cryptic) | `0.0500` | `< 1e-6` (`9.5e-7` cry) | **`52,428`** | **`0.404`** (**`93.4%` power at $d=0.5$**) |
 
 ### 2.3 Negative Control Protein Policy (`aux_rigid_negatives`)
 - **Why Separate From Primary PR-AUC Gates:** Absence of a known PDB allosteric ligand is an open-world assumption rather than proof of biological non-allostery; mixing negative proteins into intra-protein `PR-AUC`/`AUROC` gates would confound localization metrics.
-- **Role in `v1.0`:** `aux_rigid_negatives.json` (`n = 14` ultra-rigid monomeric proteins with `>= 20` PDBs, `< 0.50 Å` global RMSD, and `0` ASD/BioLiP2 distal ligands) serves exclusively as an **auxiliary inter-protein specificity and false-alarm calibration panel** (`experiments/results/rigid_negatives_calibration.json`), complementing intra-protein Control 2A surface-patch nulls.
+- **Size-Matched Dual Defense in `v1.1`:** `aux_rigid_negatives.json` (`n = 14`: `7` monomers + `7` oligomers = `50.0%` oligomeric, median `353 aa`, `< 0.50 Å` global Cα RMSD, `0` organic cosolvents, non-membrane, pruning allosteric serpin `6I7U`) is paired with native `evalpipe specificity` Within-Protein Spatial Null-Z ($Z_{\text{spatial}}$) and `log(N_surf)` residualization (`experiments/results/rigid_negatives_calibration.json`), neutralizing the `v1.0` `0.9800` protein-length confounder (`RandomNoiseSolver` `0.9371 -> 0.4114`).
 
 ---
 
@@ -96,9 +96,9 @@ Exhaustive 8-Gate screening confirmed that `49` superfamily-unique, cosolvent-fr
 
 ## 4. Manifest Freeze Governance & Reproducibility
 
-1. **Cryptographic Lock:** All four `v1.0` manifests (`tier1_dev.json`, `tier2_holdout.json`, `tier3_challenge.json`, `aux_rigid_negatives.json`) are SHA-256 locked in [manifest_hashes.json](../../data/benchmarks/manifest_hashes.json) and verified on every CI run via `uv run evalpipe verify-manifests` (`4/4 OK`). Exact digests and structure fetch commands are recorded in [data/DATA_MANIFEST.md](../../data/DATA_MANIFEST.md).
-2. **Reproducible Construction:** The deterministic 8-Gate hourglass builder is maintained in [scripts/build_manifests.py](../../scripts/build_manifests.py) (`uv run python scripts/build_manifests.py --help`). Never overwrite locked `data/benchmarks/*.json` in solver PRs.
-3. **Holdout Anti-Peeking Policy:** Develop, tune, and ablate strictly on `tier1_dev` (`n = 25`) and calibrate false-alarm thresholds on `aux_rigid_negatives` (`n = 14`). `tier2_holdout` (`n = 24`) is strictly **one-shot** (`--confirm-one-shot-holdout`) and `tier3_challenge` (`n = 7`) requires `--unlock-tier3`. Historical pre-`v1.0` falsifications and the full Wave 1–2 upgrade rationale are permanently preserved in [experiments/negative_results.md](../../experiments/negative_results.md) (`NR-000`–`NR-005`).
+1. **Cryptographic Lock:** All four `v1.1` manifests (`tier1_dev.json`, `tier2_holdout.json`, `tier3_challenge.json`, `aux_rigid_negatives.json`) are SHA-256 locked in [manifest_hashes.json](../../data/benchmarks/manifest_hashes.json) and verified on every CI run via `uv run evalpipe verify-manifests` (`4/4 OK`). Exact digests and structure fetch commands are recorded in [data/DATA_MANIFEST.md](../../data/DATA_MANIFEST.md).
+2. **Reproducible Construction:** The deterministic 8-Gate Weighted-MIS hourglass builder is maintained in [scripts/build_manifests.py](../../scripts/build_manifests.py) (`uv run python scripts/build_manifests.py --help`). Never overwrite locked `data/benchmarks/*.json` in solver PRs.
+3. **Holdout Anti-Peeking Policy:** Develop, tune, and ablate strictly on `tier1_dev` (`n = 25`) and calibrate false-alarm thresholds on `aux_rigid_negatives` (`n = 14`). `tier2_holdout` (`n = 25`) is strictly **one-shot** (`--confirm-one-shot-holdout`) and `tier3_challenge` (`n = 7`) requires `--unlock-tier3`. Historical falsifications and the `v1.0 -> v1.1` audit rationale are permanently preserved in [experiments/negative_results.md](../../experiments/negative_results.md) (`NR-000`–`NR-006`).
 
 ---
 

@@ -12,10 +12,10 @@ body:
     attributes:
       label: Affected Component
       options:
-        - "src/evalpipe (Evaluation Harness)"
-        - "src/allostery (Core Solvers)"
+        - "src/evalpipe (Evaluation Harness — evalpipe 0.4.0 / Protocol v3.3)"
+        - "src/allostery (Core Solvers — classical / ml / dl / hybrid)"
         - "submissions (Solver Sandbox)"
-        - "data/benchmarks (Manifests / Structures)"
+        - "data/benchmarks (v1.1 Manifests / Structures)"
         - "scripts / CI / Hygiene"
         - "Documentation"
     validations:
