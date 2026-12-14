@@ -1,6 +1,6 @@
 {
-  "data/benchmarks/tier1_dev.json": "82b02316336d498f5a15328b18babc5283a1727d9c30dada02ce9bb862fcaa9c",
-  "data/benchmarks/tier2_holdout.json": "517fdc4b13bd8a0f881027c621d09fdd6222864ff150dbb912bcd6911ad3bba2",
+  "data/benchmarks/tier1_dev.json": "fece854ad59b540ea510d1b5e57247c2450aa8b283fc75705029ec5bc23eeba2",
+  "data/benchmarks/tier2_holdout.json": "d7b5e9b2d77c768432810973f001f4f47d7e5f0213c5b09da9d6dba75399bc45",
   "data/benchmarks/tier3_challenge.json": "2618bf1708e636e20d9e1de304677ee74d559e90d50b90ddd94927caeda6543d",
-  "data/benchmarks/aux_rigid_negatives.json": "db2225a602ad2007f61c90e3e84421acc94c0573fbe5c7c95bef5aafe6007c27"
+  "data/benchmarks/aux_rigid_negatives.json": "e1a5d6f79d97ede7131a5bc519be1106aeb33a6464a340d4f385ab141bb1549a"
 }
