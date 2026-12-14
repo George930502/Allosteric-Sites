@@ -49,16 +49,16 @@ def compute_sha256(path: str | Path) -> str:
 
 
 def _resolve_path(raw_path: str | Path, base_dir: Path | None = None) -> Path:
-    """Resolve a manifest or structure path against base_dir or repository root."""
+    """Resolve a manifest or structure path against base_dir, CWD, or repository root."""
     p = Path(raw_path)
     if p.is_absolute() and p.exists():
-        return p
-    if p.exists():
         return p
     if base_dir is not None:
         cand = base_dir / p
         if cand.exists():
             return cand
+    if p.exists():
+        return p
     repo_root = Path(__file__).resolve().parent.parent.parent
     cand = repo_root / p
     if cand.exists():

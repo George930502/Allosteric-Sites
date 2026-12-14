@@ -1,56 +1,88 @@
-"""Cross-Paradigm Reference & Future Hybrid Physics-Learned Solvers.
+"""Hybrid Allosteric & Binding-Site Solvers (Formal 4th Paradigm under Policy D2).
 
-Exports 4 quarantined cross-paradigm reference solvers in ``cross_paradigm``
-(3 active reference baselines + 1 deprecated post-mortem baseline) that combine
-classical physics or pocket geometry with supervised ML or DL encoders:
-- ``AlloPredSolver`` (``allopred``): FPocket + ProDy ANM perturbation + SVM-light.
-- ``DeepAlloSolver`` (``deepallo``): FPocket descriptors + ProtBert-BFD + AutoGluon.
-- ``IFSiteSolver`` (``ifsite``): ESM-IF1 structural embeddings + 40-model LightGBM ensemble.
-- ``COVIBPaperFaithfulSolver`` (``covib_allatom_zigzag_fpocket``): Quarantined post-mortem
-  OpenMM Lanczos/ZIG-ZAG + FPocket PLS Pocket Score pipeline.
+Exports 8 active verified Hybrid solvers across all four D2 subtypes (``H-CC``,
+``H-CM``, ``H-CD``, ``H-MD``):
+
+- ``H-CC`` (Classical + Classical, zero ML):
+  - ``ESSAFPocketSolver`` (``essa_fpocket``): ProDy 2.4.1 ``ESSA.scanPockets`` + ``rankPockets``.
+  - ``APOPSolver`` (``apop``): Official ``Ambuj-UF/APOP`` verbatim wrapper (``M1-D3``).
+  - ``Bio3DNMACNASolver`` (``bio3d_nma_cna``): Bio3D C-alpha NMA/DCCM + Girvan-Newman CNA (``M1-D5``).
+- ``H-CM`` (Classical + Traditional ML):
+  - ``AlloPredSolver`` (``allopred``): FPocket + ProDy ANM perturbation + SVM-light.
+- ``H-CD`` (Classical + Deep Learning):
+  - ``DeepPocketSolver`` (``deeppocket``): FPocket + 3D CNN ranker + 3D U-Net segmenter.
+- ``H-MD`` (Traditional ML + Deep Learning, incl. 3-way Classical + ML + DL):
+  - ``MEFAlloSiteSolver`` (``mef_allosite``): FPocket + sequence descriptors + 12 AutoGluon 0.6.2 models.
+  - ``DeepAlloSolver`` (``deepallo``): FPocket + MTL-ProtBERT-BFD + AutoGluon 1.1.1.
+  - ``IFSiteSolver`` (``ifsite``): ESM-IF1 + 40-model LightGBM ensemble.
 """
 
 from __future__ import annotations
 
-from allostery.hybrid.cross_paradigm import (
+from allostery.classical.elastic_networks import Bio3DNMACNASolver
+from allostery.hybrid.classical_hybrid import (
+    APOPSolver,
+    ESSAFPocketSolver,
+)
+from allostery.hybrid.learned_hybrid import (
     AlloPredSolver,
-    COVIBOpenSolver,
-    COVIBPaperFaithfulSolver,
     DeepAlloSolver,
+    DeepPocketSolver,
     IFSiteSolver,
+    MEFAlloSiteSolver,
 )
 from evalpipe.contract import AllostericSolver
 
-CROSS_PARADIGM_ACTIVE_SOLVERS: tuple[str, ...] = (
-    "allopred",
+HYBRID_HCC_SOLVERS: tuple[str, ...] = (
+    "essa_fpocket",
+    "apop",
+    "bio3d_nma_cna",
+)
+
+HYBRID_HCM_SOLVERS: tuple[str, ...] = ("allopred",)
+
+HYBRID_HCD_SOLVERS: tuple[str, ...] = ("deeppocket",)
+
+HYBRID_HMD_SOLVERS: tuple[str, ...] = (
+    "mef_allosite",
     "deepallo",
     "ifsite",
 )
 
-CROSS_PARADIGM_POSTMORTEM_SOLVERS: tuple[str, ...] = (
-    "covib_allatom_zigzag_fpocket",
+HYBRID_ACTIVE_SOLVERS: tuple[str, ...] = (
+    *HYBRID_HCC_SOLVERS,
+    *HYBRID_HCM_SOLVERS,
+    *HYBRID_HCD_SOLVERS,
+    *HYBRID_HMD_SOLVERS,
 )
 
-ALL_HYBRID_SOLVERS: tuple[str, ...] = (
-    *CROSS_PARADIGM_ACTIVE_SOLVERS,
-    *CROSS_PARADIGM_POSTMORTEM_SOLVERS,
-)
+ALL_HYBRID_SOLVERS: tuple[str, ...] = HYBRID_ACTIVE_SOLVERS
 
 HYBRID_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
+    "essa_fpocket": ESSAFPocketSolver,
+    "apop": APOPSolver,
+    "bio3d_nma_cna": Bio3DNMACNASolver,
     "allopred": AlloPredSolver,
+    "deeppocket": DeepPocketSolver,
+    "mef_allosite": MEFAlloSiteSolver,
     "deepallo": DeepAlloSolver,
     "ifsite": IFSiteSolver,
-    "covib_allatom_zigzag_fpocket": COVIBPaperFaithfulSolver,
 }
 
 __all__ = [
     "ALL_HYBRID_SOLVERS",
-    "CROSS_PARADIGM_ACTIVE_SOLVERS",
-    "CROSS_PARADIGM_POSTMORTEM_SOLVERS",
+    "HYBRID_ACTIVE_SOLVERS",
+    "HYBRID_HCC_SOLVERS",
+    "HYBRID_HCD_SOLVERS",
+    "HYBRID_HCM_SOLVERS",
+    "HYBRID_HMD_SOLVERS",
     "HYBRID_SOLVER_REGISTRY",
+    "APOPSolver",
     "AlloPredSolver",
-    "COVIBOpenSolver",
-    "COVIBPaperFaithfulSolver",
+    "Bio3DNMACNASolver",
     "DeepAlloSolver",
+    "DeepPocketSolver",
+    "ESSAFPocketSolver",
     "IFSiteSolver",
+    "MEFAlloSiteSolver",
 ]

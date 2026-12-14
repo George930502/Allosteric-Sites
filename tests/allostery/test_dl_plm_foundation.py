@@ -24,14 +24,18 @@ from allostery._learned_shared import (
     ml_env_python,
     ml_tool_path,
 )
+from allostery.dl import DEEP_LEARNING_SOLVER_REGISTRY, DEEP_LEARNING_SOLVERS
 from allostery.dl.plm_foundation import (
+    AF2BindSolver,
     BindEmbed21Solver,
     CryptoBenchSolver,
     Seq2PocketCBSSolver,
     Seq2PocketSolver,
     UniSite1DSolver,
+    _write_af2bind_sequential_pdb,
     compute_sliding_windows,
     extract_canonical_chain_sequences,
+    parse_af2bind_payload,
     three_to_one,
 )
 from allostery.interface import AllostericSolver
@@ -153,6 +157,48 @@ def test_plm_solver_metadata_and_protocol(
     assert meta.training_source == expected_source
     assert meta.r3_policy == expected_r3_policy
     assert meta.hyperparameters["R3_ca_compatible"] is expected_r3
+
+
+def test_af2bind_metadata_r3_rejection_and_offline_parser(tmp_path: Path) -> None:
+    assert "af2bind" in DEEP_LEARNING_SOLVERS
+    assert DEEP_LEARNING_SOLVER_REGISTRY["af2bind"] is AF2BindSolver
+    assert len(DEEP_LEARNING_SOLVERS) == 13
+
+    solver = AF2BindSolver()
+    assert isinstance(solver, AllostericSolver)
+    meta = solver.metadata
+    assert meta.solver_name == "af2bind"
+    assert meta.paradigm == "ml_dl"
+    assert meta.taxonomy_group == "deep_learning"
+    assert meta.hybrid_subtype is None
+    assert meta.track == "B"
+    assert meta.uses_orthosteric_seed is False
+    assert meta.uses_custom_graph is True
+    assert meta.uses_external_ml is True
+    assert meta.r3_policy == "unsupported"
+    assert meta.uses_se3_canonicalization is True
+    assert solver._timeout_sec == pytest.approx(900.0)
+
+    struct, _graph = _make_synthetic_structure()
+    r3_struct, r3_graph = degrade_structure_to_r3(struct)
+    with pytest.raises(RuntimeError, match=r"Tier R3|R1/R2"):
+        solver.solve(r3_struct, r3_graph, [])
+
+    rmap, pdb_chains = _write_af2bind_sequential_pdb(struct, tmp_path / "af2.pdb")
+    assert pdb_chains == ["A", "B"]
+    assert len(rmap) == len(struct.residues)
+    payload = {
+        "mode": "joint",
+        "n_residues": 2,
+        "residues": [
+            {"chain": rmap[0]["pdb_chain"], "resseq": rmap[0]["resseq"], "score": 0.91},
+            {"chain": rmap[-1]["pdb_chain"], "resseq": rmap[-1]["resseq"], "score": 0.42},
+        ],
+    }
+    scores = parse_af2bind_payload(payload, rmap, len(struct.residues))
+    assert np.all(np.isfinite(scores))
+    assert scores[rmap[0]["idx"]] == pytest.approx(0.91)
+    assert scores[rmap[-1]["idx"]] == pytest.approx(0.42)
 
 
 def test_three_to_one_and_canonical_chain_sequences() -> None:

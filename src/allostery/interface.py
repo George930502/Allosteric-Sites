@@ -1,7 +1,7 @@
 """Canonical solver interface re-export for allosteric site discovery algorithms.
 
 Every solver across ``allostery`` (classical physics, traditional ML, deep learning,
-cross-paradigm/hybrid, quantum propagator, coarse-grained, or hardware NISQ) MUST
+hybrid, quantum propagator, coarse-grained, or hardware NISQ) MUST
 implement ``AllostericSolver`` and return a validated ``SolverOutput`` so it can be
 evaluated blindly through ``evalpipe``.
 

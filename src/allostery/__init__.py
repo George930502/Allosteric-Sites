@@ -1,17 +1,23 @@
 """Allosteric site discovery solver package organized by biophysical and learned paradigms.
 
-Active baseline domains:
-- ``allostery.classical``: Pure Classical Physics baselines (28 solvers across 5 modules).
-- ``allostery.ml``: Pure Traditional ML baselines (3 solvers in ``pocket_descriptors``).
-- ``allostery.dl``: Pure Deep Learning baselines (12 solvers across 3 modules).
-- ``allostery.hybrid``: Quarantined Cross-Paradigm Reference & future hybrid solvers.
-
-Stage 2+ research domains:
-- ``allostery.quantum``, ``allostery.coarsening``, ``allostery.hardware``, ``allostery.interpret``.
+Active baseline domains (4-paradigm Policy D2 taxonomy):
+- ``allostery.classical``: Pure Classical Physics baselines (26 active solvers across 4 modules).
+- ``allostery.ml``: Pure Traditional ML baselines (3 active solvers in ``pocket_descriptors``).
+- ``allostery.dl``: Pure Deep Learning baselines (13 active solvers across 3 modules, incl. ``AF2BindSolver``).
+- ``allostery.hybrid``: Formal Hybrid paradigm (8 active solvers across ``H-CC``/``H-CM``/``H-CD``/``H-MD``,
+  incl. ``ESSAFPocketSolver``, ``APOPSolver``, ``Bio3DNMACNASolver``, ``AlloPredSolver``,
+  ``DeepPocketSolver``, ``MEFAlloSiteSolver``, ``DeepAlloSolver``, ``IFSiteSolver``).
 """
 
 from __future__ import annotations
 
+from allostery.dl import AF2BindSolver
+from allostery.hybrid import (
+    APOPSolver,
+    DeepPocketSolver,
+    ESSAFPocketSolver,
+    MEFAlloSiteSolver,
+)
 from allostery.interface import (
     AllostericSolver,
     EvalTaskInput,
@@ -20,8 +26,13 @@ from allostery.interface import (
 )
 
 __all__ = [
+    "AF2BindSolver",
+    "APOPSolver",
     "AllostericSolver",
+    "DeepPocketSolver",
+    "ESSAFPocketSolver",
     "EvalTaskInput",
+    "MEFAlloSiteSolver",
     "SolverMetadata",
     "SolverOutput",
 ]

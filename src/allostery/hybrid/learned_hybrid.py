@@ -1,19 +1,25 @@
-"""Quarantined Cross-Paradigm Reference Solvers.
+"""Learned Hybrid Allosteric & Binding-Site Discovery Solvers.
 
-Implements four cross-paradigm reference baselines that combine classical biophysical
-primitives (FPocket Voronoi geometry, ProDy ANM perturbation, or OpenMM normal modes)
-with supervised machine learning or deep-learning foundation encoders:
+Implements five active learned-hybrid baselines under ``evalpipe 0.4.0``
+(``paradigm="hybrid_prior"``, ``taxonomy_group="hybrid"``) spanning subtypes
+``H-CM``, ``H-CD``, and ``H-MD``:
 
-1. :class:`AlloPredSolver` (``allopred``, Greener & Sternberg 2015):
+1. :class:`AlloPredSolver` (``allopred``, ``H-CM``; Greener & Sternberg 2015):
    FPocket + ProDy ANM perturbation + SVM-light classifier (requires orthosteric seed).
-2. :class:`DeepAlloSolver` (``deepallo``, Khokhar et al. 2025):
-   FPocket 19 geometric descriptors + fine-tuned ``ProtBert-BFD`` + AutoGluon 1.1.1
-   ``WeightedEnsemble_L3``.
-3. :class:`IFSiteSolver` (``ifsite``):
+2. :class:`DeepPocketSolver` (``deeppocket``, ``H-CD``; Aggarwal et al. 2021):
+   FPocket 4.x barycenters + ``libmolgrid`` 0.5 A 3D CNN pocket ranker + 3D U-Net
+   pocket segmenter (Zenodo ``10.5281/zenodo.13833813`` checkpoints).
+3. :class:`MEFAlloSiteSolver` (``mef_allosite``, ``H-MD`` 3-way; Ugurlu et al. 2024):
+   FPocket (with deterministic alpha-sphere volume) + Biopython/PyBioMed/MathFeature +
+   12 official AutoGluon 0.6.2 ``WeightedEnsemble_L2`` models (GBDT/RF/ET/KNN +
+   ``NeuralNetFastAI``/``NeuralNetTorch``).
+4. :class:`DeepAlloSolver` (``deepallo``, ``H-MD`` 3-way; Khokhar et al. 2025,
+   *Bioinformatics* ``10.1093/bioinformatics/btaf294``):
+   FPocket 19 geometric descriptors + MTL-finetuned ``ProtBert-BFD`` + AutoGluon 1.1.1
+   ``WeightedEnsemble_L3`` trained on ASD2023.
+5. :class:`IFSiteSolver` (``ifsite``, ``H-MD``; Carbery et al. 2024,
+   *J. Cheminform.* ``10.1186/s13321-024-00821-4``):
    ``ESM-IF1`` structural encoder + 40-model LightGBM ensemble.
-4. :class:`COVIBPaperFaithfulSolver` (``covib_allatom_zigzag_fpocket``, Szalai et al. 2026):
-   Quarantined post-mortem OpenMM Lanczos HVP + ZIG-ZAG flexing + FPocket PLS Pocket Score
-   pipeline (excluded from the pure-classical registry).
 
 Every external subprocess runs strictly inside ``tempfile.TemporaryDirectory()`` with
 ``cwd=tmpdir`` so zero scratch files leak.
@@ -23,6 +29,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -31,13 +39,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from scipy.linalg import eigh
 
 from allostery._learned_shared import (
-    REPO_ROOT,
     biophys_python_path,
     build_pdb_residue_lookup,
-    canonical_permutation,
     canonicalize_se3_structure,
     extract_canonical_chain_sequences,
     get_leakage_clean_targets,
@@ -48,9 +53,9 @@ from allostery._learned_shared import (
     resolve_orthosteric_indices,
     resolve_tool,
     run_python_worker,
-    structure_coord_hash,
     write_cleaned_pdb,
 )
+from allostery.hybrid.classical_hybrid import write_sequential_cleaned_pdb
 from allostery.interface import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
 from evalpipe.models import ResolutionTier
@@ -391,7 +396,7 @@ def map_allopred_pocket_scores(
 
 
 class AlloPredSolver:
-    """Cross-Paradigm: AlloPred FPocket + ProDy ANM perturbation + SVM-light (Greener & Sternberg 2015)."""
+    """Hybrid H-CM: AlloPred FPocket + ProDy ANM perturbation + SVM-light (Greener & Sternberg 2015)."""
 
     def __init__(
         self,
@@ -411,9 +416,10 @@ class AlloPredSolver:
         self._canonicalize = bool(canonicalize)
         self.metadata = SolverMetadata(
             solver_name="allopred",
-            family="cross_paradigm",
-            paradigm="ml_dl",
-            taxonomy_group="cross_paradigm",
+            family="physics_ml_hybrid",
+            paradigm="hybrid_prior",
+            taxonomy_group="hybrid",
+            hybrid_subtype="H-CM",
             track="B",
             uses_orthosteric_seed=True,
             uses_custom_graph=True,
@@ -993,7 +999,7 @@ class DeepAlloSolver:
         self,
         *,
         canonicalize: bool = True,
-        timeout: float = 600.0,
+        timeout: float = 900.0,
         raw_native_se3_drift: float = 0.011627,
     ) -> None:
         self._canonicalize = bool(canonicalize)
@@ -1001,20 +1007,23 @@ class DeepAlloSolver:
         self.metadata = SolverMetadata(
             solver_name="deepallo",
             family="plm_foundation",
-            paradigm="ml_dl",
-            taxonomy_group="cross_paradigm",
+            paradigm="hybrid_prior",
+            taxonomy_group="hybrid",
+            hybrid_subtype="H-MD",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
-            training_source="ASD_Release_201909_AS_ProtBert_AutoGluon",
+            training_source="ASD2023_ProtBert_BFD_AutoGluon",
             leakage_clean_targets=get_leakage_clean_targets("deepallo"),
             r3_policy="unsupported",
             uses_se3_canonicalization=self._canonicalize,
             raw_native_se3_drift=float(raw_native_se3_drift),
             hyperparameters={
                 "R3_ca_compatible": False,
-                "citation": "Khokhar, Keskin & Gursoy (2025), Bioinformatics 10.1093/bioinformatics/btaf294",
+                "hybrid_composition": "3-way Classical(FPocket) + ML(AutoGluon) + DL(ProtBERT-BFD)",
+                "citation": "Khokhar, Keskin & Gursoy (2025), Bioinformatics 41(6):btaf294, DOI: 10.1093/bioinformatics/btaf294",
+                "training_corpus": "ASD2023 (207 proteins: 165 train / 42 test)",
                 "plm_model_id": "Rostlab/prot_bert_bfd",
                 "mtl_weights": "prot-bert-deepallo-mtl.bin",
                 "automl_model": "WeightedEnsemble_L3",
@@ -1162,16 +1171,16 @@ class IFSiteSolver:
     embeddings across all chains in canonical order and computes the mean predicted
     binding probability across all 40 official LightGBM boosters
     (``.tools/repos/binding-sites/models/lgbm_if1_0..39.pkl``). Canonicalizes input
-    coordinates to guarantee ``<= 1e-6`` SE(3)+permutation invariance, and reconstructs
-    deterministic SE(3)-equivariant virtual ``N/C`` atoms from the Cα trace when
-    backbone ``N`` or ``C`` atoms are absent (R3 Cα-only compatibility).
+    coordinates to guarantee ``<= 1e-6`` SE(3)+permutation invariance. Requires
+    backbone N/CA/C coordinates (``r3_policy="unsupported"``; Tier R3 Cα-only
+    structures are rejected cleanly).
     """
 
     def __init__(
         self,
         *,
         canonicalize: bool = True,
-        timeout: float = 600.0,
+        timeout: float = 900.0,
         raw_native_se3_drift: float = 0.116378,
     ) -> None:
         self._canonicalize = bool(canonicalize)
@@ -1179,8 +1188,9 @@ class IFSiteSolver:
         self.metadata = SolverMetadata(
             solver_name="ifsite",
             family="plm_foundation",
-            paradigm="ml_dl",
-            taxonomy_group="cross_paradigm",
+            paradigm="hybrid_prior",
+            taxonomy_group="hybrid",
+            hybrid_subtype="H-MD",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
@@ -1192,9 +1202,16 @@ class IFSiteSolver:
             raw_native_se3_drift=float(raw_native_se3_drift),
             hyperparameters={
                 "R3_ca_compatible": False,
+                "citation": "Carbery et al. (2024), J. Cheminform. 16:32, DOI: 10.1186/s13321-024-00821-4",
                 "encoder": "esm_if1_gvp4_t16_142M_UR50",
                 "n_lgbm_models": 40,
                 "aggregation": "mean_ensemble_probability",
+                "multi_chain_continuous_adaptation": (
+                    "Disclosed M1-D4 wrapper adaptation: scores all chains in the biological "
+                    "assembly and emits continuous 40-model mean probability (acc/40.0) for "
+                    "evalpipe PR-AUC/AUROC rather than upstream single-chain chains[:1] unanimous "
+                    "40/40 binary intersection + PyMOL 1.5 A point-cloud DBSCAN."
+                ),
                 "canonicalized_for_se3": self._canonicalize,
                 "raw_native_se3_drift": float(raw_native_se3_drift),
                 "checkpoint_sha256": get_model_checkpoint_sha256("ifsite"),
@@ -1263,609 +1280,311 @@ class IFSiteSolver:
 
 
 
-_DEFAULT_COVIB_CACHE_DIR: Path = REPO_ROOT / "outputs" / "cache" / "covib_allatom"
-
 
 # ---------------------------------------------------------------------------
-# 2. COVIB Paper-Faithful (Szalai et al. 2026) — OpenMM Lanczos HVP + ZIG-ZAG + FPocket
+# 5. DeepPocketSolver (H-CD: FPocket + 3D CNN Ranker + 3D U-Net Segmenter)
 # ---------------------------------------------------------------------------
 
-_COVIB_WORKER_SCRIPT = r'''
-import concurrent.futures
+_DEEPPOCKET_WORKER_SCRIPT = r"""
 import json
-import math
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
+import molgrid
 import numpy as np
-import openmm
-from openmm import LangevinMiddleIntegrator, app, unit
-from pdbfixer import PDBFixer
-from scipy.linalg import eigh_tridiagonal
+import prody
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
 
-_SCORE_RE = re.compile(r"HEADER\s+0\s+-\s+Pocket\s+Score\s*:\s*([+-]?\d+(?:\.\d+)?)")
+repo_dir = Path(sys.argv[1])
+class_ckpt_path = Path(sys.argv[2])
+seg_ckpt_path = Path(sys.argv[3])
+pdb_path = Path(sys.argv[4])
+seg_top_k = int(sys.argv[5])
+seg_threshold = float(sys.argv[6])
+mask_dist = float(sys.argv[7])
+out_json = Path(sys.argv[8])
 
+sys.path.insert(0, str(repo_dir))
+from get_centers import get_centers  # noqa: E402
+from model import Model  # noqa: E402
+from segment_pockets import Output_Coordinates, predicted_AA, preprocess_output  # noqa: E402
+from types_and_gninatyper import create_types, gninatype  # noqa: E402
+from unet import Unet  # noqa: E402
 
-def _write_heavy_pdb(heavy_atoms, coords_A: np.ndarray, out_p: Path) -> None:
-    lines = []
-    serial = 1
-    for a in heavy_atoms:
-        r = a.residue
-        ch = (r.chain.id or "A")[:1]
-        try:
-            rseq = int(r.id)
-        except ValueError:
-            rseq = r.index + 1
-        ic = (r.insertionCode or " ")[:1]
-        el = a.element.symbol.upper()[:2]
-        an = a.name.strip()[:4]
-        af = f"{an:<4s}" if (len(an) == 4 or len(el) == 2) else f" {an:<3s}"
-        x, y, z = coords_A[a.index]
-        lines.append(
-            f"ATOM  {serial % 100000:5d} {af} {r.name[:3]:>3s} {ch:1s}{rseq:4d}{ic:1s}   "
-            f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {el:>2s}  "
-        )
-        serial += 1
-    lines.append("END")
-    out_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+prody.confProDy(verbosity="none")
+use_cuda = torch.cuda.is_available()
+device = torch.device("cuda" if use_cuda else "cpu")
+molgrid.set_gpu_enabled(use_cuda)
 
+work_dir = pdb_path.parent
+os.chdir(str(work_dir))
 
-def _zigzag_worker(args):
-    (
-        fixed_pdb_str,
-        pos0_nm,
-        dirs_chunk,
-        conf_ids,
-        work_dir_str,
-        n_zig_steps,
-        step_amp_nm,
-        zag_max_iter,
-        zag_tol_kj_mol_nm,
-        n_threads,
-    ) = args
-    pdb = app.PDBFile(fixed_pdb_str)
-    ff = app.ForceField("amber14-all.xml", "implicit/obc2.xml")
-    system = ff.createSystem(
-        pdb.topology,
-        nonbondedMethod=app.CutoffNonPeriodic,
-        nonbondedCutoff=1.2 * unit.nanometer,
-    )
-    plat = openmm.Platform.getPlatformByName("CPU")
-    integrator = LangevinMiddleIntegrator(
-        300.0 * unit.kelvin, 1.0 / unit.picosecond, 0.002 * unit.picoseconds
-    )
-    sim = app.Simulation(
-        pdb.topology,
-        system,
-        integrator,
-        plat,
-        {"Threads": str(n_threads), "DeterministicForces": "true"},
-    )
-    zag_tol = float(zag_tol_kj_mol_nm) * unit.kilojoule_per_mole / unit.nanometer
+rc = os.system(f"fpocket -f {pdb_path.name} > /dev/null 2>&1")
+fpocket_dir = work_dir / f"{pdb_path.stem}_out" / "pockets"
+pocket_pdbs = sorted(fpocket_dir.glob("pocket*_atm.pdb")) if fpocket_dir.exists() else []
+if rc != 0 or not pocket_pdbs:
+    out_json.write_text(json.dumps({"n_pockets": 0, "pockets": []}), encoding="utf-8")
+    sys.exit(0)
 
-    heavy_atoms = [
-        a for a in pdb.topology.atoms() if a.element is not None and a.element.symbol != "H"
-    ]
-    out_paths = []
-    work_dir = Path(work_dir_str)
-    for c_idx, d_nm in zip(conf_ids, dirs_chunk):
-        cur = pos0_nm.copy()
-        for _ in range(n_zig_steps):
-            cur = cur + step_amp_nm * d_nm
-            sim.context.setPositions(cur * unit.nanometer)
-            sim.minimizeEnergy(tolerance=zag_tol, maxIterations=zag_max_iter)
-            cur = (
-                sim.context.getState(getPositions=True)
-                .getPositions(asNumpy=True)
-                .value_in_unit(unit.nanometer)
-                .astype(np.float64)
-            )
-        cpath = work_dir / f"conf_{c_idx:03d}.pdb"
-        _write_heavy_pdb(heavy_atoms, cur * 10.0, cpath)
-        out_paths.append(str(cpath))
-    return out_paths
+# Compute deterministic pocket barycenters sorted strictly by pocket integer ID
+get_centers(str(fpocket_dir))
+bary_path = fpocket_dir / "bary_centers.txt"
+bary_rows = []
+for raw_line in bary_path.read_text(encoding="utf-8").splitlines():
+    parts = raw_line.strip().split()
+    if len(parts) >= 4:
+        bary_rows.append((int(parts[0]), float(parts[1]), float(parts[2]), float(parts[3])))
+bary_rows.sort(key=lambda r: r[0])
+if not bary_rows:
+    out_json.write_text(json.dumps({"n_pockets": 0, "pockets": []}), encoding="utf-8")
+    sys.exit(0)
 
+bary_path.write_text(
+    "\n".join(f"{pid}\t{x}\t{y}\t{z}" for pid, x, y, z in bary_rows) + "\n",
+    encoding="utf-8",
+)
 
-def main() -> None:
-    pdb_in = Path(sys.argv[1])
-    fpocket_bin = sys.argv[2]
-    n_conf = int(sys.argv[3])
-    n_lanczos_modes = int(sys.argv[4])
-    n_modes = int(sys.argv[5])
-    n_zig_steps = int(sys.argv[6])
-    zag_max_iter = int(sys.argv[7])
-    seed = int(sys.argv[8])
-    work_dir = Path(sys.argv[9])
-    res_map_json = Path(sys.argv[10])
-    out_json = Path(sys.argv[11])
+protein_gninatype = gninatype(str(pdb_path))
+class_types = create_types(str(bary_path), protein_gninatype)
+types_lines = [ln for ln in Path(class_types).read_text(encoding="utf-8").splitlines() if ln.strip()]
+n_pockets = len(types_lines)
 
-    residue_map = json.loads(res_map_json.read_text(encoding="utf-8"))
-    n_res = len(residue_map)
-    lookup = {
-        (str(e["pdb_chain"]), int(e["resseq"]), str(e["icode"])): int(e["idx"])
-        for e in residue_map
-    }
+# Stage 1: Official DeepPocket 3D CNN Classifier (Model + softmax[:, 1])
+class_model = Model().to(device)
+class_ckpt = torch.load(str(class_ckpt_path), map_location=device)
+class_state = class_ckpt["model_state_dict"] if "model_state_dict" in class_ckpt else class_ckpt
+class_model.load_state_dict(class_state)
+class_model.eval()
 
-    def _run_and_parse_fpocket(pdb_path_str: str) -> np.ndarray:
-        pdb_path = Path(pdb_path_str)
-        subprocess.run(
-            [fpocket_bin, "-f", pdb_path.name],
-            cwd=str(pdb_path.parent),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        pockets_dir = pdb_path.parent / f"{pdb_path.stem}_out" / "pockets"
-        p_scores = np.zeros(n_res, dtype=np.float64)
-        if not pockets_dir.exists():
-            return p_scores
-        for pf in sorted(pockets_dir.glob("pocket*_atm.pdb")):
-            txt = pf.read_text(encoding="utf-8", errors="ignore")
-            sm = _SCORE_RE.search(txt)
-            val = float(sm.group(1)) if sm else 0.0
-            if not math.isfinite(val) or val < 0.0:
-                val = 0.0
-            seen = set()
-            for line in txt.splitlines():
-                if not line.startswith("ATOM  ") or len(line) < 27:
-                    continue
-                ch = line[21].strip()
-                try:
-                    rseq = int(line[22:26].strip())
-                except ValueError:
-                    continue
-                ic = line[26].strip()
-                idx = lookup.get((ch, rseq, ic))
-                if idx is None:
-                    idx = lookup.get((ch, rseq, ""))
-                if idx is not None:
-                    seen.add(idx)
-            for idx in seen:
-                if val > p_scores[idx]:
-                    p_scores[idx] = val
-        return p_scores
+batch_size = min(n_pockets, 50)
+ep_cls = molgrid.ExampleProvider(
+    shuffle=False,
+    stratify_receptor=False,
+    labelpos=0,
+    balanced=False,
+    iteration_scheme=molgrid.IterationScheme.LargeEpoch,
+    default_batch_size=batch_size,
+)
+ep_cls.populate(class_types)
+gmaker_cls = molgrid.GridMaker()
+dims_cls = gmaker_cls.grid_dimensions(ep_cls.num_types())
 
-    # 1. Static apo reference pure geometric FPocket Pocket Score (HEADER 0, zero ML)
-    score_apo = _run_and_parse_fpocket(str(pdb_in))
+probs_list = []
+with torch.no_grad():
+    input_tensor = torch.zeros((batch_size,) + dims_cls, dtype=torch.float32, device=device)
+    float_labels = torch.zeros((batch_size, 4), dtype=torch.float32, device=device)
+    for batch in ep_cls:
+        batch.extract_labels(float_labels)
+        centers = float_labels[:, 1:]
+        for b in range(batch_size):
+            center = molgrid.float3(float(centers[b][0]), float(centers[b][1]), float(centers[b][2]))
+            gmaker_cls.forward(center, batch[b].coord_sets[0], input_tensor[b])
+        logits = class_model(input_tensor[:, :14])
+        probs_batch = F.softmax(logits, dim=1)[:, 1].detach().cpu().numpy()
+        probs_list.extend(float(v) for v in probs_batch)
 
-    # 2. Sanitize modified residue atom names (e.g. MSE->MET SE->SD, drop phosphate atoms)
-    san_pdb = work_dir / "sanitized.pdb"
-    san_lines = []
-    for line in pdb_in.read_text(encoding="utf-8", errors="ignore").splitlines():
-        if line.startswith("ATOM  "):
-            aname = line[12:16].strip()
-            rname = line[17:20].strip()
-            if rname == "MET" and aname == "SE":
-                line = line[:12] + " SD " + line[16:76] + " S  "
-            elif aname in ("P", "O1P", "O2P", "O3P", "OP1", "OP2", "OP3"):
-                continue
-        san_lines.append(line)
-    san_pdb.write_text("\n".join(san_lines) + "\n", encoding="utf-8")
+probs = probs_list[:n_pockets]
+ranked_items = sorted(
+    zip(probs, [r[0] for r in bary_rows], types_lines),
+    key=lambda item: (-item[0], item[1]),
+)
 
-    # 3. Build AMBER amber14-all + OBC2 Generalized Born system via PDBFixer + OpenMM
-    fixer = PDBFixer(filename=str(san_pdb))
-    fixer.findMissingResidues()
-    fixer.missingResidues = {}
-    fixer.findNonstandardResidues()
-    fixer.replaceNonstandardResidues()
-    fixer.findMissingAtoms()
-    fixer.addMissingAtoms()
-    fixer.addMissingHydrogens(7.0)
+# Stage 2: Official DeepPocket 3D U-Net Segmenter on top seg_top_k ranked pockets
+seg_types_path = Path(class_types).with_name(Path(class_types).stem + "_ranked.types")
+seg_types_path.write_text("\n".join(item[2] for item in ranked_items) + "\n", encoding="utf-8")
 
-    fixed_pdb = work_dir / "fixed.pdb"
-    with fixed_pdb.open("w", encoding="utf-8") as fh:
-        app.PDBFile.writeFile(fixer.topology, fixer.positions, fh, keepIds=True)
+seg_model = Unet(1, None)
+seg_ckpt = torch.load(str(seg_ckpt_path), map_location=device)
+raw_seg_state = seg_ckpt["model_state_dict"] if "model_state_dict" in seg_ckpt else seg_ckpt
+clean_seg_state = {
+    (k[len("module."):] if k.startswith("module.") else k): v
+    for k, v in raw_seg_state.items()
+}
+seg_model.load_state_dict(clean_seg_state)
+seg_model.to(device)
+seg_model.eval()
 
-    ff = app.ForceField("amber14-all.xml", "implicit/obc2.xml")
-    system = ff.createSystem(
-        fixer.topology,
-        nonbondedMethod=app.CutoffNonPeriodic,
-        nonbondedCutoff=1.2 * unit.nanometer,
-    )
-    n_atoms = system.getNumParticles()
-    masses = np.array(
-        [system.getParticleMass(i).value_in_unit(unit.dalton) for i in range(n_atoms)],
-        dtype=np.float64,
-    )
-    inv_sqrt_m = np.repeat(1.0 / np.sqrt(np.maximum(masses, 1.0)), 3)
-    sqrt_m = np.sqrt(np.maximum(masses, 1.0))
+prot_prody = prody.parsePDB(str(pdb_path))
+ca_chids = prot_prody.getChids()
+ca_resnums = prot_prody.getResnums()
+atom_resindices = prot_prody.getResindices()
+resindex_to_cr = {}
+for idx_a in range(len(atom_resindices)):
+    ri = int(atom_resindices[idx_a])
+    if ri not in resindex_to_cr:
+        resindex_to_cr[ri] = (str(ca_chids[idx_a]).strip(), int(ca_resnums[idx_a]))
 
-    n_cpus = os.cpu_count() or 4
-    plat = openmm.Platform.getPlatformByName("CPU")
-    integrator = LangevinMiddleIntegrator(
-        300.0 * unit.kelvin, 1.0 / unit.picosecond, 0.002 * unit.picoseconds
-    )
-    sim = app.Simulation(
-        fixer.topology,
-        system,
-        integrator,
-        plat,
-        {"Threads": str(min(12, n_cpus)), "DeterministicForces": "true"},
-    )
-    sim.context.setPositions(fixer.positions)
-    sim.minimizeEnergy(
-        tolerance=10.0 * unit.kilojoule_per_mole / unit.nanometer, maxIterations=300
-    )
-    pos0 = (
-        sim.context.getState(getPositions=True)
-        .getPositions(asNumpy=True)
-        .value_in_unit(unit.nanometer)
-        .astype(np.float64)
-    )
-    pos0_flat = pos0.ravel()
+ep_seg = molgrid.ExampleProvider(
+    shuffle=False,
+    stratify_receptor=False,
+    iteration_scheme=molgrid.IterationScheme.LargeEpoch,
+    default_batch_size=1,
+)
+ep_seg.populate(str(seg_types_path))
+gmaker_seg = molgrid.GridMaker(dimension=32.0)
+dims_seg = gmaker_seg.grid_dimensions(ep_seg.num_types())
 
-    # 4. Matrix-free Lanczos all-atom mass-weighted Hessian via central finite-difference HVP
-    com = np.sum(pos0 * masses[:, None], axis=0) / max(float(np.sum(masses)), 1e-12)
-    rel = pos0 - com
-    rb = np.zeros((3 * n_atoms, 6), dtype=np.float64)
-    for k in range(3):
-        rb[k::3, k] = sqrt_m
-    rb[:, 3] = (
-        np.column_stack([np.zeros(n_atoms), -rel[:, 2], rel[:, 1]]) * sqrt_m[:, None]
-    ).ravel()
-    rb[:, 4] = (
-        np.column_stack([rel[:, 2], np.zeros(n_atoms), -rel[:, 0]]) * sqrt_m[:, None]
-    ).ravel()
-    rb[:, 5] = (
-        np.column_stack([-rel[:, 1], rel[:, 0], np.zeros(n_atoms)]) * sqrt_m[:, None]
-    ).ravel()
-    Q_rb, _ = np.linalg.qr(rb)
-
-    eps0 = 5e-4  # nm * sqrt(Da)
-
-    def _hvp(z: np.ndarray) -> np.ndarray:
-        z = z - Q_rb @ (Q_rb.T @ z)
-        zn = float(np.linalg.norm(z))
-        if zn < 1e-14:
-            return np.zeros_like(z)
-        eps_eff = eps0 / zn
-        dz = eps_eff * (inv_sqrt_m * z)
-        sim.context.setPositions((pos0_flat + dz).reshape(n_atoms, 3))
-        f_plus = (
-            sim.context.getState(getForces=True)
-            .getForces(asNumpy=True)
-            .value_in_unit(unit.kilojoule_per_mole / unit.nanometer)
-            .ravel()
-        )
-        sim.context.setPositions((pos0_flat - dz).reshape(n_atoms, 3))
-        f_minus = (
-            sim.context.getState(getForces=True)
-            .getForces(asNumpy=True)
-            .value_in_unit(unit.kilojoule_per_mole / unit.nanometer)
-            .ravel()
-        )
-        hv = inv_sqrt_m * ((f_minus - f_plus) / (2.0 * eps_eff))
-        return hv - Q_rb @ (Q_rb.T @ hv)
-
-    dim = 3 * n_atoms
-    m_target = min(n_lanczos_modes, max(1, dim - 6))
-    k_lanczos = min(max(2 * m_target, 40), dim - 6)
-    V = np.zeros((dim, k_lanczos), dtype=np.float64)
-    alphas = np.zeros(k_lanczos, dtype=np.float64)
-    betas = np.zeros(max(k_lanczos - 1, 1), dtype=np.float64)
-
-    rng = np.random.default_rng(seed)
-    v = rng.normal(size=dim)
-    v -= Q_rb @ (Q_rb.T @ v)
-    v_norm = float(np.linalg.norm(v))
-    v = v / max(v_norm, 1e-12)
-
-    k_actual = k_lanczos
-    for j in range(k_lanczos):
-        V[:, j] = v
-        w = _hvp(v)
-        alphas[j] = float(np.dot(v, w))
-        if j == k_lanczos - 1:
-            break
-        # Full two-pass CGS reorthogonalization
-        w -= V[:, : j + 1] @ (V[:, : j + 1].T @ w)
-        w -= V[:, : j + 1] @ (V[:, : j + 1].T @ w)
-        w -= Q_rb @ (Q_rb.T @ w)
-        b = float(np.linalg.norm(w))
-        betas[j] = b
-        if b < 1e-12:
-            k_actual = j + 1
-            break
-        v = w / b
-
-    if k_actual >= 2:
-        _, evecs_T = eigh_tridiagonal(alphas[:k_actual], betas[: k_actual - 1])
-    else:
-        evecs_T = np.ones((1, 1), dtype=np.float64)
-
-    m_keep = min(m_target, k_actual)
-    modes_mw = V[:, :k_actual] @ evecs_T[:, :m_keep]
-    modes_cart = (modes_mw * inv_sqrt_m[:, None]).T.reshape(m_keep, n_atoms, 3)
-
-    # 5. Select top n_modes most collective all-atom modes by collectivity index kappa_m
-    kappas = np.zeros(m_keep, dtype=np.float64)
-    for m in range(m_keep):
-        flat = modes_cart[m].ravel()
-        nz = np.flatnonzero(np.abs(flat) > 1e-10)
-        if nz.size > 0 and flat[int(nz[0])] < 0.0:
-            modes_cart[m] *= -1.0
-        d2 = np.sum(modes_cart[m] ** 2, axis=1)
-        p = d2 / max(float(np.sum(d2)), 1e-30)
-        p_nz = p[p > 1e-30]
-        kappas[m] = float(np.exp(-np.sum(p_nz * np.log(p_nz))) / max(n_atoms, 1))
-
-    n_sel = min(n_modes, m_keep)
-    top_idx = np.argsort(kappas)[::-1][:n_sel]
-    sel_modes = modes_cart[top_idx]
-
-    heavy_idx = np.array(
-        [a.index for a in fixer.topology.atoms() if a.element is not None and a.element.symbol != "H"],
-        dtype=np.int64,
-    )
-    for m in range(sel_modes.shape[0]):
-        rms = float(np.sqrt(np.mean(np.sum(sel_modes[m, heavy_idx] ** 2, axis=1))))
-        if rms > 1e-12:
-            sel_modes[m] /= rms
-
-    # 6. Random trixer (-1, 0, +1) & mixer (U[-1, 1]) +/- pairs
-    n_pairs = max(1, n_conf // 2)
-    n_trixer = n_pairs // 2
-    n_mixer = n_pairs - n_trixer
-    directions = []
-    for _ in range(n_trixer):
-        c = rng.choice([-1.0, 0.0, 1.0], size=sel_modes.shape[0])
-        if np.all(c == 0.0):
-            c[0] = 1.0
-        d = np.tensordot(c, sel_modes, axes=(0, 0))
-        d /= max(float(np.sqrt(np.mean(np.sum(d[heavy_idx] ** 2, axis=1)))), 1e-12)
-        directions.append(d)
-        directions.append(-d)
-    for _ in range(n_mixer):
-        c = rng.uniform(-1.0, 1.0, size=sel_modes.shape[0])
-        d = np.tensordot(c, sel_modes, axes=(0, 0))
-        d /= max(float(np.sqrt(np.mean(np.sum(d[heavy_idx] ** 2, axis=1)))), 1e-12)
-        directions.append(d)
-        directions.append(-d)
-    directions = directions[:n_conf]
-
-    # 7. TRUE iterative ZIG-ZAG curvilinear flexing (parallelized across CPU cores)
-    zag_tol_kj_mol_nm = 41.84  # 1.0 kcal/(mol*A)
-    step_amp_nm = 0.08  # 0.8 A per zig step (2.4 A total for 3 steps)
-
-    if len(directions) <= 8:
-        conf_paths = _zigzag_worker(
-            (
-                str(fixed_pdb),
-                pos0,
-                directions,
-                list(range(len(directions))),
-                str(work_dir),
-                n_zig_steps,
-                step_amp_nm,
-                zag_max_iter,
-                zag_tol_kj_mol_nm,
-                min(4, n_cpus),
-            )
-        )
-    else:
-        n_workers = min(8, n_cpus, len(directions))
-        threads_per_worker = max(1, min(2, n_cpus // n_workers))
-        chunks = []
-        for w_i in range(n_workers):
-            c_ids = list(range(w_i, len(directions), n_workers))
-            if not c_ids:
-                continue
-            d_chunk = [directions[idx] for idx in c_ids]
-            chunks.append(
-                (
-                    str(fixed_pdb),
-                    pos0,
-                    d_chunk,
-                    c_ids,
-                    str(work_dir),
-                    n_zig_steps,
-                    step_amp_nm,
-                    zag_max_iter,
-                    zag_tol_kj_mol_nm,
-                    threads_per_worker,
-                )
-            )
-        conf_paths = []
-        with concurrent.futures.ProcessPoolExecutor(max_workers=n_workers) as ex:
-            for res_paths in ex.map(_zigzag_worker, chunks):
-                conf_paths.extend(res_paths)
-        conf_paths.sort()
-
-    # 8. Parallel pure-geometric MIT FPocket Pocket Score (HEADER 0) across conformers
-    max_fp_workers = min(12, n_cpus)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_fp_workers) as ex:
-        conf_scores = list(ex.map(_run_and_parse_fpocket, conf_paths))
-
-    score_mat = (
-        np.vstack(conf_scores) if conf_scores else np.zeros((1, n_res), dtype=np.float64)
-    )
-    gain = np.maximum(0.0, score_mat - score_apo[None, :])
-    open_freq = np.mean(score_mat > (score_apo[None, :] + 0.05), axis=0)
-    mean_gain = np.mean(gain, axis=0)
-    scores = 0.4 * open_freq + 0.6 * mean_gain
-
-    out_json.write_text(
-        json.dumps(
-            {
-                "scores": [float(v) for v in scores],
-                "score_apo": [float(v) for v in score_apo],
-                "mean_gain": [float(v) for v in mean_gain],
-                "open_freq": [float(v) for v in open_freq],
-                "n_conformers": len(conf_paths),
-                "n_atoms": n_atoms,
-                "n_lanczos_modes": m_keep,
-                "top_kappa_max": float(np.max(kappas[top_idx])) if top_idx.size else 0.0,
-            }
-        ),
-        encoding="utf-8",
-    )
+segmented_map = {}
+if seg_top_k > 0:
+    with torch.no_grad():
+        seg_input = torch.zeros((1,) + dims_seg, dtype=torch.float32, device=device)
+        seg_labels = torch.zeros((1, 4), dtype=torch.float32, device=device)
+        for rank_idx, batch in enumerate(ep_seg):
+            if rank_idx >= min(seg_top_k, len(ranked_items)):
+                break
+            pid = ranked_items[rank_idx][1]
+            batch.extract_labels(seg_labels)
+            c0 = seg_labels[0, 1:]
+            center = molgrid.float3(float(c0[0]), float(c0[1]), float(c0[2]))
+            gmaker_seg.forward(center, batch[0].coord_sets[0], seg_input[0])
+            mask_pred = seg_model(seg_input[:, :14]).detach().cpu()
+            mask_bin = preprocess_output(mask_pred[0], seg_threshold)
+            pred_coords = Output_Coordinates(mask_bin, center)
+            if pred_coords is not None and len(pred_coords) > 0:
+                pred_aa = predicted_AA(pred_coords, prot_prody, mask_dist)
+                seg_res = sorted({resindex_to_cr[int(ri)] for ri in pred_aa if int(ri) in resindex_to_cr})
+                segmented_map[pid] = [[ch, rs] for ch, rs in seg_res]
+            else:
+                segmented_map[pid] = []
 
 
-if __name__ == "__main__":
-    main()
-'''
-
-
-def _run_covib_r3_ca_anm_fallback(
-    structure: CleanedStructure,
-    *,
-    n_conformers: int = 60,
-    n_modes: int = 20,
-    seed: int = 42,
-) -> np.ndarray:
-    """Automatic Cα ANM collective normal-mode random mixer flexing fallback for Tier R3.
-
-    Zero side-chain reconstruction: flexes Cα coordinates along low-frequency
-    collective ANM modes and measures transient local Cα cavity dilation
-    (positive decrease in local 10 Å neighbor packing + increase in mean k-NN
-    distance relative to the static apo Cα structure).
-    """
-    n = len(structure.residues)
-    if n < 4:
-        return np.zeros(n, dtype=np.float64)
-
-    canon = canonicalize_se3_structure(structure)
-    keys = [r.key for r in canon.residues]
-    order, inv_order = canonical_permutation(keys)
-    ca = np.asarray(canon.ca_coords[order], dtype=np.float64)
-
-    diff = ca[:, None, :] - ca[None, :, :]
-    dist2 = np.sum(diff * diff, axis=-1)
-    mask = (dist2 > 1e-6) & (dist2 <= 15.0**2)
-    H = np.zeros((3 * n, 3 * n), dtype=np.float64)
-    ii, jj = np.where(mask)
-    for i, j in zip(ii, jj):
-        if j <= i:
+def _parse_fpocket_res(pid: int) -> list[list[object]]:
+    pfile = fpocket_dir / f"pocket{pid}_atm.pdb"
+    if not pfile.exists():
+        return []
+    seen = set()
+    for line in pfile.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not line.startswith("ATOM  ") or len(line) < 27:
             continue
-        v = diff[i, j]
-        block = -np.outer(v, v) / dist2[i, j]
-        H[3 * i : 3 * i + 3, 3 * j : 3 * j + 3] = block
-        H[3 * j : 3 * j + 3, 3 * i : 3 * i + 3] = block
-        H[3 * i : 3 * i + 3, 3 * i : 3 * i + 3] -= block
-        H[3 * j : 3 * j + 3, 3 * j : 3 * j + 3] -= block
-
-    hi = min(6 + n_modes - 1, 3 * n - 1)
-    if hi < 6:
-        return np.zeros(n, dtype=np.float64)
-
-    evals, evecs = eigh(H, subset_by_index=[6, hi])
-    for m_i in range(evecs.shape[1]):
-        col = evecs[:, m_i]
-        nz = np.flatnonzero(np.abs(col) > 1e-8)
-        if nz.size > 0 and col[int(nz[0])] < 0.0:
-            evecs[:, m_i] = -col
-    modes = evecs.T.reshape(-1, n, 3)
-    weights = 1.0 / np.sqrt(np.maximum(evals, 1e-6))
-    weights /= max(float(np.linalg.norm(weights)), 1e-12)
-
-    d_apo = np.sqrt(np.maximum(dist2, 0.0))
-    # Smooth Cα packing density (10 Å sigmoid) avoids discontinuous step jumps under 1e-15 FP noise
-    off_diag = ~np.eye(n, dtype=bool)
-    nbrs_apo = np.sum(np.where(off_diag, 1.0 / (1.0 + np.exp(np.clip((d_apo - 10.0) / 0.5, -40.0, 40.0))), 0.0), axis=1)
-    k_nn = min(6, n - 1)
-    knn_apo = np.mean(np.sort(d_apo, axis=1)[:, 1 : k_nn + 1], axis=1)
-
-    rng = np.random.default_rng(seed)
-    dilation_acc = np.zeros(n, dtype=np.float64)
-    for _ in range(n_conformers):
-        coeffs = rng.normal(size=modes.shape[0]) * weights
-        disp = np.tensordot(coeffs, modes, axes=(0, 0))
-        rms = float(np.sqrt(np.mean(np.sum(disp**2, axis=1))))
-        amp = float(rng.uniform(1.5, 3.0))
-        if rms > 1e-8:
-            disp = disp * (amp / rms)
-        ca_c = ca + disp
-        diff_c = ca_c[:, None, :] - ca_c[None, :, :]
-        d_c = np.sqrt(np.maximum(np.sum(diff_c * diff_c, axis=-1), 0.0))
-        nbrs_c = np.sum(np.where(off_diag, 1.0 / (1.0 + np.exp(np.clip((d_c - 10.0) / 0.5, -40.0, 40.0))), 0.0), axis=1)
-        knn_c = np.mean(np.sort(d_c, axis=1)[:, 1 : k_nn + 1], axis=1)
-        packing_drop = np.maximum(0.0, (nbrs_apo - nbrs_c) / np.maximum(nbrs_apo, 1.0))
-        knn_open = np.maximum(0.0, (knn_c - knn_apo) / np.maximum(knn_apo, 1.0))
-        dilation_acc += 0.5 * packing_drop + 0.5 * knn_open
-
-    scores_canon = dilation_acc / float(n_conformers)
-    return scores_canon[inv_order]
+        ch = line[21].strip()
+        try:
+            rs = int(line[22:26].strip())
+        except ValueError:
+            continue
+        seen.add((ch, rs))
+    return [[ch, rs] for ch, rs in sorted(seen)]
 
 
-class COVIBPaperFaithfulSolver:
-    """Quarantined post-mortem open-source all-atom COVIB pipeline (Szalai et al. 2026).
+pockets_out = []
+for rank_pos, (prob, pid, _tline) in enumerate(ranked_items, start=1):
+    pockets_out.append(
+        {
+            "rank": rank_pos,
+            "pocket_id": int(pid),
+            "probability": float(prob),
+            "segmented_residues": segmented_map.get(int(pid), []),
+            "fpocket_residues": _parse_fpocket_res(int(pid)),
+        }
+    )
 
-    Computes ``M=150`` lowest non-trivial all-atom mass-weighted normal modes via
-    matrix-free Lanczos central finite-difference Hessian-vector products in
-    OpenMM (``amber14-all`` + ``implicit/obc2`` GB), selects the top 20 most
-    collective modes by collectivity index ``kappa_m``, generates 100 conformers
-    (25 trixer + 25 mixer +/- pairs) via iterative ZIG-ZAG curvilinear flexing
-    (alternating displacement + OpenMM local minimization to gradient norm
-    < 1 kcal/mol/A), and scores differential cryptic pocket opening with
-    ``FPocket Pocket Score`` (``HEADER 0``, Le Guilloux 2009 supervised PLS).
-    Quarantined out of the pure-classical registry (see ``NR-005``).
+out_json.write_text(
+    json.dumps({"n_pockets": len(pockets_out), "pockets": pockets_out}),
+    encoding="utf-8",
+)
+"""
+
+
+def parse_deeppocket_payload(
+    payload: dict[str, Any],
+    residue_map: list[dict[str, Any]],
+    n_residues: int,
+) -> np.ndarray:
+    """Convert DeepPocket CNN+U-Net JSON output into finite per-residue scores.
+
+    For each candidate pocket, assigns its 3D CNN probability to its U-Net segmented
+    residues (when non-empty), falling back to its FPocket lining residues otherwise,
+    taking the maximum score per residue across all pockets.
     """
+    scores = np.zeros(n_residues, dtype=np.float64)
+    pockets = payload.get("pockets") or []
+    if not pockets:
+        return scores
+
+    lookup = build_pdb_residue_lookup(residue_map)
+    for item in pockets:
+        prob = float(item.get("probability", 0.0))
+        if not math.isfinite(prob) or prob <= 0.0:
+            continue
+        res_list = item.get("segmented_residues") or item.get("fpocket_residues") or []
+        for entry in res_list:
+            if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+                continue
+            ch = str(entry[0]).strip()
+            try:
+                rs = int(entry[1])
+            except (TypeError, ValueError):
+                continue
+            orig_idx = lookup.get((ch, rs, ""))
+            if orig_idx is not None and prob > scores[orig_idx]:
+                scores[orig_idx] = prob
+
+    return np.where(np.isfinite(scores), scores, 0.0)
+
+
+def _default_remote_root() -> Path:
+    env_root = os.environ.get("ALLOSTERY_REMOTE_ROOT")
+    if env_root:
+        return Path(env_root).expanduser()
+    return Path.home() / "allosteric-sites-remote"
+
+
+class DeepPocketSolver:
+    """Official ``devalab/DeepPocket`` Hybrid ``H-CD`` solver (Aggarwal et al., *JCIM* 2021)."""
 
     def __init__(
         self,
         *,
-        n_conformers: int = 100,
-        n_lanczos_modes: int = 150,
-        n_modes: int = 20,
-        n_zig_steps: int = 3,
-        min_iterations: int = 20,
-        cache_dir: Path | None = _DEFAULT_COVIB_CACHE_DIR,
-        python_bin: Path | None = None,
-        fpocket_bin: Path | None = None,
+        docker_image: str | None = None,
+        repo_dir: Path | None = None,
+        checkpoints_dir: Path | None = None,
+        seg_top_k: int = 5,
+        seg_threshold: float = 0.5,
+        mask_dist: float = 3.5,
+        canonicalize: bool = True,
         timeout_sec: float = 900.0,
     ) -> None:
-        self._n_conformers = int(n_conformers)
-        self._n_lanczos_modes = int(n_lanczos_modes)
-        self._n_modes = int(n_modes)
-        self._n_zig_steps = int(n_zig_steps)
-        self._min_iterations = int(min_iterations)
-        self._cache_dir = cache_dir
-        self._python_bin = python_bin
-        self._fpocket_bin = fpocket_bin
+        self._docker_image = docker_image or os.environ.get(
+            "DEEPPOCKET_DOCKER_IMAGE", "allostery/deeppocket:py310"
+        )
+        remote_root = _default_remote_root()
+        self._repo_dir = repo_dir or (remote_root / "tools" / "DeepPocket")
+        self._checkpoints_dir = checkpoints_dir or (remote_root / "checkpoints" / "deeppocket")
+        self._seg_top_k = int(seg_top_k)
+        self._seg_threshold = float(seg_threshold)
+        self._mask_dist = float(mask_dist)
+        self._canonicalize = bool(canonicalize)
         self._timeout_sec = float(timeout_sec)
         self.metadata = SolverMetadata(
-            solver_name="covib_allatom_zigzag_fpocket",
-            family="percolation_modes",
+            solver_name="deeppocket",
+            family="geometry_dl_hybrid",
             paradigm="hybrid_prior",
-            taxonomy_group="cross_paradigm",
+            taxonomy_group="hybrid",
+            hybrid_subtype="H-CD",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
+            training_source="scPDB_v2017_DeepPocket_CNN_UNet",
+            leakage_clean_targets=get_leakage_clean_targets("deeppocket"),
             r3_policy="unsupported",
-            uses_se3_canonicalization=True,
+            uses_se3_canonicalization=self._canonicalize,
             hyperparameters={
-                "status": "quarantined_deprecated_cf01_cf02",
-                "quarantine_reason": "Unconverged OpenMM Lanczos (CF-02) + FPocket HEADER 0 supervised PLS (CF-01); quarantined out of pure-classical registry (see NR-005).",
-                "pipeline_provenance": "OpenMM_amber14all_OBC2_GB_Lanczos_HVP + ZIG_ZAG + FPocket_MIT_PocketScore",
-                "force_field": "AMBER_amber14all_OBC2_GB",
-                "uses_force_field": True,
-                "emits_connectivity_matrix": False,
-                "fpocket_score_field": "HEADER 0 - Pocket Score (Le Guilloux 2009 supervised PLS)",
-                "n_lanczos_modes": self._n_lanczos_modes,
-                "n_collective_modes": self._n_modes,
-                "n_conformers": self._n_conformers,
-                "superposition": "25_trixer_plus_25_mixer_plus_minus_pairs",
-                "n_zig_steps": self._n_zig_steps,
-                "zig_step_A": 0.8,
-                "zag_grad_tol_kcal_mol_A": 1.0,
-                "zag_max_iterations": self._min_iterations,
-                "r3_fallback": "disabled_quarantined",
+                "tool": "devalab/DeepPocket (FPocket 4.2.5 + 3D CNN ranker + 3D U-Net segmenter)",
+                "citation": "Aggarwal et al. (2021), J. Chem. Inf. Model. 62(21):5069-5079, DOI: 10.1021/acs.jcim.1c00799",
+                "checkpoint_source": "Zenodo 10.5281/zenodo.13833813 (official unmodified fold-1 CNN + seg0 U-Net)",
+                "seg_top_k": self._seg_top_k,
+                "seg_threshold": self._seg_threshold,
+                "mask_dist_A": self._mask_dist,
+                "docker_image": self._docker_image,
+                "canonicalized_for_se3": self._canonicalize,
+                "checkpoint_sha256": get_model_checkpoint_sha256("deeppocket"),
+                "r3_compatible": False,
             },
-            version="0.3.0",
-        )
-
-    def _cache_path(self, structure: CleanedStructure, seed: int) -> Path | None:
-        if self._cache_dir is None:
-            return None
-        coord_hash = structure_coord_hash(structure)
-        pdb_tag = (structure.pdb_id or "apo").lower()
-        return (
-            self._cache_dir
-            / f"{pdb_tag}_{coord_hash}_s{seed}_m{self._n_lanczos_modes}_c{self._n_conformers}.json"
+            version="0.1.0",
         )
 
     def solve(
@@ -1876,77 +1595,75 @@ class COVIBPaperFaithfulSolver:
         *,
         seed: int = 42,
     ) -> SolverOutput:
-        del graph, orthosteric_keys
+        del graph, orthosteric_keys, seed
         t0 = time.perf_counter()
         n = len(structure.residues)
-        keys = [r.key for r in structure.residues]
-
-        if structure.resolution_tier == ResolutionTier.R3:
-            scores = _run_covib_r3_ca_anm_fallback(
-                structure,
-                n_conformers=self._n_conformers,
-                n_modes=self._n_modes,
-                seed=seed,
-            )
-            scores = np.where(np.isfinite(scores), scores, 0.0)
-            return SolverOutput(
-                target_id=structure.pdb_id,
-                residue_keys=keys,
-                residue_scores=[float(v) for v in scores],
-                connectivity_matrix=None,
-                metadata=self.metadata,
-                runtime_sec=time.perf_counter() - t0,
+        if n == 0:
+            raise ValueError("DeepPocketSolver requires a non-empty CleanedStructure.")
+        max_atoms = max((len(atoms) for atoms in structure.heavy_atoms_by_idx), default=0)
+        if structure.resolution_tier == ResolutionTier.R3 or max_atoms <= 1:
+            raise RuntimeError(
+                "DeepPocketSolver requires all-atom heavy coordinates (Tier R1/R2); "
+                "Tier R3 C-alpha-only structures are unsupported."
             )
 
-        # Check deterministic SE(3)+permutation-invariant cache
-        cpath = self._cache_path(structure, seed)
-        if cpath is not None and cpath.exists():
-            try:
-                cached = json.loads(cpath.read_text(encoding="utf-8"))
-                score_by_key = dict(zip(cached["residue_keys"], cached["scores"]))
-                if len(score_by_key) == n and all(k in score_by_key for k in keys):
-                    scores = np.asarray([float(score_by_key[k]) for k in keys], dtype=np.float64)
-                    return SolverOutput(
-                        target_id=structure.pdb_id,
-                        residue_keys=keys,
-                        residue_scores=[float(v) for v in scores],
-                        connectivity_matrix=None,
-                        metadata=self.metadata,
-                        runtime_sec=time.perf_counter() - t0,
-                    )
-            except (OSError, KeyError, ValueError, TypeError):
-                pass
+        class_ckpt = self._checkpoints_dir / "first_model_fold1_best_test_auc_85001.pth.tar"
+        seg_ckpt = self._checkpoints_dir / "seg0_best_test_IOU_91.pth.tar"
+        if not self._repo_dir.exists() or not class_ckpt.exists() or not seg_ckpt.exists():
+            raise FileNotFoundError(
+                f"DeepPocket repo/checkpoints not found ({self._repo_dir}, {self._checkpoints_dir}). "
+                "Run on Linux/lab-pro6000 with provisioned allostery/deeppocket:py310 runtime."
+            )
+        docker_bin = shutil.which("docker")
+        if docker_bin is None:
+            raise FileNotFoundError("docker executable not found; DeepPocket requires allostery/deeppocket:py310.")
 
-        py_exe = self._python_bin if self._python_bin is not None else biophys_python_path()
-        fp_exe = self._fpocket_bin if self._fpocket_bin is not None else resolve_tool("fpocket")
+        work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        gid = os.getgid() if hasattr(os, "getgid") else 0
 
-        canon = canonicalize_se3_structure(structure)
-        with tempfile.TemporaryDirectory(prefix="covib_") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="deeppocket_") as tmpdir:
             tmp = Path(tmpdir)
-            worker_script = tmp / "covib_worker.py"
-            worker_script.write_text(_COVIB_WORKER_SCRIPT, encoding="utf-8")
-            pdb_path = tmp / "apo.pdb"
-            res_map_path = tmp / "res_map.json"
-            out_json = tmp / "covib_out.json"
-            residue_map = write_cleaned_pdb(canon, pdb_path)
-            res_map_path.write_text(json.dumps(residue_map), encoding="utf-8")
+            pdb_path = tmp / "target.pdb"
+            worker_py = tmp / "run_deeppocket.py"
+            out_json = tmp / "deeppocket_out.json"
+            residue_map = write_sequential_cleaned_pdb(work_struct, pdb_path)
+            worker_py.write_text(_DEEPPOCKET_WORKER_SCRIPT, encoding="utf-8")
 
+            cmd = [
+                docker_bin,
+                "run",
+                "--rm",
+                "--user",
+                f"{uid}:{gid}",
+                "-e",
+                "HOME=/tmp",
+                "-e",
+                "OMP_NUM_THREADS=1",
+                "-e",
+                "OPENBLAS_NUM_THREADS=1",
+                "-v",
+                f"{tmp}:/work",
+                "-v",
+                f"{self._repo_dir}:/opt/deeppocket:ro",
+                "-v",
+                f"{self._checkpoints_dir}:/opt/checkpoints:ro",
+                "-w",
+                "/work",
+                self._docker_image,
+                "python",
+                "/work/run_deeppocket.py",
+                "/opt/deeppocket",
+                "/opt/checkpoints/first_model_fold1_best_test_auc_85001.pth.tar",
+                "/opt/checkpoints/seg0_best_test_IOU_91.pth.tar",
+                "/work/target.pdb",
+                str(self._seg_top_k),
+                str(self._seg_threshold),
+                str(self._mask_dist),
+                "/work/deeppocket_out.json",
+            ]
             proc = subprocess.run(
-                [
-                    str(py_exe),
-                    str(worker_script),
-                    str(pdb_path),
-                    str(fp_exe),
-                    str(self._n_conformers),
-                    str(self._n_lanczos_modes),
-                    str(self._n_modes),
-                    str(self._n_zig_steps),
-                    str(self._min_iterations),
-                    str(seed),
-                    str(tmp),
-                    str(res_map_path),
-                    str(out_json),
-                ],
+                cmd,
                 cwd=str(tmp),
                 capture_output=True,
                 text=True,
@@ -1955,56 +1672,491 @@ class COVIBPaperFaithfulSolver:
             )
             if proc.returncode != 0 or not out_json.exists():
                 raise RuntimeError(
-                    f"COVIB worker failed (exit {proc.returncode}) on {structure.pdb_id}: "
-                    f"{(proc.stderr or proc.stdout).strip()[:500]}"
+                    f"DeepPocket Docker worker failed (exit {proc.returncode}) on {structure.pdb_id}: "
+                    f"{(proc.stderr or proc.stdout).strip()[-800:]}"
                 )
             payload = json.loads(out_json.read_text(encoding="utf-8"))
-            scores = np.asarray(payload["scores"], dtype=np.float64)
 
-        scores = np.where(np.isfinite(scores), scores, 0.0)
-        if cpath is not None:
-            cpath.parent.mkdir(parents=True, exist_ok=True)
-            cpath.write_text(
-                json.dumps(
-                    {
-                        "pdb_id": structure.pdb_id,
-                        "seed": seed,
-                        "n_lanczos_modes": self._n_lanczos_modes,
-                        "n_conformers": self._n_conformers,
-                        "residue_keys": keys,
-                        "scores": [float(v) for v in scores],
-                    }
-                ),
-                encoding="utf-8",
-            )
-
+        scores = parse_deeppocket_payload(payload, residue_map, n)
         return SolverOutput(
             target_id=structure.pdb_id,
-            residue_keys=keys,
+            residue_keys=[r.key for r in structure.residues],
             residue_scores=[float(v) for v in scores],
             connectivity_matrix=None,
             metadata=self.metadata,
-            runtime_sec=time.perf_counter() - t0,
+            runtime_sec=max(0.0, time.perf_counter() - t0),
         )
 
 
-# Backwards-compatible alias while downstream registry migrates to COVIBPaperFaithfulSolver
-COVIBOpenSolver = COVIBPaperFaithfulSolver
+# ---------------------------------------------------------------------------
+# 6. MEFAlloSiteSolver (H-MD 3-way: FPocket + SeqDesc + 12 AutoGluon 0.6.2)
+# ---------------------------------------------------------------------------
 
+_MEF_ALLOSITE_WORKER_SCRIPT = r"""
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+warnings.filterwarnings("ignore")
+
+mef_repo = Path(sys.argv[1])
+mathfeature_repo = Path(sys.argv[2])
+pdb_path = Path(sys.argv[3])
+use_det_vol = sys.argv[4] == "1"
+out_json = Path(sys.argv[5])
+
+sys.path.insert(0, str(mef_repo))
+from autogluon.tabular import TabularPredictor  # noqa: E402
+from uti import prepare_biopython, prepare_pybiomed  # noqa: E402
+from uti.extract_fpocket_feature import extract_pocket_number, parse_pocket_values  # noqa: E402
+
+work_dir = pdb_path.parent
+os.chdir(str(work_dir))
+
+# Step 1: Run fpocket 4.0 inside container
+rc = os.system(f"fpocket -f {pdb_path.name} > /dev/null 2>&1")
+out_dir = work_dir / f"{pdb_path.stem}_out"
+pockets_dir = out_dir / "pockets"
+info_path = out_dir / f"{pdb_path.stem}_info.txt"
+pocket_pdbs = sorted(pockets_dir.glob("pocket*_atm.pdb")) if pockets_dir.exists() else []
+if rc != 0 or not pocket_pdbs or not info_path.exists():
+    out_json.write_text(json.dumps({"n_pockets": 0, "pockets": []}), encoding="utf-8")
+    sys.exit(0)
+
+
+def _det_volume_from_pqr(pqr_path: Path) -> float:
+    centers = []
+    radii = []
+    for line in pqr_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not line.startswith("ATOM") or len(line) < 55:
+            continue
+        parts = line.split()
+        if not parts:
+            continue
+        try:
+            x = float(line[30:38])
+            y = float(line[38:46])
+            z = float(line[46:54])
+            r = max(0.0, float(parts[-1]) - 1.60)
+        except ValueError:
+            continue
+        centers.append((x, y, z))
+        radii.append(r)
+    if not centers:
+        return 0.0
+    c_arr = np.asarray(centers, dtype=np.float64)
+    r_arr = np.asarray(radii, dtype=np.float64)
+    order = np.lexsort((r_arr, c_arr[:, 2], c_arr[:, 1], c_arr[:, 0]))
+    c_arr = c_arr[order]
+    r_arr = r_arr[order]
+    lo = np.min(c_arr - r_arr[:, None], axis=0)
+    hi = np.max(c_arr + r_arr[:, None], axis=0)
+    box_vol = float(np.prod(hi - lo))
+    if not math.isfinite(box_vol) or box_vol <= 0.0:
+        return 0.0
+    rng = np.random.RandomState(42)
+    pts = rng.uniform(lo, hi, size=(50000, 3))
+    inside = np.zeros(50000, dtype=bool)
+    r2 = r_arr * r_arr
+    for i in range(len(r_arr)):
+        inside |= np.sum((pts - c_arr[i]) ** 2, axis=1) <= r2[i]
+    return round(box_vol * float(np.mean(inside)), 3)
+
+
+# Step 2: Parse FPocket 19 features and replace MC Volume with deterministic alpha-sphere volume
+raw_fp = parse_pocket_values(str(info_path))
+prot_id = "TARGET"
+fixed_root = work_dir / "fix_pockets"
+fixed_dir = fixed_root / f"{prot_id}_fixed"
+fixed_dir.mkdir(parents=True, exist_ok=True)
+
+fp_rows = []
+pocket_residues_map = {}
+pocket_nums = []
+for pfile in pocket_pdbs:
+    pnum = extract_pocket_number(str(pfile))
+    if pnum is None:
+        continue
+    pocket_nums.append(int(pnum))
+    shutil.copy2(str(pfile), str(fixed_dir / f"pocket{pnum}_atm_fixed.pdb"))
+
+    seen_res = set()
+    for line in pfile.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not line.startswith("ATOM  ") or len(line) < 27:
+            continue
+        ch = line[21].strip()
+        try:
+            rs = int(line[22:26].strip())
+        except ValueError:
+            continue
+        seen_res.add((ch, rs))
+    pocket_residues_map[int(pnum)] = [[ch, rs] for ch, rs in sorted(seen_res)]
+
+    vals = dict(raw_fp.get(str(pnum), {}))
+    row = {"protein_pocket": f"{prot_id}_{pnum}"}
+    for k, v in vals.items():
+        try:
+            row[k] = float(v)
+        except (TypeError, ValueError):
+            row[k] = np.nan
+    if use_det_vol:
+        pqr_path = pockets_dir / f"pocket{pnum}_vert.pqr"
+        if pqr_path.exists():
+            row["Volume"] = _det_volume_from_pqr(pqr_path)
+    fp_rows.append(row)
+
+pocket_nums = sorted(set(pocket_nums))
+fpocket_df = pd.DataFrame(fp_rows)
+
+# Step 3: Official MEF-AlloSite Biopython + PyBioMed descriptors
+biopython_df = prepare_biopython.biopython_descriptor(
+    protein_list=[prot_id],
+    fixed_pocket_path=str(fixed_root),
+).reset_index()
+qso_df = prepare_pybiomed.get_pybiomed_features_QSOSW_QSOgrant(
+    fixed_pocket_path=str(fixed_root),
+    protein_list=[prot_id],
+).reset_index()
+cdt_df = prepare_pybiomed.get_cdt(
+    fixed_pocket_path=str(fixed_root),
+    protein_list=[prot_id],
+).reset_index()
+aa_df = prepare_pybiomed.get_aacomposition(
+    fixed_pocket_path=str(fixed_root),
+    protein_list=[prot_id],
+).reset_index()
+ct_df = prepare_pybiomed.get_conjointtriad(
+    fixed_pocket_path=str(fixed_root),
+    protein_list=[prot_id],
+).reset_index()
+
+os.chdir(str(work_dir))
+
+# Optional MathFeature K-gap descriptors (full 9,461-column parity when present)
+math_df = None
+kgap_script = mathfeature_repo / "methods" / "Kgap.py"
+if kgap_script.exists():
+    fasta_path = work_dir / "pockets.fasta"
+    fasta_lines = []
+    for pnum in pocket_nums:
+        pfile = fixed_dir / f"pocket{pnum}_atm_fixed.pdb"
+        seq = prepare_biopython.sequnce_from_PDBParser(str(pfile))
+        if len(seq) > 1:
+            fasta_lines.append(f">{prot_id}_{pnum}\n{seq}\n")
+    if fasta_lines:
+        fasta_path.write_text("".join(fasta_lines), encoding="utf-8")
+        mf_csv = work_dir / "math_feature.csv"
+        subprocess.run(
+            [
+                sys.executable,
+                str(kgap_script),
+                "-i",
+                str(fasta_path),
+                "-l",
+                "protein",
+                "-k",
+                "1",
+                "-bef",
+                "1",
+                "-aft",
+                "1",
+                "-seq",
+                "3",
+                "-o",
+                str(mf_csv),
+            ],
+            cwd=str(work_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if mf_csv.exists() and mf_csv.stat().st_size > 0:
+            mf_raw = pd.read_csv(str(mf_csv))
+            if "nameseq" in mf_raw.columns:
+                mf_raw = mf_raw.rename(columns={"nameseq": "protein_pocket"})
+                if "label" in mf_raw.columns:
+                    mf_raw = mf_raw.drop(columns=["label"])
+                math_df = mf_raw
+
+merged_df = fpocket_df
+for df_part in (biopython_df, qso_df, cdt_df, aa_df, ct_df, math_df):
+    if df_part is not None and "protein_pocket" in df_part.columns:
+        merged_df = pd.merge(merged_df, df_part, on="protein_pocket", how="left")
+
+# Sort rows deterministically by pocket_id
+merged_df["_pnum"] = merged_df["protein_pocket"].apply(lambda s: int(str(s).split("_")[-1]))
+merged_df = merged_df.sort_values("_pnum").reset_index(drop=True)
+
+# Exact 4 MEF-AlloSite feature subsets from official 7-Make_predictions.py
+FEATURE_SETS = {
+    "gradient_boruta": [
+        "Druggability Score", "Number of Alpha Spheres", "Apolar SASA",
+        "biopython.csvcharge_at_pH", "_SecondaryStrD1100",
+    ],
+    "random_boruta": [
+        "Score", "Druggability Score", "Number of Alpha Spheres", "Total SASA",
+        "Polar SASA", "Apolar SASA", "Volume", "Mean local hydrophobic density",
+        "Apolar alpha sphere proportion", "Hydrophobicity score", "Charge score",
+        "Proportion of polar atoms", "Alpha sphere density",
+        "Cent. of mass - Alpha Sphere max dist", "biopython.csvmw",
+        "biopython.csvcharge_at_pH", "QSOSW35", "QSOSW37", "QSOgrant37",
+        "_SecondaryStrC2", "_PolarityC1",
+    ],
+    "adaboosting": [
+        "Score", "Number of Alpha Spheres", "Mean alpha sphere radius",
+        "Druggability Score", "biopython.csvaromaticty", "biopython.csvisoelectric_point",
+    ],
+    "gradient_boosting": [
+        "Number of Alpha Spheres", "biopython.csvmw", "Druggability Score",
+        "QSOgrant34", "Score", "QSOgrant23", "Mean local hydrophobic density",
+        "QSOgrant35", "QSOSW17", "QSOSW23", "QSOgrant17", "Volume", "QSOSW35",
+        "GG", "_SecondaryStrD1075", "QR", "biopython.csvcharge_at_pH",
+        "Flexibility", "biopython.csvaromaticty", "Mean alpha sphere radius",
+        "biopython.csvinstability",
+    ],
+}
+
+# Step 4: Score with all 12 official MEF-AlloSite AutoGluon 0.6.2 models (3 repeats x 4 feature sets)
+models_root = mef_repo / "AutogluonModels"
+repeat_probs = []
+for rep in range(3):
+    rep_preds = []
+    for fname, cols in FEATURE_SETS.items():
+        mdir = models_root / f"provided_{rep}_{fname}"
+        predictor = TabularPredictor.load(str(mdir))
+        sub_df = merged_df.reindex(columns=cols)
+        proba = predictor.predict_proba(sub_df)
+        pos_col = 1 if 1 in proba.columns else proba.columns[-1]
+        rep_preds.append(np.asarray(proba[pos_col].to_numpy(dtype=float), dtype=np.float64))
+    repeat_probs.append(np.mean(rep_preds, axis=0))
+
+mean_probs = np.mean(repeat_probs, axis=0)
+
+pockets_out = []
+for row_i, pnum in enumerate(merged_df["_pnum"].tolist()):
+    prob = float(mean_probs[row_i])
+    if not math.isfinite(prob):
+        prob = 0.0
+    pockets_out.append(
+        {
+            "pocket_id": int(pnum),
+            "probability": prob,
+            "residues": pocket_residues_map.get(int(pnum), []),
+        }
+    )
+
+pockets_out.sort(key=lambda item: (-item["probability"], item["pocket_id"]))
+out_json.write_text(
+    json.dumps({"n_pockets": len(pockets_out), "pockets": pockets_out}),
+    encoding="utf-8",
+)
+"""
+
+
+def parse_mef_allosite_payload(
+    payload: dict[str, Any],
+    residue_map: list[dict[str, Any]],
+    n_residues: int,
+) -> np.ndarray:
+    """Convert MEF-AlloSite JSON output into finite per-residue probabilities."""
+    scores = np.zeros(n_residues, dtype=np.float64)
+    pockets = payload.get("pockets") or []
+    if not pockets:
+        return scores
+
+    lookup = build_pdb_residue_lookup(residue_map)
+    for item in pockets:
+        prob = float(item.get("probability", 0.0))
+        if not math.isfinite(prob) or prob <= 0.0:
+            continue
+        for entry in item.get("residues") or []:
+            if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+                continue
+            ch = str(entry[0]).strip()
+            try:
+                rs = int(entry[1])
+            except (TypeError, ValueError):
+                continue
+            orig_idx = lookup.get((ch, rs, ""))
+            if orig_idx is not None and prob > scores[orig_idx]:
+                scores[orig_idx] = prob
+
+    return np.where(np.isfinite(scores), scores, 0.0)
+
+
+class MEFAlloSiteSolver:
+    """Official ``yauz3/MEF-AlloSite`` Hybrid ``H-MD`` 3-way AutoGluon solver (Ugurlu et al. 2024)."""
+
+    def __init__(
+        self,
+        *,
+        docker_image: str | None = None,
+        repo_dir: Path | None = None,
+        mathfeature_dir: Path | None = None,
+        canonicalize: bool = True,
+        timeout_sec: float = 900.0,
+    ) -> None:
+        self._docker_image = docker_image or os.environ.get(
+            "MEF_ALLOSITE_DOCKER_IMAGE", "allostery/mef-allosite:py37"
+        )
+        remote_root = _default_remote_root()
+        self._repo_dir = repo_dir or (remote_root / "tools" / "MEF-AlloSite")
+        self._mathfeature_dir = mathfeature_dir or (remote_root / "tools" / "MathFeature")
+        self._canonicalize = bool(canonicalize)
+        self._timeout_sec = float(timeout_sec)
+        self.metadata = SolverMetadata(
+            solver_name="mef_allosite",
+            family="automl_feature_hybrid",
+            paradigm="hybrid_prior",
+            taxonomy_group="hybrid",
+            hybrid_subtype="H-MD",
+            track="B",
+            uses_orthosteric_seed=False,
+            uses_custom_graph=True,
+            uses_external_ml=True,
+            training_source="ASD_Huang90_FPocket_SeqDesc_AutoGluon_0_6_2",
+            leakage_clean_targets=get_leakage_clean_targets("mef_allosite"),
+            r3_policy="unsupported",
+            uses_se3_canonicalization=self._canonicalize,
+            hyperparameters={
+                "tool": "yauz3/MEF-AlloSite (FPocket 4.0 + Biopython/PyBioMed/MathFeature + 12 AutoGluon 0.6.2 models)",
+                "hybrid_composition": "3-way Classical(FPocket) + ML(GBDT/RF/ET/KNN) + DL(NeuralNetFastAI/NeuralNetTorch)",
+                "citation": "Ugurlu, McDonald & He (2024), J. Cheminform. 16:124, DOI: 10.1186/s13321-024-00882-5",
+                "n_ensemble_models": 12,
+                "feature_subsets": ["gradient_boruta", "random_boruta", "adaboosting", "gradient_boosting"],
+                "repeats": 3,
+                "docker_image": self._docker_image,
+                "deterministic_alpha_sphere_volume": self._canonicalize,
+                "canonicalized_for_se3": self._canonicalize,
+                "checkpoint_sha256": get_model_checkpoint_sha256("mef_allosite"),
+                "r3_compatible": False,
+            },
+            version="0.1.0",
+        )
+
+    def solve(
+        self,
+        structure: CleanedStructure,
+        graph: GraphBundle,
+        orthosteric_keys: Sequence[str],
+        *,
+        seed: int = 42,
+    ) -> SolverOutput:
+        del graph, orthosteric_keys, seed
+        t0 = time.perf_counter()
+        n = len(structure.residues)
+        if n == 0:
+            raise ValueError("MEFAlloSiteSolver requires a non-empty CleanedStructure.")
+        max_atoms = max((len(atoms) for atoms in structure.heavy_atoms_by_idx), default=0)
+        if structure.resolution_tier == ResolutionTier.R3 or max_atoms <= 1:
+            raise RuntimeError(
+                "MEFAlloSiteSolver requires all-atom heavy coordinates for FPocket (Tier R1/R2); "
+                "Tier R3 C-alpha-only structures are unsupported."
+            )
+
+        if not (self._repo_dir / "AutogluonModels").exists():
+            raise FileNotFoundError(
+                f"MEF-AlloSite repo/checkpoints not found at {self._repo_dir}. "
+                "Run on Linux/lab-pro6000 with provisioned allostery/mef-allosite:py37 Docker image."
+            )
+        docker_bin = shutil.which("docker")
+        if docker_bin is None:
+            raise FileNotFoundError(
+                "docker executable not found; MEF-AlloSite requires allostery/mef-allosite:py37."
+            )
+
+        work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        gid = os.getgid() if hasattr(os, "getgid") else 0
+
+        with tempfile.TemporaryDirectory(prefix="mef_allosite_") as tmpdir:
+            tmp = Path(tmpdir)
+            pdb_path = tmp / "target.pdb"
+            worker_py = tmp / "run_mef_allosite.py"
+            out_json = tmp / "mef_allosite_out.json"
+            residue_map = write_sequential_cleaned_pdb(work_struct, pdb_path)
+            worker_py.write_text(_MEF_ALLOSITE_WORKER_SCRIPT, encoding="utf-8")
+
+            cmd = [
+                docker_bin,
+                "run",
+                "--rm",
+                "--user",
+                f"{uid}:{gid}",
+                "-e",
+                "HOME=/tmp",
+                "-e",
+                "OMP_NUM_THREADS=1",
+                "-e",
+                "OPENBLAS_NUM_THREADS=1",
+                "-v",
+                f"{tmp}:/work",
+                "-v",
+                f"{self._repo_dir}:/opt/mef:ro",
+            ]
+            if self._mathfeature_dir.exists():
+                cmd.extend(["-v", f"{self._mathfeature_dir}:/opt/mathfeature:ro"])
+            cmd.extend(
+                [
+                    "-w",
+                    "/work",
+                    self._docker_image,
+                    "python",
+                    "/work/run_mef_allosite.py",
+                    "/opt/mef",
+                    "/opt/mathfeature",
+                    "/work/target.pdb",
+                    "1" if self._canonicalize else "0",
+                    "/work/mef_allosite_out.json",
+                ]
+            )
+            proc = subprocess.run(
+                cmd,
+                cwd=str(tmp),
+                capture_output=True,
+                text=True,
+                timeout=self._timeout_sec,
+                check=False,
+            )
+            if proc.returncode != 0 or not out_json.exists():
+                raise RuntimeError(
+                    f"MEF-AlloSite Docker worker failed (exit {proc.returncode}) on {structure.pdb_id}: "
+                    f"{(proc.stderr or proc.stdout).strip()[-800:]}"
+                )
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+
+        scores = parse_mef_allosite_payload(payload, residue_map, n)
+        return SolverOutput(
+            target_id=structure.pdb_id,
+            residue_keys=[r.key for r in structure.residues],
+            residue_scores=[float(v) for v in scores],
+            connectivity_matrix=None,
+            metadata=self.metadata,
+            runtime_sec=max(0.0, time.perf_counter() - t0),
+        )
 
 
 __all__ = [
-    "_DEFAULT_COVIB_CACHE_DIR",
     "AlloPredSolver",
-    "COVIBOpenSolver",
-    "COVIBPaperFaithfulSolver",
     "DeepAlloSolver",
+    "DeepPocketSolver",
     "IFSiteSolver",
-    "_run_covib_r3_ca_anm_fallback",
+    "MEFAlloSiteSolver",
     "build_backbone_coords_per_chain",
     "deterministic_fpocket_volume",
     "map_allopred_pocket_scores",
+    "parse_deeppocket_payload",
     "parse_fpocket_19_features",
     "parse_fpocket_pocket_residues",
+    "parse_mef_allosite_payload",
     "project_pocket_scores_to_residues",
 ]

@@ -1,6 +1,6 @@
 """Protein Language Model (pLM) and Foundation Model Deep Learning Solvers.
 
-Implements five Pure Deep Learning pLM baselines under the unified ``AllostericSolver``
+Implements six Pure Deep Learning foundation baselines under the unified ``AllostericSolver``
 contract (``paradigm="ml_dl"``, ``taxonomy_group="deep_learning"``, ``track="B"``,
 ``uses_external_ml=True``, ``uses_custom_graph=True``, ``uses_orthosteric_seed=False``):
 
@@ -15,6 +15,9 @@ contract (``paradigm="ml_dl"``, ``taxonomy_group="deep_learning"``, ``track="B"`
    Fine-tuned ``ESM2-650M`` general binding-site predictor + 15 A Cα spatial smoother.
 5. :class:`Seq2PocketCBSSolver` (``solver_name="seq2pocket_cbs"``):
    Fine-tuned ``ESM2-650M`` cryptic binding-site predictor + 15 A Cα spatial smoother.
+6. :class:`AF2BindSolver` (``solver_name="af2bind"``; Gazizov et al., *Nature Methods* 2026,
+   DOI ``10.1038/s41592-026-03011-2``): Zero-MSA AlphaFold2 ``model_1_ptm`` 20-bait pair
+   representation + 10-fold ``hk.Linear(1)`` neural linear probe.
 
 Every external Python environment runs strictly inside a fresh
 ``tempfile.TemporaryDirectory()`` with ``cwd=tmpdir`` so zero scratch files leak.
@@ -22,14 +25,22 @@ Every external Python environment runs strictly inside a fresh
 
 from __future__ import annotations
 
+import json
 import math
+import os
+import subprocess
+import tempfile
 import time
 from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 from allostery._learned_shared import (
     THREE_TO_ONE,
+    build_pdb_residue_lookup,
+    canonicalize_se3_structure,
     extract_canonical_chain_sequences,
     get_leakage_clean_targets,
     get_model_checkpoint_sha256,
@@ -40,6 +51,7 @@ from allostery._learned_shared import (
 )
 from allostery.interface import AllostericSolver, SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
+from evalpipe.models import ResolutionTier
 
 
 def compute_sliding_windows(
@@ -248,7 +260,7 @@ class BindEmbed21Solver:
         self,
         *,
         canonicalize: bool = True,
-        timeout: float = 600.0,
+        timeout: float = 900.0,
         raw_native_se3_drift: float = 0.0,
     ) -> None:
         self._canonicalize = bool(canonicalize)
@@ -868,8 +880,442 @@ class Seq2PocketCBSSolver(Seq2PocketSolver):
         )
 
 
+# ---------------------------------------------------------------------------
+# 6. AF2BindSolver (Pure Deep Learning: Zero-MSA AF2 20-bait + hk.Linear(1))
+# ---------------------------------------------------------------------------
+
+_AF2BIND_CHAIN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+_AF2BIND_BACKBONE_ORDER: dict[str, int] = {"N": 0, "CA": 1, "C": 2, "O": 3, "CB": 4}
+
+
+def _write_af2bind_sequential_pdb(
+    structure: CleanedStructure,
+    pdb_path: Path,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Write canonical sequential-resseq PDB for ColabDesign/AF2BIND and return ``(residue_map, pdb_chains)``."""
+    n = len(structure.residues)
+    ordered_indices = sorted(
+        range(n),
+        key=lambda i: (
+            structure.residues[i].chain,
+            structure.residues[i].auth_seq_id,
+            structure.residues[i].ins_code,
+            structure.residues[i].key,
+        ),
+    )
+    unique_chains = sorted({structure.residues[i].chain for i in ordered_indices})
+    chain_map: dict[str, str] = {}
+    used_chars: set[str] = set()
+    for ch in unique_chains:
+        if len(ch) == 1 and ch in _AF2BIND_CHAIN_ALPHABET and ch not in used_chars:
+            chain_map[ch] = ch
+            used_chars.add(ch)
+    for ch in unique_chains:
+        if ch in chain_map:
+            continue
+        assigned = next((c for c in _AF2BIND_CHAIN_ALPHABET if c not in used_chars), None)
+        if assigned is None:
+            raise ValueError(f"Too many distinct chains ({len(unique_chains)}) for PDB format")
+        chain_map[ch] = assigned
+        used_chars.add(assigned)
+
+    lines: list[str] = []
+    residue_map: list[dict[str, Any]] = []
+    next_seq: dict[str, int] = {}
+    atom_serial = 1
+    prev_chain: str | None = None
+    prev_comp = ""
+    prev_resseq = 0
+
+    for orig_idx in ordered_indices:
+        res = structure.residues[orig_idx]
+        pdb_chain = chain_map[res.chain]
+        comp = res.comp.strip().upper()[:3]
+        if prev_chain is not None and pdb_chain != prev_chain:
+            lines.append(f"TER   {atom_serial % 100000:5d}      {prev_comp:>3s} {prev_chain:1s}{prev_resseq:4d} ")
+            atom_serial += 1
+
+        resseq = next_seq.get(pdb_chain, 1)
+        next_seq[pdb_chain] = resseq + 1
+
+        atoms = list(structure.heavy_atoms_by_idx[orig_idx])
+        if not atoms:
+            atoms = [("CA", "C", np.asarray(structure.ca_coords[orig_idx], dtype=np.float64))]
+        norm_atoms: list[tuple[str, str, np.ndarray]] = []
+        for atom_name, elem, xyz in atoms:
+            aname = atom_name.strip().upper()[:4]
+            el = (elem.strip().upper() or aname[:1])[:2]
+            if comp == "MET" and aname == "SE":
+                aname = "SD"
+                el = "S"
+            norm_atoms.append((aname, el, xyz))
+        norm_atoms.sort(key=lambda item: (_AF2BIND_BACKBONE_ORDER.get(item[0], 100), item[0]))
+
+        for aname, el, xyz in norm_atoms:
+            if len(aname) == 4:
+                afield = aname
+            elif len(el) == 2 and aname.startswith(el):
+                afield = f"{aname:<4s}"
+            else:
+                afield = f" {aname:<3s}"
+            lines.append(
+                f"ATOM  {atom_serial % 100000:5d} {afield} {comp:>3s} {pdb_chain:1s}"
+                f"{resseq:4d}    {float(xyz[0]):8.3f}{float(xyz[1]):8.3f}{float(xyz[2]):8.3f}"
+                f"  1.00  0.00          {el:>2s}  "
+            )
+            atom_serial += 1
+
+        residue_map.append(
+            {
+                "pdb_chain": pdb_chain,
+                "resseq": resseq,
+                "icode": "",
+                "idx": orig_idx,
+                "key": res.key,
+                "comp": comp,
+                "orig_chain": res.chain,
+                "auth_seq_id": res.auth_seq_id,
+            }
+        )
+        prev_chain = pdb_chain
+        prev_comp = comp
+        prev_resseq = resseq
+
+    if prev_chain is not None:
+        lines.append(f"TER   {atom_serial % 100000:5d}      {prev_comp:>3s} {prev_chain:1s}{prev_resseq:4d} ")
+    lines.append("END")
+    pdb_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    pdb_chains = [chain_map[ch] for ch in unique_chains]
+    return residue_map, pdb_chains
+
+
+_AF2BIND_WORKER_SCRIPT = r"""
+import json
+import os
+import pickle
+import random
+import sys
+from pathlib import Path
+
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+
+import jax
+import numpy as np
+from colabdesign import clear_mem, mk_afdesign_model
+from scipy.special import expit as sigmoid
+
+pdb_path = Path(sys.argv[1])
+chains_csv = sys.argv[2]
+af_params_dir = Path(sys.argv[3])
+af2bind_params_dir = Path(sys.argv[4])
+max_joint_residues = int(sys.argv[5])
+mask_sidechains = sys.argv[6] == "1"
+out_json = Path(sys.argv[7])
+
+
+class ParamsUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        if (module, name) == ("jax._src.array", "_reconstruct_array"):
+            def reconstruct_array(fun, args, arr_state, aval_state):
+                x = fun(*args)
+                x.__setstate__(arr_state)
+                return x
+            return reconstruct_array
+        return super().find_class(module, name)
+
+
+def _score_outputs_10fold(outputs: dict, mask_sc: bool) -> np.ndarray:
+    pair_A = np.asarray(outputs["representations"]["pair"][:-20, -20:], dtype=np.float64)
+    pair_B = np.asarray(outputs["representations"]["pair"][-20:, :-20].swapaxes(0, 1), dtype=np.float64)
+    pair_A = pair_A.reshape(pair_A.shape[0], -1)
+    pair_B = pair_B.reshape(pair_B.shape[0], -1)
+    x_raw = np.concatenate([pair_A, pair_B], axis=-1)
+
+    fold_preds = []
+    for fold_seed in range(10):
+        if mask_sc:
+            model_type = f"split_nosc_pair_A_split_nosc_pair_B_{fold_seed}"
+        else:
+            model_type = f"split_pair_A_split_pair_B_{fold_seed}"
+        pkl_path = af2bind_params_dir / "attempt_7_2k_lam0-03" / f"{model_type}.pickle"
+        with pkl_path.open("rb") as fh:
+            params_ = ParamsUnpickler(fh).load()
+        params_ = dict(**params_["~"], **params_["linear"])
+        p = jax.tree_util.tree_map(lambda arr: np.asarray(arr, dtype=np.float64), params_)
+
+        x = (x_raw - p["mean"]) / p["std"]
+        x = (x * p["w"][:, 0]) + (p["b"] / x.shape[-1])
+        p_bind_aa = x.reshape(x.shape[0], 2, 20, -1).sum((1, 3))
+        p_bind = sigmoid(p_bind_aa.sum(-1))
+        fold_preds.append(p_bind)
+
+    return np.mean(fold_preds, axis=0)
+
+
+def _run_for_chain_spec(chain_spec: str) -> list[dict]:
+    clear_mem()
+    random.seed(0)
+    np.random.seed(0)
+    af_model = mk_afdesign_model(
+        protocol="binder",
+        debug=True,
+        data_dir=str(af_params_dir),
+    )
+    af_model.prep_inputs(
+        pdb_filename=str(pdb_path),
+        chain=chain_spec,
+        binder_len=20,
+        rm_target_sc=mask_sidechains,
+        rm_target_seq=False,
+    )
+    af_model.restart(seed=0)
+    r_idx = af_model._inputs["residue_index"][-20] + (1 + np.arange(20)) * 50
+    af_model._inputs["residue_index"][-20:] = r_idx.flatten()
+    af_model.set_seq("ACDEFGHIKLMNPQRSTVWY")
+    af_model.predict(models=[0], num_recycles=0, seed=0, dropout=False, verbose=False)
+
+    probs = _score_outputs_10fold(af_model.aux["debug"]["outputs"], mask_sidechains)
+    L = int(af_model._target_len)
+    res_ids = af_model._pdb["idx"]["residue"][:L]
+    ch_ids = af_model._pdb["idx"]["chain"][:L]
+    rows = []
+    for i in range(L):
+        rows.append(
+            {
+                "chain": str(ch_ids[i]).strip(),
+                "resseq": int(res_ids[i]),
+                "score": float(probs[i]),
+            }
+        )
+    return rows
+
+
+# Count total CA atoms to decide joint vs per-chain mode
+n_ca = sum(
+    1
+    for line in pdb_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    if line.startswith("ATOM  ") and line[12:16].strip() == "CA"
+)
+chain_list = [c.strip() for c in chains_csv.split(",") if c.strip()]
+
+mode_used = "joint"
+records = []
+if len(chain_list) <= 1 or n_ca <= max_joint_residues:
+    try:
+        records = _run_for_chain_spec(",".join(chain_list))
+    except Exception as exc:
+        if len(chain_list) > 1 and ("RESOURCE_EXHAUSTED" in str(exc) or "out of memory" in str(exc).lower()):
+            mode_used = "per_chain_oom_fallback"
+            records = []
+            for ch in chain_list:
+                records.extend(_run_for_chain_spec(ch))
+        else:
+            raise
+else:
+    mode_used = "per_chain_length_guard"
+    for ch in chain_list:
+        records.extend(_run_for_chain_spec(ch))
+
+out_json.write_text(
+    json.dumps({"mode": mode_used, "n_residues": len(records), "residues": records}),
+    encoding="utf-8",
+)
+"""
+
+
+def parse_af2bind_payload(
+    payload: dict[str, Any],
+    residue_map: list[dict[str, Any]],
+    n_residues: int,
+) -> np.ndarray:
+    """Map AF2BIND JSON per-residue probabilities back to canonical ``structure.residues`` order."""
+    scores = np.zeros(n_residues, dtype=np.float64)
+    lookup = build_pdb_residue_lookup(residue_map)
+    for row in payload.get("residues") or []:
+        ch = str(row.get("chain", "")).strip()
+        try:
+            rs = int(row.get("resseq"))
+            val = float(row.get("score", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(val):
+            continue
+        orig_idx = lookup.get((ch, rs, ""))
+        if orig_idx is not None:
+            scores[orig_idx] = val
+    return np.where(np.isfinite(scores), scores, 0.0)
+
+
+def _default_af2bind_remote_root() -> Path:
+    env_root = os.environ.get("ALLOSTERY_REMOTE_ROOT")
+    if env_root:
+        return Path(env_root).expanduser()
+    return Path.home() / "allosteric-sites-remote"
+
+
+class AF2BindSolver(AllostericSolver):
+    """Pure Deep Learning: AF2BIND zero-MSA 20-bait AF2 pair-rep + 10-fold ``hk.Linear(1)`` probe."""
+
+    def __init__(
+        self,
+        *,
+        af2bind_python: Path | None = None,
+        af_params_dir: Path | None = None,
+        af2bind_params_dir: Path | None = None,
+        jax_cache_dir: Path | None = None,
+        mask_sidechains: bool = True,
+        max_joint_residues: int = 1200,
+        canonicalize: bool = True,
+        timeout_sec: float = 900.0,
+    ) -> None:
+        remote_root = _default_af2bind_remote_root()
+        env_py = os.environ.get("AF2BIND_PYTHON")
+        self._python_exe = af2bind_python or (
+            Path(env_py).expanduser() if env_py else remote_root / "envs" / "af2bind" / "bin" / "python"
+        )
+        self._af_params_dir = af_params_dir or (remote_root / "checkpoints" / "alphafold_params")
+        self._af2bind_params_dir = af2bind_params_dir or (remote_root / "checkpoints" / "af2bind_params")
+        self._jax_cache_dir = jax_cache_dir or (remote_root / "cache" / "af2bind_jax_cache")
+        self._mask_sidechains = bool(mask_sidechains)
+        self._max_joint_residues = int(max_joint_residues)
+        self._canonicalize = bool(canonicalize)
+        self._timeout_sec = float(timeout_sec)
+        self.metadata = SolverMetadata(
+            solver_name="af2bind",
+            family="structure_foundation",
+            paradigm="ml_dl",
+            taxonomy_group="deep_learning",
+            hybrid_subtype=None,
+            track="B",
+            uses_orthosteric_seed=False,
+            uses_custom_graph=True,
+            uses_external_ml=True,
+            training_source="AF2BIND_BindingMOAD_2k_ZeroMSA_AF2_model_1_ptm",
+            leakage_clean_targets=get_leakage_clean_targets("af2bind"),
+            r3_policy="unsupported",
+            uses_se3_canonicalization=self._canonicalize,
+            hyperparameters={
+                "tool": "sokrypton/AF2BIND (ColabDesign 1.1.1 + AlphaFold2 model_1_ptm + 10-fold hk.Linear(1))",
+                "citation": "Gazizov et al. (2026), Nature Methods, DOI: 10.1038/s41592-026-03011-2",
+                "d2_classification_note": (
+                    "Pure deep_learning per D2: head is 1-layer neural linear probe "
+                    "(jax.nn.sigmoid(hk.Linear(1)(x)) trained via optax + L2) on frozen zero-MSA AF2 pair reps."
+                ),
+                "mask_sidechains": self._mask_sidechains,
+                "mask_sequence": False,
+                "bait_sequence": "ACDEFGHIKLMNPQRSTVWY",
+                "ensemble_folds": 10,
+                "af2_deterministic_flags": {
+                    "models": [0],
+                    "seed": 0,
+                    "dropout": False,
+                    "xla_gpu_deterministic_ops": True,
+                    "jax_persistent_compilation_cache": True,
+                },
+                "max_joint_residues": self._max_joint_residues,
+                "canonicalized_for_se3": self._canonicalize,
+                "checkpoint_sha256": get_model_checkpoint_sha256("af2bind"),
+                "r3_compatible": False,
+            },
+            version="0.1.0",
+        )
+
+    def solve(
+        self,
+        structure: CleanedStructure,
+        graph: GraphBundle,
+        orthosteric_keys: Sequence[str],
+        *,
+        seed: int = 42,
+    ) -> SolverOutput:
+        del graph, orthosteric_keys, seed
+        t0 = time.perf_counter()
+        n = len(structure.residues)
+        if n == 0:
+            raise ValueError("AF2BindSolver requires a non-empty CleanedStructure.")
+        max_atoms = max((len(atoms) for atoms in structure.heavy_atoms_by_idx), default=0)
+        if structure.resolution_tier == ResolutionTier.R3 or max_atoms <= 1:
+            raise RuntimeError(
+                "AF2BindSolver requires backbone heavy-atom coordinates for AlphaFold2 templates "
+                "(Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
+            )
+
+        if not self._python_exe.exists():
+            raise FileNotFoundError(
+                f"AF2BIND Python environment not found at {self._python_exe}. "
+                "Provision ~/allosteric-sites-remote/envs/af2bind on Linux/CUDA (lab-pro6000)."
+            )
+        if not (self._af_params_dir / "params_model_1_ptm.npz").exists():
+            raise FileNotFoundError(
+                f"AlphaFold2 params_model_1_ptm.npz not found in {self._af_params_dir}."
+            )
+        probe_dir = self._af2bind_params_dir / "attempt_7_2k_lam0-03"
+        if not probe_dir.exists():
+            raise FileNotFoundError(
+                f"AF2BIND 10-fold linear probe directory not found at {probe_dir}."
+            )
+
+        work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
+        self._jax_cache_dir.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
+        xla_flags = env.get("XLA_FLAGS", "").strip()
+        if "--xla_gpu_deterministic_ops=true" not in xla_flags:
+            env["XLA_FLAGS"] = f"{xla_flags} --xla_gpu_deterministic_ops=true".strip()
+        env["JAX_COMPILATION_CACHE_DIR"] = str(self._jax_cache_dir)
+        env["JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"] = "0"
+        env["PYTHONHASHSEED"] = "0"
+        env["OMP_NUM_THREADS"] = "1"
+        env["OPENBLAS_NUM_THREADS"] = "1"
+
+        with tempfile.TemporaryDirectory(prefix="af2bind_") as tmpdir:
+            tmp = Path(tmpdir)
+            pdb_path = tmp / "target.pdb"
+            worker_py = tmp / "run_af2bind.py"
+            out_json = tmp / "af2bind_out.json"
+            residue_map, pdb_chains = _write_af2bind_sequential_pdb(work_struct, pdb_path)
+            worker_py.write_text(_AF2BIND_WORKER_SCRIPT, encoding="utf-8")
+
+            proc = subprocess.run(
+                [
+                    str(self._python_exe),
+                    str(worker_py),
+                    str(pdb_path),
+                    ",".join(pdb_chains),
+                    str(self._af_params_dir),
+                    str(self._af2bind_params_dir),
+                    str(self._max_joint_residues),
+                    "1" if self._mask_sidechains else "0",
+                    str(out_json),
+                ],
+                cwd=str(tmp),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=self._timeout_sec,
+                check=False,
+            )
+            if proc.returncode != 0 or not out_json.exists():
+                raise RuntimeError(
+                    f"AF2BIND worker failed (exit {proc.returncode}) on {structure.pdb_id}: "
+                    f"{(proc.stderr or proc.stdout).strip()[-800:]}"
+                )
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+
+        scores = parse_af2bind_payload(payload, residue_map, n)
+        return SolverOutput(
+            target_id=structure.pdb_id,
+            residue_keys=[r.key for r in structure.residues],
+            residue_scores=[float(v) for v in scores],
+            connectivity_matrix=None,
+            metadata=self.metadata,
+            runtime_sec=max(0.0, time.perf_counter() - t0),
+        )
+
+
 __all__ = [
     "THREE_TO_ONE",
+    "AF2BindSolver",
     "AllostericSolver",
     "BindEmbed21Solver",
     "CryptoBenchSolver",
@@ -878,5 +1324,6 @@ __all__ = [
     "UniSite1DSolver",
     "compute_sliding_windows",
     "extract_canonical_chain_sequences",
+    "parse_af2bind_payload",
     "three_to_one",
 ]

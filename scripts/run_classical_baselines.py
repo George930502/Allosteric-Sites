@@ -1,10 +1,14 @@
-"""Classical Physics Baselines benchmark runner on v1.0 tier1_dev (n=25) & aux_rigid_negatives (n=14).
+"""Classical Physics Baselines benchmark runner on v1.1 tier1_dev (n=25) & aux_rigid_negatives (n=14).
 
-Executes all 30 classical baseline solvers (2 sanity controls + 11 Track A + 17 Track B
-Pure Classical, including ``fpocket_volume``, ``binding_leverage_stress``, and
-``gnm_transfer_entropy``) strictly on locked ``v1.0`` ``tier1_dev`` with certified
-``evalpipe`` 0.3.0 / Protocol v3.2 (``seed=42``, ``beta=0.5``, ``mode="full"``,
-``verify_invariance=True``, ``timeout_sec=900.0``).
+Executes all 28 classical baseline solvers (2 sanity controls + 11 Track A + 15 Track B
+Pure Classical; ``bio3d_nma_cna`` moved to Hybrid ``H-CC`` [M1-D5]) strictly on locked ``v1.1``
+``tier1_dev`` with certified ``evalpipe`` 0.4.0 / Protocol v3.3 (``seed=42``,
+``beta=0.5``, ``mode="full"``, ``verify_invariance=True``, ``timeout_sec=900.0``).
+
+Uses native ``evalpipe.runner.evaluate_specificity`` (Within-Protein ``Z_spatial`` for
+unseeded + ``N/A`` primary & pseudo-seed diagnostic for seeded solvers) and passes both
+within-paradigm ``holm_family_size`` and ``global_holm_family_size=50`` on all
+``compare_runs`` calls.
 
 Writes bulky raw evaluation reports strictly to gitignored ``outputs/benchmarks/classical/``
 (NEVER to ``experiments/runs/``) and distills compact ``<= 250 KB`` summary, comparison,
@@ -36,7 +40,7 @@ from allostery.classical import (
 )
 from allostery.classical._shared import degrade_structure_to_r3
 from evalpipe.compare import compare_runs
-from evalpipe.contract import EvaluationRunReport, SolverOutput
+from evalpipe.contract import EvaluationRunReport, SolverOutput, SpecificityReport
 from evalpipe.hygiene import load_and_clean_structure
 from evalpipe.runner import (
     HARNESS_VERSION,
@@ -45,6 +49,7 @@ from evalpipe.runner import (
     _load_and_verify_tier_manifest,
     _summarize_records,
     evaluate_solver,
+    evaluate_specificity,
     load_solver,
 )
 
@@ -54,6 +59,7 @@ RIGID_NEG_TIER = "aux_rigid_negatives"
 DEFAULT_SEED = 42
 DEFAULT_BETA = 0.5
 DEFAULT_TIMEOUT_SEC = 900.0
+GLOBAL_HOLM_FAMILY_SIZE = 50  # 26 Classical + 3 Trad ML + 13 Pure DL + 8 Hybrid
 
 RAW_OUT_DIR = REPO_ROOT / "outputs" / "benchmarks" / "classical"
 RAW_RUNS_DIR = RAW_OUT_DIR / "runs"
@@ -137,7 +143,7 @@ def _evaluate_one_solver(
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     skip_existing: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate a single solver on v1.0 tier1_dev (mode='full', verify_invariance=True)."""
+    """Evaluate a single solver on v1.1 tier1_dev (mode='full', verify_invariance=True)."""
     full_path = _full_report_path(solver_name)
     full_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -278,6 +284,7 @@ def run_comparisons(seed: int = DEFAULT_SEED) -> dict[str, Any]:
         baseline_path=_full_report_path("random_noise"),
         candidate_paths=[_full_report_path(name) for name in CLASSICAL_TRACK_A_SOLVERS],
         holm_family_size=len(CLASSICAL_TRACK_A_SOLVERS),
+        global_holm_family_size=GLOBAL_HOLM_FAMILY_SIZE,
         out_md=RAW_OUT_DIR / "track_a_vs_random.md",
         out_json=RAW_OUT_DIR / "track_a_vs_random.json",
         seed=seed,
@@ -288,27 +295,30 @@ def run_comparisons(seed: int = DEFAULT_SEED) -> dict[str, Any]:
         baseline_path=_full_report_path("naive_proximity"),
         candidate_paths=[_full_report_path(name) for name in CLASSICAL_TRACK_A_SOLVERS],
         holm_family_size=len(CLASSICAL_TRACK_A_SOLVERS),
+        global_holm_family_size=GLOBAL_HOLM_FAMILY_SIZE,
         out_md=RAW_OUT_DIR / "track_a_vs_proximity.md",
         out_json=RAW_OUT_DIR / "track_a_vs_proximity.json",
         seed=seed,
     )
 
-    # Family 3: Track B Pure Classical (m=16 non-anchor) vs fpocket_volume
+    # Family 3: Track B Pure Classical (m=14 non-anchor) vs fpocket_volume
     tb_non_anchor = [s for s in CLASSICAL_TRACK_B_SOLVERS if s != "fpocket_volume"]
     comp_tb_fpvol = compare_runs(
         baseline_path=_full_report_path("fpocket_volume"),
         candidate_paths=[_full_report_path(name) for name in tb_non_anchor],
         holm_family_size=len(tb_non_anchor),
+        global_holm_family_size=GLOBAL_HOLM_FAMILY_SIZE,
         out_md=RAW_OUT_DIR / "track_b_vs_fpocket_volume.md",
         out_json=RAW_OUT_DIR / "track_b_vs_fpocket_volume.json",
         seed=seed,
     )
 
-    # Family 4: Track B Pure Classical (m=17) vs random_noise
+    # Family 4: Track B Pure Classical (m=15) vs random_noise
     comp_tb_rand = compare_runs(
         baseline_path=_full_report_path("random_noise"),
         candidate_paths=[_full_report_path(name) for name in CLASSICAL_TRACK_B_SOLVERS],
         holm_family_size=len(CLASSICAL_TRACK_B_SOLVERS),
+        global_holm_family_size=GLOBAL_HOLM_FAMILY_SIZE,
         out_md=RAW_OUT_DIR / "track_b_vs_random.md",
         out_json=RAW_OUT_DIR / "track_b_vs_random.json",
         seed=seed,
@@ -325,6 +335,7 @@ def run_comparisons(seed: int = DEFAULT_SEED) -> dict[str, Any]:
             baseline_path=raw_path,
             candidate_paths=[det_path],
             holm_family_size=len(CLASSICAL_DETRENDED_PAIRS),
+            global_holm_family_size=GLOBAL_HOLM_FAMILY_SIZE,
             seed=seed,
         )
         pair_comp = comp_rep.comparisons[0]
@@ -386,6 +397,9 @@ def run_comparisons(seed: int = DEFAULT_SEED) -> dict[str, Any]:
                     "baseline_solver": c.baseline_name,
                     "n_paired_targets": c.n_paired_targets,
                     "n_family_tests": c.n_family_tests,
+                    "global_holm_family_size": c.global_holm_family_size,
+                    "global_p_holm_pr_auc": c.global_p_holm_pr_auc,
+                    "global_p_holm_auroc": c.global_p_holm_auroc,
                     "mean_pr_auc_candidate": round(c.mean_pr_auc_candidate, 6),
                     "mean_pr_auc_baseline": round(c.mean_pr_auc_baseline, 6),
                     "delta_pr_auc": round(c.delta_pr_auc, 6),
@@ -414,7 +428,7 @@ def run_comparisons(seed: int = DEFAULT_SEED) -> dict[str, Any]:
     comparisons_payload = {
         "schema_version": "2.0.0",
         "harness_version": HARNESS_VERSION,
-        "protocol_version": "3.2",
+        "protocol_version": "3.3",
         "git_commit_sha": _git_commit_sha(),
         "timestamp_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "tier": LOCKED_TIER,
@@ -458,7 +472,7 @@ def run_r1_to_r3_ablation(
     seed: int = DEFAULT_SEED,
     beta: float = DEFAULT_BETA,
 ) -> dict[str, Any]:
-    """Protocol §3.6 synthetic R1 -> R3 dev ablation on v1.0 tier1_dev (n=25)."""
+    """Protocol §3.6 synthetic R1 -> R3 dev ablation on v1.1 tier1_dev (n=25)."""
     manifest, manifest_sha, _ = _load_and_verify_tier_manifest(REPO_ROOT, LOCKED_TIER)
 
     degraded_targets: list[tuple[Any, Any, Any]] = []
@@ -470,6 +484,7 @@ def run_r1_to_r3_ablation(
             chains=entry.apo_chains,
             min_seq=min_seq,
             max_seq=max_seq,
+            fallback_resolution_A=entry.apo_resolution_A,
         )
         struct_r3, graph_r3 = degrade_structure_to_r3(struct_r1, beta=beta)
         degraded_targets.append((entry, struct_r3, graph_r3))
@@ -615,8 +630,9 @@ def run_rigid_negatives_calibration(
     seed: int = DEFAULT_SEED,
     beta: float = DEFAULT_BETA,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    n_spatial_permutations: int = 50,
 ) -> dict[str, Any]:
-    """Evaluate classical standard solvers + controls on aux_rigid_negatives (n=14)."""
+    """Evaluate classical standard solvers + controls via native evalpipe 0.4.0 evaluate_specificity (H-02)."""
     _, rn_sha, _ = _load_and_verify_tier_manifest(REPO_ROOT, RIGID_NEG_TIER)
     solvers_to_eval = ("random_noise", "naive_proximity", *CLASSICAL_STANDARD_SOLVERS)
     rows: list[dict[str, Any]] = []
@@ -627,90 +643,59 @@ def run_rigid_negatives_calibration(
         rn_path = _rigid_neg_report_path(solver_name)
         rn_path.parent.mkdir(parents=True, exist_ok=True)
 
-        rn_rep = evaluate_solver(
+        sp_rep: SpecificityReport = evaluate_specificity(
             solver_obj,
-            tier=RIGID_NEG_TIER,
-            mode="fast",
+            positive_tier=LOCKED_TIER,
+            negative_tier=RIGID_NEG_TIER,
             beta=beta,
             seed=seed,
             timeout_sec=timeout_sec,
-            verify_invariance=False,
+            n_spatial_permutations=n_spatial_permutations,
             base_dir=REPO_ROOT,
             solver_spec=spec,
             solver_sha256=solver_sha,
             output_path=rn_path,
         )
 
-        # Extract tier1_dev Top-1 projected site scores
-        t1_rep = EvaluationRunReport.model_validate_json(
-            _full_report_path(solver_name).read_text(encoding="utf-8")
-        )
-        t1_top1_all: list[float] = []
-        t1_top1_hits: list[float] = []
-        for rec in t1_rep.records:
-            if rec.stratum in ("blind", "rigid_negative"):
-                continue
-            s_top1 = float(rec.top5_sites[0].score) if rec.top5_sites else 0.0
-            if not np.isfinite(s_top1):
-                s_top1 = 0.0
-            t1_top1_all.append(s_top1)
-            if rec.top5_hit or rec.top5_any_overlap:
-                t1_top1_hits.append(s_top1)
-
-        rn_top1_scores: list[float] = []
-        for rec in rn_rep.records:
-            s_top1 = float(rec.top5_sites[0].score) if rec.top5_sites else 0.0
-            if not np.isfinite(s_top1):
-                s_top1 = 0.0
-            rn_top1_scores.append(s_top1)
-
-        sep_auroc = _compute_auroc_binary(t1_top1_all, rn_top1_scores)
-        if t1_top1_hits:
-            threshold = float(np.median(t1_top1_hits))
-            threshold_source = "tier1_dev_median_true_hit_top1"
-        else:
-            threshold = float(np.median(t1_top1_all)) if t1_top1_all else 0.0
-            threshold_source = "tier1_dev_median_all_top1_fallback"
-
-        n_false_alarm = sum(1 for v in rn_top1_scores if v > threshold)
-        far = (n_false_alarm / float(len(rn_top1_scores))) if rn_top1_scores else None
-
         row = {
             "solver_name": solver_name,
-            "taxonomy_group": solver_obj.metadata.taxonomy_group,
-            "track": solver_obj.metadata.track,
-            "uses_orthosteric_seed": solver_obj.metadata.uses_orthosteric_seed,
-            "n_rigid_negatives": len(rn_rep.records),
-            "n_rn_evaluated": rn_rep.n_evaluated + rn_rep.n_blind,
-            "n_rn_failed": rn_rep.n_failed,
-            "tier1_top1_median": round(float(np.median(t1_top1_all)), 6) if t1_top1_all else None,
-            "rigid_neg_top1_median": (
-                round(float(np.median(rn_top1_scores)), 6) if rn_top1_scores else None
-            ),
-            "adaptive_threshold": round(threshold, 6),
-            "threshold_source": threshold_source,
-            "n_tier1_true_hits": len(t1_top1_hits),
-            "cross_protein_top1_auroc": round(sep_auroc, 6) if sep_auroc is not None else None,
-            "adaptive_false_alarm_rate": round(far, 6) if far is not None else None,
-            "n_false_alarms": n_false_alarm,
+            "taxonomy_group": sp_rep.solver_metadata.taxonomy_group,
+            "track": sp_rep.solver_metadata.track,
+            "uses_orthosteric_seed": sp_rep.solver_metadata.uses_orthosteric_seed,
+            "status": sp_rep.status,
+            "reason": sp_rep.reason,
+            "n_rigid_negatives": sp_rep.n_negative_total,
+            "n_rn_failed": sp_rep.n_negative_failed,
+            "n_positive_total": sp_rep.n_positive_total,
+            "n_positive_failed": sp_rep.n_positive_failed,
+            "z_spatial_sep_auroc": sp_rep.z_spatial_sep_auroc,
+            "size_residualized_sep_auroc": sp_rep.size_residualized_sep_auroc,
+            "raw_top1_sep_auroc_confounded_diagnostic": sp_rep.raw_top1_sep_auroc_confounded_diagnostic,
+            "adaptive_z_threshold": sp_rep.adaptive_z_threshold,
+            "threshold_source": sp_rep.adaptive_threshold_source,
+            "adaptive_false_alarm_rate": sp_rep.adaptive_far,
+            "n_false_alarms": sp_rep.n_false_alarms,
+            "pseudo_seed_diagnostic": sp_rep.pseudo_seed_diagnostic,
         }
         rows.append(row)
         print(
-            f"[RIGID-NEG] {solver_name:28s} ok={rn_rep.n_evaluated:2d}/{len(rn_rep.records)} "
-            f"Top1-AUROC={_fmt_metric(sep_auroc)} FAR={_fmt_metric(far)} "
-            f"(thr={threshold:.4f}, n_hits={len(t1_top1_hits)})",
+            f"[SPEC] {solver_name:28s} status={sp_rep.status:28s} "
+            f"Z_spatial_AUROC={_fmt_metric(sp_rep.z_spatial_sep_auroc)} "
+            f"FAR={_fmt_metric(sp_rep.adaptive_far)}",
             flush=True,
         )
 
     payload = {
-        "schema_version": "1.0.0",
+        "schema_version": "2.0.0",
         "harness_version": HARNESS_VERSION,
-        "protocol_version": "3.2",
+        "protocol_version": "3.3",
         "timestamp_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "positive_tier": LOCKED_TIER,
         "tier": RIGID_NEG_TIER,
         "manifest_sha256": rn_sha,
         "seed": int(seed),
         "beta": float(beta),
+        "n_spatial_permutations": int(n_spatial_permutations),
         "n_targets": 14,
         "solvers": rows,
     }
@@ -849,7 +834,7 @@ def distill_compact_results(
     summary_payload = {
         "schema_version": "2.0.0",
         "harness_version": HARNESS_VERSION,
-        "protocol_version": "3.2",
+        "protocol_version": "3.3",
         "git_commit_sha": _git_commit_sha(),
         "timestamp_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "tier": LOCKED_TIER,
@@ -884,7 +869,7 @@ def distill_compact_results(
     ablations_payload = {
         "schema_version": "2.0.0",
         "harness_version": HARNESS_VERSION,
-        "protocol_version": "3.2",
+        "protocol_version": "3.3",
         "git_commit_sha": _git_commit_sha(),
         "timestamp_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "tier": LOCKED_TIER,
@@ -908,14 +893,14 @@ def distill_compact_results(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run Pure Classical Baselines on v1.0 tier1_dev (n=25) & aux_rigid_negatives (n=14)."
+        description="Run Pure Classical Baselines on v1.1 tier1_dev (n=25) & aux_rigid_negatives (n=14)."
     )
     parser.add_argument(
         "--solvers",
         nargs="+",
         choices=list(ALL_SOLVER_ORDER),
         default=list(ALL_SOLVER_ORDER),
-        help="Subset of solvers to evaluate (default: all 30).",
+        help="Subset of solvers to evaluate (default: all 28).",
     )
     parser.add_argument(
         "--workers",
@@ -983,7 +968,7 @@ def main(argv: list[str] | None = None) -> int:
     if run_all_stages:
         solvers_to_run = list(args.solvers)
         print(
-            f"=== Pure Classical Baselines v1.0 tier1_dev (n=25, seed={args.seed}, "
+            f"=== Pure Classical Baselines v1.1 tier1_dev (n=25, seed={args.seed}, "
             f"beta={args.beta}, mode=full, timeout={args.timeout_sec}s) ===",
             flush=True,
         )

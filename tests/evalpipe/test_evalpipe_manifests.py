@@ -211,7 +211,7 @@ def test_exact_tier_counts_strata_and_4_archetype_coverage() -> None:
             assert all(RES_KEY_RE.match(k) for k in e.orthosteric_residues)
             assert all(RES_KEY_RE.match(k) for k in e.allosteric_residues)
 
-    assert total_primary >= 45, f"Expected >= 45 clean v1.0 primary entries, got {total_primary}"
+    assert total_primary >= 45, f"Expected >= 45 clean v1.1 primary entries, got {total_primary}"
 
     aux = load_manifest(BENCH_DIR / "aux_rigid_negatives.json")
     assert aux.n_entries >= 10
@@ -230,47 +230,114 @@ def test_primary_tier_cif_files_exist_locally() -> None:
             )
 
 
+def _cluster_res_pts_spatial(
+    res_pts: dict[str, list[np.ndarray]],
+    keys: list[str],
+    *,
+    cutoff: float = 8.0,
+) -> list[list[str]]:
+    """Group spatially contiguous residues (<= cutoff A heavy-atom min distance) into per-site clusters."""
+    valid = sorted({k for k in keys if res_pts.get(k)})
+    if not valid:
+        return []
+    pts_list = [np.asarray(res_pts[k], dtype=np.float64) for k in valid]
+    centers = [p.mean(axis=0) for p in pts_list]
+    adj: list[list[int]] = [[] for _ in valid]
+    for i in range(len(valid)):
+        pi = pts_list[i]
+        ci = centers[i]
+        for j in range(i + 1, len(valid)):
+            if float(np.linalg.norm(ci - centers[j])) > cutoff + 16.0:
+                continue
+            dmin = float(np.min(np.linalg.norm(pi[:, None, :] - pts_list[j][None, :, :], axis=-1)))
+            if dmin <= cutoff:
+                adj[i].append(j)
+                adj[j].append(i)
+    visited = [False] * len(valid)
+    clusters: list[list[str]] = []
+    for start in range(len(valid)):
+        if visited[start]:
+            continue
+        stack = [start]
+        visited[start] = True
+        comp: list[str] = []
+        while stack:
+            cur = stack.pop()
+            comp.append(valid[cur])
+            for nxt in adj[cur]:
+                if not visited[nxt]:
+                    visited[nxt] = True
+                    stack.append(nxt)
+        clusters.append(sorted(comp))
+    return clusters
+
+
 @pytest.mark.requires_structures
 def test_biological_precommit_gates_zero_bypass() -> None:
     """Permanent regression lock for all 6 Layer 2 biological pre-commit gates (F-01, F-09)."""
     for tname in ("tier1_dev", "tier2_holdout"):
         m = load_manifest(BENCH_DIR / f"{tname}.json")
-        for e in m.entries:
+        for idx, e in enumerate(m.entries):
+            label = e.target_id if tname == "tier1_dev" else f"{tname}[{idx}]"
             lig = (e.allosteric_ligand_comp or "").upper()
             # Gate 1: Zero blocklisted ligands without explicit ASD feedback-effector allowlist or endogenous_metabolite tag
             assert (
                 lig not in ALLO_HARD_BLOCKLIST
                 or (e.uniprot_id, lig) in ASD_FEEDBACK_ALLOWLIST
                 or e.modulator_class == "endogenous_metabolite"
-            ), f"{e.target_id}: blocklisted ligand {lig} without ASD allowlist or endogenous_metabolite tag"
-            assert "CryptoBench" not in e.scope_note and "CryptoBench" not in e.notes, (
-                f"{e.target_id}: raw CryptoBench provenance forbidden in primary tiers"
-            )
+            ), f"{label}: blocklisted ligand without ASD allowlist or endogenous_metabolite tag"
+            for field_text in (e.scope_note, e.notes):
+                if "CryptoBench" in field_text:
+                    assert "CryptoBench_Distal" in field_text and "8-Gate verified" in field_text, (
+                        f"{label}: raw unverified CryptoBench provenance forbidden in primary tiers"
+                    )
 
             # Gate 4: Biological assembly & multidomain consistency
             if e.archetype == "obligate_dimer_ppi":
-                assert len(e.apo_chains) >= 2, f"{e.target_id}: obligate_dimer_ppi must load >= 2 chains"
-                assert "assembly=Monomer" not in e.scope_note, f"{e.target_id}: Monomer mislabeled as obligate_dimer_ppi"
+                assert len(e.apo_chains) >= 2, f"{label}: obligate_dimer_ppi must load >= 2 chains"
+                assert "assembly=Monomer" not in e.scope_note, f"{label}: Monomer mislabeled as obligate_dimer_ppi"
             if e.archetype == "large_multidomain":
-                assert e.n_residues_apo >= 450, f"{e.target_id}: large_multidomain has n_residues_apo={e.n_residues_apo}"
+                assert e.n_residues_apo >= 450, f"{label}: large_multidomain has n_residues_apo={e.n_residues_apo}"
 
             # Gate 5: Stratum <-> Kabsch pocket RMSD consistency & <= 15.0 A sanity
             assert e.pocket_rmsd_A is not None
-            assert e.pocket_rmsd_A <= 15.0, f"{e.target_id}: pocket_rmsd_A={e.pocket_rmsd_A} > 15.0 A"
+            assert e.pocket_rmsd_A <= 15.0, f"{label}: pocket_rmsd_A={e.pocket_rmsd_A} > 15.0 A"
             if e.stratum == "cryptic":
-                assert e.pocket_rmsd_A >= 2.0, f"{e.target_id}: cryptic entry has RMSD={e.pocket_rmsd_A} < 2.0 A"
+                assert e.pocket_rmsd_A >= 2.0, f"{label}: cryptic entry has RMSD={e.pocket_rmsd_A} < 2.0 A"
             else:
-                assert e.pocket_rmsd_A < 2.0, f"{e.target_id}: preformed entry has RMSD={e.pocket_rmsd_A} >= 2.0 A"
+                assert e.pocket_rmsd_A < 2.0, f"{label}: preformed entry has RMSD={e.pocket_rmsd_A} >= 2.0 A"
 
             # Gate 2 & Gate 3: Direct on-disk 3D distal separation & true-apo cleanliness
+            # Bug 4 fix: per-site / per-subunit centroid distance prevents symmetric oligomer collapse.
             res_pts, hetatms = _parse_heavy_and_hetatm(ROOT / e.apo_cif_path, e.apo_chains)
             o_pts = np.array([xyz for k in e.orthosteric_residues for xyz in res_pts.get(k, [])], dtype=np.float64)
             a_pts = np.array([xyz for k in e.allosteric_residues for xyz in res_pts.get(k, [])], dtype=np.float64)
-            assert len(o_pts) > 0 and len(a_pts) > 0, f"{e.target_id}: missing apo coordinates"
+            assert len(o_pts) > 0 and len(a_pts) > 0, f"{label}: missing apo coordinates"
             min_heavy = float(np.linalg.norm(o_pts[:, None, :] - a_pts[None, :, :], axis=-1).min())
-            centroid_dist = float(np.linalg.norm(o_pts.mean(axis=0) - a_pts.mean(axis=0)))
-            assert min_heavy >= 6.0, f"{e.target_id}: min_heavy={min_heavy:.3f} < 6.0 A"
-            assert centroid_dist >= 10.0, f"{e.target_id}: centroid_dist={centroid_dist:.3f} < 10.0 A"
+            o_sites = _cluster_res_pts_spatial(res_pts, list(e.orthosteric_residues), cutoff=8.0)
+            a_sites = (
+                [list(s) for s in e.allosteric_sites]
+                if e.allosteric_sites
+                else _cluster_res_pts_spatial(res_pts, list(e.allosteric_residues), cutoff=8.0)
+            )
+            o_centroids = [
+                np.mean([xyz for k in s for xyz in res_pts.get(k, [])], axis=0)
+                for s in o_sites
+                if any(res_pts.get(k) for k in s)
+            ]
+            a_centroids = [
+                np.mean([xyz for k in s for xyz in res_pts.get(k, [])], axis=0)
+                for s in a_sites
+                if any(res_pts.get(k) for k in s)
+            ]
+            if o_centroids and a_centroids:
+                centroid_dist = float(
+                    min(min(float(np.linalg.norm(ac - oc)) for oc in o_centroids) for ac in a_centroids)
+                )
+            else:
+                centroid_dist = float(np.linalg.norm(o_pts.mean(axis=0) - a_pts.mean(axis=0)))
+            assert min_heavy >= 6.0, f"{label}: min_heavy={min_heavy:.3f} < 6.0 A"
+            assert centroid_dist >= 10.0, f"{label}: centroid_dist={centroid_dist:.3f} < 10.0 A"
 
             # Gate 3: Zero non-buffer/non-ion HETATM <= 5.0 A of allosteric_residues in apo
             contams = sorted(
@@ -280,7 +347,7 @@ def test_biological_precommit_gates_zero_bypass() -> None:
                     if comp not in SOLVENT_AND_BUFFERS and float(np.min(np.linalg.norm(a_pts - xyz, axis=-1))) <= 5.0
                 }
             )
-            assert not contams, f"{e.target_id}: non-buffer HETATM in apo allosteric pocket: {contams}"
+            assert not contams, f"{label}: non-buffer HETATM in apo allosteric pocket: {contams}"
 
 
 @pytest.mark.requires_structures

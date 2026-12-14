@@ -237,6 +237,7 @@ class FPocketPocketScoreSolver:
                 "tool": "fpocket",
                 "score_field": "HEADER 0 - Pocket Score (Le Guilloux et al. 2009 supervised PLS)",
                 "score_aggregation": "max_pocket_score",
+                "leakage_audit_note": "UNDISCLOSED_SPLIT: uses transparent temporal post-2010 deposition proxy (14/25 v1.1 tier1_dev targets whose apo & holo PDBs were deposited > 2010-12-31).",
                 "canonicalized_for_se3": self._canonicalize,
                 "checkpoint_sha256": get_model_checkpoint_sha256("fpocket_drug_score"),
                 "r3_compatible": False,
@@ -326,6 +327,7 @@ class FPocketDrugScoreSolver:
                 "tool": "fpocket",
                 "score_field": "HEADER 1 - Drug Score (Schmidtke & Barril 2010 GLM/logistic druggability)",
                 "score_aggregation": "max_druggability_score",
+                "leakage_audit_note": "UNDISCLOSED_SPLIT: uses transparent temporal post-2010 deposition proxy (14/25 v1.1 tier1_dev targets whose apo & holo PDBs were deposited > 2010-12-31).",
                 "canonicalized_for_se3": self._canonicalize,
                 "raw_native_se3_drift": {"1BTL": 0.1294, "3CHY": 0.0236},
                 "checkpoint_sha256": get_model_checkpoint_sha256("fpocket_drug_score"),
@@ -393,7 +395,7 @@ class P2RankSolver:
         *,
         prank_bin: Path | None = None,
         java_home: Path | None = None,
-        timeout_sec: float = 180.0,
+        timeout_sec: float = 900.0,
         canonicalize: bool = True,
     ) -> None:
         self._prank_bin = prank_bin

@@ -123,8 +123,8 @@ def _make_synthetic_structure(
 
 def test_deep_learning_registry_completeness() -> None:
     assert tuple(DEEP_LEARNING_SOLVER_REGISTRY) == DEEP_LEARNING_SOLVERS
-    assert len(DEEP_LEARNING_SOLVER_REGISTRY) == 12
-    for name in ("pocketminer", "pesto", "grasp", "vn_egnn", "unisite_3d"):
+    assert len(DEEP_LEARNING_SOLVER_REGISTRY) == 13
+    for name in ("pocketminer", "pesto", "grasp", "vn_egnn", "unisite_3d", "af2bind"):
         assert name in DEEP_LEARNING_SOLVER_REGISTRY
 
 

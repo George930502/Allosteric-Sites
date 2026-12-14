@@ -5,9 +5,9 @@ canonical ``AllostericSolver`` contract:
 
 1. ``PocketMinerSolver`` (``pocketminer``): GVP-GNN cryptic pocket opening predictor
    (Meller et al., *Nat. Commun.* 2023) running in ``.tools/envs/ml_tf2`` with the
-   exact ``models/pocketminer`` checkpoint (177/177 variables restored). Natively
-   compatible with R3 Cα-only structures (missing N/C/O backbone atoms safely
-   default to Cα so ``divide_no_nan`` yields finite zero-norm local frames).
+   exact ``models/pocketminer`` checkpoint (177/177 variables restored). Requires
+   backbone/heavy-atom geometry (``r3_policy="unsupported"``; Tier R3 Cα-only
+   structures are rejected cleanly because backbone ``N/C/O`` frames are required).
 2. ``PeSToSolver`` (``pesto``): Parameter-free Geometric Transformer (Krapp et al.,
    *Nat. Commun.* 2023) running in ``.tools/envs/ml_torch`` with ``i_v4_1/model.pt``,
    extracting channel 3 (``ligand``) per-residue interface probabilities after
@@ -931,7 +931,7 @@ class PocketMinerSolver(AllostericSolver):
         self,
         *,
         canonicalize_se3: bool = True,
-        timeout_sec: float = 300.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         self.canonicalize_se3 = bool(canonicalize_se3)
         self.timeout_sec = float(timeout_sec)
@@ -1049,7 +1049,7 @@ class PeSToSolver(AllostericSolver):
         self,
         *,
         canonicalize_se3: bool = True,
-        timeout_sec: float = 300.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         self.canonicalize_se3 = bool(canonicalize_se3)
         self.timeout_sec = float(timeout_sec)
@@ -1177,7 +1177,7 @@ class GrASPSolver(AllostericSolver):
         self,
         *,
         canonicalize_se3: bool = True,
-        timeout_sec: float = 300.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         self.canonicalize_se3 = bool(canonicalize_se3)
         self.timeout_sec = float(timeout_sec)
@@ -1304,7 +1304,7 @@ class VNEGNNSolver(AllostericSolver):
         self,
         *,
         canonicalize_se3: bool = True,
-        timeout_sec: float = 600.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         self.canonicalize_se3 = bool(canonicalize_se3)
         self.timeout_sec = float(timeout_sec)

@@ -349,7 +349,7 @@ def _compute_enm_prs_anm(
     orthosteric_keys: Sequence[str],
     *,
     cutoff: float = 15.0,
-    timeout_sec: int = 300,
+    timeout_sec: float = 900.0,
     detrend: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     keys = [r.key for r in structure.residues]
@@ -413,9 +413,9 @@ def _compute_enm_prs_anm(
 class ENMPRSANMSolver:
     """Official ``ProDy`` 3D ANM (r_c=15 A) Perturbation Response Scanning solver (Track B, R3 Native)."""
 
-    def __init__(self, cutoff: float = 15.0, timeout_sec: int = 300) -> None:
+    def __init__(self, cutoff: float = 15.0, timeout_sec: float = 900.0) -> None:
         self.cutoff = float(cutoff)
-        self.timeout_sec = int(timeout_sec)
+        self.timeout_sec = float(timeout_sec)
         self.metadata = SolverMetadata(
             solver_name="enm_prs_anm",
             family="elastic_network",
@@ -469,9 +469,9 @@ class ENMPRSANMSolver:
 class ENMPRSANMDetrendedSolver:
     """Distance-detrended PAVA companion to ``ENMPRSANMSolver`` (Track B, R3 Native)."""
 
-    def __init__(self, cutoff: float = 15.0, timeout_sec: int = 300) -> None:
+    def __init__(self, cutoff: float = 15.0, timeout_sec: float = 900.0) -> None:
         self.cutoff = float(cutoff)
-        self.timeout_sec = int(timeout_sec)
+        self.timeout_sec = float(timeout_sec)
         self.metadata = SolverMetadata(
             solver_name="enm_prs_anm_detrended",
             family="elastic_network",
@@ -588,11 +588,11 @@ class ESSAProDySolver:
         self,
         cutoff: float = 10.0,
         n_modes: int = 10,
-        timeout_sec: int = 300,
+        timeout_sec: float = 900.0,
     ) -> None:
         self.cutoff = float(cutoff)
         self.n_modes = int(n_modes)
-        self.timeout_sec = int(timeout_sec)
+        self.timeout_sec = float(timeout_sec)
         self._cache: dict[tuple[object, ...], list[float]] = {}
         self.metadata = SolverMetadata(
             solver_name="essa_prody",
@@ -1164,7 +1164,7 @@ class EnCoMSolver:
         self,
         *,
         biophys_python: Path | None = None,
-        timeout_sec: float = 180.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         self._biophys_python = biophys_python
         self._timeout_sec = float(timeout_sec)
@@ -1347,21 +1347,27 @@ writeLines(json_text, con = out_json)
 
 
 class Bio3DNMACNASolver:
-    """Bio3D static C-alpha NMA -> DCCM -> Girvan-Newman CNA (Skjaerven 2014 / Grant 2006)."""
+    """Bio3D static C-alpha NMA -> DCCM -> Girvan-Newman CNA (Skjaerven 2014 / Grant 2006).
+
+    Classified under Policy D2 (M1-D5) as Hybrid ``H-CC`` (Classical + Classical):
+    composes 3D C-alpha Normal Mode Analysis dynamic cross-correlations (``dccm``) with
+    Girvan-Newman community network partitioning and shortest-path coupling (``cna``).
+    """
 
     def __init__(
         self,
         *,
         rscript_bin: Path | None = None,
-        timeout_sec: float = 180.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         self._rscript_bin = rscript_bin
         self._timeout_sec = float(timeout_sec)
         self.metadata = SolverMetadata(
             solver_name="bio3d_nma_cna",
             family="elastic_network",
-            paradigm="classical_physics",
-            taxonomy_group="classical",
+            paradigm="hybrid_prior",
+            taxonomy_group="hybrid",
+            hybrid_subtype="H-CC",
             track="B",
             uses_orthosteric_seed=True,
             uses_custom_graph=True,

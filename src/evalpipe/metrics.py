@@ -35,7 +35,7 @@ def compute_pr_auc(
     """Compute exact tie-averaged (expected-tie) Area Under Precision-Recall Curve.
 
     Computes the closed-form expected Average Precision under uniform random
-    tie-breaking within each unique descending score block (Protocol v3.2, F-H5).
+    tie-breaking within each unique descending score block (Protocol v3.3, F-H5).
     Matches ``sklearn.metrics.average_precision_score`` identically when scores
     have no ties, has 0.0 permutation drift, and eliminates pessimistic step-function
     bias on heavy zero-tied pocket solvers. Always returns a finite float in ``[0, 1]``.
@@ -206,27 +206,149 @@ def jaccard_index(set_a: Iterable[Any], set_b: Iterable[Any]) -> float:
     return float(len(a & b) / union_len)
 
 
+def _normalize_holo_ligand_instances(
+    holo_ligand_atoms: np.ndarray | Sequence[np.ndarray] | Sequence[Sequence[float]] | None,
+) -> list[np.ndarray]:
+    """Normalize holo ligand coordinates into a list of per-instance ``(M_l, 3)`` arrays (H-18).
+
+    Maintains full backward compatibility with single 2D ``(M, 3)`` arrays or
+    nested ``[[x, y, z], ...]`` sequences while supporting multi-instance
+    ``list[np.ndarray]`` for symmetric homo-oligomers so centroids never collapse
+    into empty oligomer space.
+    """
+    if holo_ligand_atoms is None:
+        return []
+    if isinstance(holo_ligand_atoms, np.ndarray):
+        if holo_ligand_atoms.size == 0:
+            return []
+        if holo_ligand_atoms.ndim == 3 and holo_ligand_atoms.shape[2] == 3:
+            return [
+                np.asarray(holo_ligand_atoms[i], dtype=np.float64).reshape(-1, 3)
+                for i in range(holo_ligand_atoms.shape[0])
+                if holo_ligand_atoms[i].size > 0
+            ]
+        return [np.asarray(holo_ligand_atoms, dtype=np.float64).reshape(-1, 3)]
+
+    seq = list(holo_ligand_atoms)
+    if not seq:
+        return []
+    first = seq[0]
+    if isinstance(first, np.ndarray) and first.ndim == 2:
+        out: list[np.ndarray] = []
+        for item in seq:
+            arr = np.asarray(item, dtype=np.float64)
+            if arr.size > 0:
+                out.append(arr.reshape(-1, 3))
+        return out
+    if (
+        isinstance(first, (list, tuple))
+        and len(first) > 0
+        and isinstance(first[0], (list, tuple, np.ndarray))
+    ):
+        out_nested: list[np.ndarray] = []
+        for item in seq:
+            arr = np.asarray(item, dtype=np.float64)
+            if arr.size > 0:
+                out_nested.append(arr.reshape(-1, 3))
+        return out_nested
+
+    arr_single = np.asarray(seq, dtype=np.float64)
+    if arr_single.size == 0:
+        return []
+    return [arr_single.reshape(-1, 3)]
+
+
+def _resolve_valid_true_site_sets(
+    true_sites: Sequence[Iterable[str]] | None,
+    *,
+    min_true_site_size: int = 3,
+    ca_coords_by_key: Mapping[str, Sequence[float] | np.ndarray] | None = None,
+    fragment_merge_dist_A: float = 8.0,
+) -> list[set[str]]:
+    """Resolve ground-truth site sets while guarding against sub-3-residue split fragments (H-09).
+
+    When ``ca_coords_by_key`` is supplied, any fragment with ``len < min_true_site_size``
+    whose minimum Cα-Cα distance to a valid site (``len >= min_true_site_size``) is
+    ``<= fragment_merge_dist_A`` (default 8.0 Å) is merged into its nearest valid site.
+    Standalone sub-3-residue fragments are never permitted to qualify independently for
+    ``max_JI`` matching.
+    """
+    if not true_sites:
+        return []
+    raw_sets = [set(s) for s in true_sites if s]
+    if not raw_sets:
+        return []
+    major_sites = [set(s) for s in raw_sets if len(s) >= min_true_site_size]
+    if not major_sites:
+        return []
+    fragments = [s for s in raw_sets if len(s) < min_true_site_size]
+    if fragments and ca_coords_by_key:
+        major_pts: list[np.ndarray] = []
+        for ms in major_sites:
+            pts = [
+                np.asarray(ca_coords_by_key[k], dtype=np.float64).reshape(3)
+                for k in ms
+                if k in ca_coords_by_key
+            ]
+            major_pts.append(np.vstack(pts) if pts else np.empty((0, 3), dtype=np.float64))
+        for frag in fragments:
+            f_pts_list = [
+                np.asarray(ca_coords_by_key[k], dtype=np.float64).reshape(3)
+                for k in frag
+                if k in ca_coords_by_key
+            ]
+            if not f_pts_list:
+                continue
+            f_pts = np.vstack(f_pts_list)
+            best_idx = -1
+            best_dist = float("inf")
+            for m_idx, m_pts in enumerate(major_pts):
+                if m_pts.shape[0] == 0:
+                    continue
+                d_mat = np.linalg.norm(f_pts[:, None, :] - m_pts[None, :, :], axis=-1)
+                d_min = float(np.min(d_mat))
+                if d_min < best_dist:
+                    best_dist = d_min
+                    best_idx = m_idx
+            if best_idx >= 0 and best_dist <= float(fragment_merge_dist_A):
+                major_sites[best_idx].update(frag)
+                major_pts[best_idx] = (
+                    np.vstack([major_pts[best_idx], f_pts])
+                    if major_pts[best_idx].shape[0] > 0
+                    else f_pts
+                )
+    return major_sites
+
+
 def evaluate_top5_hits(
     sites: Sequence[Any],
     true_residue_keys: Iterable[str],
-    holo_ligand_atoms: np.ndarray | Sequence[Sequence[float]] | None = None,
+    holo_ligand_atoms: np.ndarray | Sequence[np.ndarray] | Sequence[Sequence[float]] | None = None,
     *,
     hit_ji_threshold: float = 0.25,
     true_sites: Sequence[Iterable[str]] | None = None,
+    min_true_site_size: int = 3,
+    ca_coords_by_key: Mapping[str, Sequence[float] | np.ndarray] | None = None,
 ) -> dict[str, Any]:
     """Evaluate Top-5 projected sites against canonical ground-truth residues & optional holo ligand.
 
-    Protocol v3.2 (F-H1, F-RT-10): Primary hit indicators ``top1_hit``,
+    Protocol v3.3 (F-H1, F-RT-10, H-09, H-18): Primary hit indicators ``top1_hit``,
     ``top3_hit``, ``top5_hit`` require ``JI >= hit_ji_threshold`` (default ``0.25``),
     while ``top1_any_overlap``, ``top3_any_overlap``, ``top5_any_overlap`` (``JI > 0``)
     are co-reported as explicit diagnostics. When ``true_sites`` (per-site residue lists
-    for multi-site v1.0 targets) is supplied, each predicted site is scored against its
-    best-matching ground-truth site ``max_{S_m} JI(pred, S_m)`` so multi-site oracles
-    are never capped at ``1/k``. Atomic-holo-only metrics ``dca_min`` (<= 4.0 Å) and
-    ``dcc_min`` (<= 10.0 Å) MUST return ``None`` (N/A) whenever ``holo_ligand_atoms is None``.
+    for multi-site targets) is supplied, each predicted site is scored against its
+    best-matching valid ground-truth site ``max_{S_m, |S_m|>=3} JI(pred, S_m)`` (with
+    spatially adjacent ``<= 8.0 Å`` cross-chain fragments merged when ``ca_coords_by_key``
+    is provided). Atomic-holo-only metrics ``dca_min`` (<= 4.0 Å) and ``dcc_min``
+    (<= 10.0 Å) compute exact minimums across all per-ligand-instance coordinate arrays
+    and return ``None`` (N/A) whenever ``holo_ligand_atoms is None``.
     """
     true_set = set(true_residue_keys)
-    site_sets = [set(s) for s in true_sites if s] if true_sites else []
+    site_sets = _resolve_valid_true_site_sets(
+        true_sites,
+        min_true_site_size=min_true_site_size,
+        ca_coords_by_key=ca_coords_by_key,
+    )
     top_sites = list(sites)[:5]
 
     per_site_ji: list[float] = []
@@ -258,17 +380,22 @@ def evaluate_top5_hits(
     dca_hit_4a: bool | None = None
     dcc_hit_10a: bool | None = None
 
-    if holo_ligand_atoms is not None and centroids:
-        lig_arr = np.asarray(holo_ligand_atoms, dtype=np.float64)
-        if lig_arr.size > 0:
-            lig_atoms = lig_arr.reshape(-1, 3)
-            lig_centroid = lig_atoms.mean(axis=0)
-            dcas = [float(np.linalg.norm(lig_atoms - c, axis=1).min()) for c in centroids]
-            dccs = [float(np.linalg.norm(lig_centroid - c)) for c in centroids]
-            dca_min = min(dcas)
-            dcc_min = min(dccs)
-            dca_hit_4a = bool(dca_min <= 4.0)
-            dcc_hit_10a = bool(dcc_min <= 10.0)
+    ligand_instances = _normalize_holo_ligand_instances(holo_ligand_atoms)
+    if ligand_instances and centroids:
+        dcas = [
+            float(np.linalg.norm(inst - c, axis=1).min())
+            for inst in ligand_instances
+            for c in centroids
+        ]
+        dccs = [
+            float(np.linalg.norm(inst.mean(axis=0) - c))
+            for inst in ligand_instances
+            for c in centroids
+        ]
+        dca_min = min(dcas)
+        dcc_min = min(dccs)
+        dca_hit_4a = bool(dca_min <= 4.0)
+        dcc_hit_10a = bool(dcc_min <= 10.0)
 
     return {
         "max_ji_top5": max_ji_top5,

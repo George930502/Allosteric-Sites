@@ -1,10 +1,11 @@
 """Pure Deep Learning allosteric & binding-site solvers.
 
-Exports 12 pure Deep Learning baselines organized into 3 semantic architecture modules:
+Exports 13 pure Deep Learning baselines organized into 3 semantic architecture modules:
 - ``geometric_gnn``: PocketMiner (GVP-GNN), PeSTo (Geometric Transformer), GrASP (GATv2),
   VN-EGNN (Virtual-Node Equivariant GNN), and UniSite-3D (Set-Prediction GNN).
 - ``plm_foundation``: BindEmbed21 (ProtT5-XL CNN), CryptoBench (ESM2-3B), UniSite-1D
-  (ESM2-650M DETR), Seq2Pocket (GBS), and Seq2Pocket-CBS (ESM2-650M + 15 A CA smoother).
+  (ESM2-650M DETR), Seq2Pocket (GBS), Seq2Pocket-CBS (ESM2-650M + 15 A CA smoother),
+  and AF2BIND (zero-MSA AF2 20-bait pair representation + 10-fold hk.Linear(1) probe).
 - ``voxel_cnn``: Kalasanty (3D U-Net) and PUResNet v1 (3D ResNet-U-Net).
 """
 
@@ -18,6 +19,7 @@ from allostery.dl.geometric_gnn import (
     VNEGNNSolver,
 )
 from allostery.dl.plm_foundation import (
+    AF2BindSolver,
     BindEmbed21Solver,
     CryptoBenchSolver,
     Seq2PocketCBSSolver,
@@ -41,6 +43,7 @@ DEEP_LEARNING_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
     "unisite_1d": UniSite1DSolver,
     "seq2pocket": Seq2PocketSolver,
     "seq2pocket_cbs": Seq2PocketCBSSolver,
+    "af2bind": AF2BindSolver,
     "kalasanty": KalasantySolver,
     "puresnet_v1": PUResNetSolver,
 }
@@ -56,6 +59,7 @@ DEEP_LEARNING_SOLVERS: tuple[str, ...] = (
     "unisite_1d",
     "seq2pocket",
     "seq2pocket_cbs",
+    "af2bind",
     "kalasanty",
     "puresnet_v1",
 )
@@ -63,6 +67,7 @@ DEEP_LEARNING_SOLVERS: tuple[str, ...] = (
 __all__ = [
     "DEEP_LEARNING_SOLVERS",
     "DEEP_LEARNING_SOLVER_REGISTRY",
+    "AF2BindSolver",
     "BindEmbed21Solver",
     "CryptoBenchSolver",
     "GrASPSolver",

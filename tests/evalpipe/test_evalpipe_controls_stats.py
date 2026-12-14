@@ -928,12 +928,12 @@ def test_regression_f16_obrien_fleming_docstring_accuracy() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Protocol v3.2 Scientific-Neutral Evaluation Harness & Control 2A Unit Tests
+# Protocol v3.3 Scientific-Neutral Evaluation Harness & Control 2A Unit Tests
 # ---------------------------------------------------------------------------
 
 
 def test_blocking_stratum_guard_and_ipw() -> None:
-    """Protocol v3.2: blocking stratum guard rejects opposite-sign cancellation even with strong pooled delta."""
+    """Protocol v3.3: blocking stratum guard rejects opposite-sign cancellation even with strong pooled delta."""
     strata = ["preformed"] * 14 + ["cryptic"] * 6
     b = np.full(20, 0.30, dtype=float)
     # Pooled mean diff = (14 * 0.12 - 6 * 0.04) / 20 = +0.072 >= 0.03, r_rb > 0.45
@@ -977,7 +977,7 @@ def test_blocking_stratum_guard_and_ipw() -> None:
 
 
 def test_prevalence_covariate_ols_and_neutral_superiority_gate() -> None:
-    """Protocol v3.2: OLS covariate check & neutral superiority gate handle signal, null, and collinear edge cases."""
+    """Protocol v3.3: OLS covariate check & neutral superiority gate handle signal, null, and collinear edge cases."""
     rng = np.random.default_rng(123)
     n = 20
     pi_vals = rng.uniform(0.02, 0.15, size=n)
@@ -1034,7 +1034,7 @@ def test_prevalence_covariate_ols_and_neutral_superiority_gate() -> None:
 def test_control2a_distance_matching_shell_null_and_role_tags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Protocol v3.2: Control 2A distance-matching fields, Distance-Shell Residue Null, and optional_diagnostic tags."""
+    """Protocol v3.3: Control 2A distance-matching fields, Distance-Shell Residue Null, and optional_diagnostic tags."""
     # Build synthetic spherical shell of 160 residues around ortho at origin (radius ~22 A)
     rng = np.random.default_rng(42)
     idx = np.arange(160, dtype=float) + 0.5
@@ -1166,4 +1166,119 @@ def test_fh4_contiguous_patch_null_calibration_and_invariance() -> None:
             rejects_patch += 1
     fpr_patch = rejects_patch / n_trials
     assert fpr_patch <= 0.12, f"Contiguous-patch null FPR too high: {fpr_patch:.3f}"
+
+
+# ---------------------------------------------------------------------------
+# Protocol v3.3 Regression Tests (H-03, H-16, H-19, H-20)
+# ---------------------------------------------------------------------------
+
+
+def test_h19_tolerance_aware_opposite_sign_cancellation_and_h16_low_df_ols() -> None:
+    """H-19 & H-16: max_stratum_regression=-0.03 is reachable; OLS warns for n<15 and skips for n<10."""
+    # H-19: pre=+0.20 (n=18), cry=-0.0005 (n=7) -> within -0.03 tolerance -> MUST PASS!
+    strata = ["preformed"] * 18 + ["cryptic"] * 7
+    b = np.full(25, 0.25, dtype=float)
+    a = b.copy()
+    a[:18] += 0.20
+    a[18:] -= 0.0005
+
+    res = evaluate_strict_and_gate(a, b, strata=strata, p_holm=0.001, n_resamples=1000, seed=42)
+    assert res["opposite_sign_cancellation"] is False
+    assert res["pass_no_stratum_cancellation"] is True
+    assert res["pass_stratum_non_regression"] is True
+    assert res["pass_ipw_positive"] is True
+    assert res["passed"] is True
+
+    # Genuine regression (-0.04 < -0.03) still fails both cancellation and non-regression
+    a_bad = b.copy()
+    a_bad[:18] += 0.20
+    a_bad[18:] -= 0.04
+    res_bad = evaluate_strict_and_gate(a_bad, b, strata=strata, p_holm=0.001, n_resamples=1000, seed=42)
+    assert res_bad["opposite_sign_cancellation"] is True
+    assert res_bad["pass_no_stratum_cancellation"] is False
+    assert res_bad["pass_stratum_non_regression"] is False
+    assert res_bad["passed"] is False
+
+    # H-16: OLS warns when n < 15 and skips OLS when n < 10 (e.g., n=7 Zero-Leakage subset)
+    rng = np.random.default_rng(7)
+    ols_7 = prevalence_covariate_ols_check(
+        np.full(7, 0.12), rng.uniform(0.03, 0.12, size=7), rng.uniform(100.0, 500.0, size=7)
+    )
+    assert ols_7["low_df_ols_warning"] is True
+    assert ols_7["ols_skipped"] is True
+    assert ols_7["prevalence_neutral_pass"] is False
+
+    ols_12 = prevalence_covariate_ols_check(
+        0.10 + rng.normal(0.0, 0.005, size=12),
+        rng.uniform(0.03, 0.12, size=12),
+        rng.uniform(100.0, 500.0, size=12),
+    )
+    assert ols_12["low_df_ols_warning"] is True
+    assert ols_12["ols_skipped"] is False
+    assert ols_12["prevalence_neutral_pass"] is True
+
+    ols_20 = prevalence_covariate_ols_check(
+        0.10 + rng.normal(0.0, 0.005, size=20),
+        rng.uniform(0.03, 0.12, size=20),
+        rng.uniform(100.0, 500.0, size=20),
+    )
+    assert ols_20["low_df_ols_warning"] is False
+    assert ols_20["ols_skipped"] is False
+
+
+def test_h20_control2a_min_ortho_distance_and_multisite_bfs_patches() -> None:
+    """H-20: Control 2A uses min-distance to orthosteric residues (no oligomer-centroid collapse) and per-site BFS patches."""
+    import inspect
+
+    # H-03: verify fpocket control default timeout is 300s (raised from 60s)
+    assert inspect.signature(negative_control_2b_fpocket).parameters["timeout_sec"].default == 300.0
+
+    # Symmetric homodimer: subunit A centered at x=-20, subunit B centered at x=+20.
+    # Ortho sites at (-20, 0, 0) and (+20, 0, 0) -> pooled centroid collapses to (0, 0, 0)!
+    # Allo sites at (-38, 0, 0) (18 A from ortho A, 38 A from pooled centroid!) and (+38, 0, 0).
+    rng = np.random.default_rng(42)
+    coords_list: list[np.ndarray] = []
+    # 5 ortho A + 5 ortho B
+    for i in range(5):
+        coords_list.append(np.array([-20.0 + 0.5 * i, 0.0, 0.0]))
+    for i in range(5):
+        coords_list.append(np.array([20.0 + 0.5 * i, 0.0, 0.0]))
+    # 6 allo A + 6 allo B (2 distinct sites of size 6)
+    for i in range(6):
+        coords_list.append(np.array([-38.0 + 0.5 * i, 0.0, 0.0]))
+    for i in range(6):
+        coords_list.append(np.array([38.0 + 0.5 * i, 0.0, 0.0]))
+    # 80 surface background residues around both subunits at ~18 A from their local ortho site
+    for side in (-1.0, 1.0):
+        angles = np.linspace(0.2, 2.0 * math.pi - 0.2, 40)
+        for th in angles:
+            coords_list.append(
+                np.array([side * 20.0 + 18.0 * math.cos(th), 18.0 * math.sin(th), rng.normal(0.0, 0.5)])
+            )
+    coords = np.vstack(coords_list)
+    n = coords.shape[0]
+    ortho = list(range(10))
+    allo_site_a = list(range(10, 16))
+    allo_site_b = list(range(16, 22))
+    allo = allo_site_a + allo_site_b
+    burial = np.full(n, 10.0, dtype=float)
+    scores = rng.normal(0.0, 1.0, size=n)
+    scores[allo] += 3.0
+
+    c2a = negative_control_2a_matched_surface_patches(
+        scores=scores,
+        ca_coords=coords,
+        burial=burial,
+        ortho_indices=ortho,
+        allo_indices=allo,
+        allo_sites_indices=[allo_site_a, allo_site_b],
+        n_draws=200,
+        seed=42,
+    )
+    # True nearest-ortho distance is ~16-18 A (NOT ~37 A from collapsed oligomer center!)
+    assert 14.0 <= c2a["target_dist_to_ortho_A"] <= 20.0
+    # Per-site BFS patch size is 6 (NOT fused 12!)
+    assert c2a["patch_size"] == 6
+    assert c2a["site_sizes"] == [6, 6]
+    assert c2a["p_empirical_contiguous_patch"] < 0.05
 

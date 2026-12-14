@@ -62,7 +62,7 @@ class StructureAsset:
 
 
 def collect_required_assets(repo_root: Path = REPO_ROOT) -> list[StructureAsset]:
-    """Build the deduplicated, sorted list of required v1.0 benchmark and reference structure assets."""
+    """Build the deduplicated, sorted list of required v1.1 benchmark and reference structure assets."""
     assets: dict[str, StructureAsset] = {}
 
     benchmarks_dir = repo_root / "data" / "benchmarks"
@@ -71,7 +71,7 @@ def collect_required_assets(repo_root: Path = REPO_ROOT) -> list[StructureAsset]
     )
     if len(manifest_paths) < 4:
         raise FileNotFoundError(
-            f"Expected 4 v1.0 manifests (tier*.json + aux_*.json) in {benchmarks_dir}, found {len(manifest_paths)}"
+            f"Expected 4 v1.1 manifests (tier*.json + aux_*.json) in {benchmarks_dir}, found {len(manifest_paths)}"
         )
 
     for manifest_path in manifest_paths:
@@ -80,9 +80,10 @@ def collect_required_assets(repo_root: Path = REPO_ROOT) -> list[StructureAsset]
             apo_path = entry.get("apo_cif_path")
             apo_pdb = str(entry.get("apo_pdb", "")).strip().upper()
             if apo_path and apo_pdb:
+                is_apo_asm1 = str(apo_path).endswith("_asm1.cif")
                 apo_url = (
                     RCSB_ASM1_CIF_GZ_URL.format(pdb_id=apo_pdb)
-                    if str(apo_path).endswith("_asm1.cif")
+                    if is_apo_asm1
                     else RCSB_CIF_GZ_URL.format(pdb_id=apo_pdb)
                 )
                 assets.setdefault(
@@ -93,14 +94,30 @@ def collect_required_assets(repo_root: Path = REPO_ROOT) -> list[StructureAsset]
                         is_gzipped=True,
                     ),
                 )
+                if is_apo_asm1:
+                    # Also fetch companion asymmetric-unit .cif for G-E3 unobserved-loop auditing
+                    au_path = str(apo_path).replace("_asm1.cif", ".cif")
+                    assets.setdefault(
+                        au_path,
+                        StructureAsset(
+                            rel_path=au_path,
+                            url=RCSB_CIF_GZ_URL.format(pdb_id=apo_pdb),
+                            is_gzipped=True,
+                        ),
+                    )
             holo_path = entry.get("holo_cif_path")
             holo_pdb = str(entry.get("holo_pdb") or "").strip().upper()
             if holo_path and holo_pdb:
+                holo_url = (
+                    RCSB_ASM1_CIF_GZ_URL.format(pdb_id=holo_pdb)
+                    if str(holo_path).endswith("_asm1.cif")
+                    else RCSB_CIF_GZ_URL.format(pdb_id=holo_pdb)
+                )
                 assets.setdefault(
                     holo_path,
                     StructureAsset(
                         rel_path=holo_path,
-                        url=RCSB_CIF_GZ_URL.format(pdb_id=holo_pdb),
+                        url=holo_url,
                         is_gzipped=True,
                     ),
                 )
@@ -158,7 +175,7 @@ def _download_asset(client: httpx.Client, asset: StructureAsset, dest: Path) -> 
 
 
 def run(check_only: bool = False, repo_root: Path = REPO_ROOT, timeout_sec: float = 60.0) -> int:
-    """Verify and optionally fetch all required v1.0 benchmark and reference structures."""
+    """Verify and optionally fetch all required v1.1 benchmark and reference structures."""
     assets = collect_required_assets(repo_root)
     missing = [asset for asset in assets if not _is_present(repo_root / asset.rel_path)]
 
@@ -200,7 +217,7 @@ def run(check_only: bool = False, repo_root: Path = REPO_ROOT, timeout_sec: floa
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = argparse.ArgumentParser(
-        description="Check or idempotently download all v1.0 benchmark mmCIF and AlphaFold v6 structures."
+        description="Check or idempotently download all v1.1 benchmark mmCIF and AlphaFold v6 structures."
     )
     parser.add_argument(
         "--check-only",

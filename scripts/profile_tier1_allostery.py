@@ -1,4 +1,4 @@
-"""Zero-Leakage Empirical Allostery Atlas on v1.0 tier1_dev (n=25).
+"""Zero-Leakage Empirical Allostery Atlas on v1.1 tier1_dev (n=25).
 
 Strictly operates on ``data/benchmarks/tier1_dev.json`` (18 preformed + 7 cryptic;
 5 Cryo-EM + 20 X-ray; 100% superfamily-unique intact biological assemblies).
@@ -1117,11 +1117,11 @@ def main() -> None:
     ctrl2a_tol_counts = Counter(r["control2a_meta"]["tolerance_level_used"] for r in target_records)
 
     payload = {
-        "schema_version": "tier1_allostery_atlas_v1.0",
+        "schema_version": "tier1_allostery_atlas_v1.1",
         "generated_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "zero_leakage_attestation": {
             "manifest_used": "data/benchmarks/tier1_dev.json",
-            "manifest_version": str(manifest.get("version", "1.0")),
+            "manifest_version": str(manifest.get("version", "1.1")),
             "n_targets": len(target_records),
             "tier2_holdout_read": False,
             "tier3_challenge_read": False,

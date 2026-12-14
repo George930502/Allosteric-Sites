@@ -268,16 +268,28 @@ def test_sbsmma_signed_delta_h_and_metadata() -> None:
 
 
 def test_encom_and_bio3d_metadata_and_protocol() -> None:
-    for solver, name in ((EnCoMSolver(), "encom_nrgten"), (Bio3DNMACNASolver(), "bio3d_nma_cna")):
-        assert isinstance(solver, AllostericSolver)
-        assert solver.metadata.solver_name == name
-        assert solver.metadata.track == "B"
-        assert solver.metadata.paradigm == "classical_physics"
-        assert solver.metadata.uses_custom_graph is True
-        assert solver.metadata.uses_external_ml is False
+    encom = EnCoMSolver()
+    bio3d = Bio3DNMACNASolver()
+    assert isinstance(encom, AllostericSolver)
+    assert encom.metadata.solver_name == "encom_nrgten"
+    assert encom.metadata.track == "B"
+    assert encom.metadata.paradigm == "classical_physics"
+    assert encom.metadata.taxonomy_group == "classical"
+    assert encom.metadata.hybrid_subtype is None
+    assert encom.metadata.uses_custom_graph is True
+    assert encom.metadata.uses_external_ml is False
 
-    assert EnCoMSolver().metadata.hyperparameters["r3_compatible"] is True
-    assert Bio3DNMACNASolver().metadata.hyperparameters["r3_native"] is True
+    assert isinstance(bio3d, AllostericSolver)
+    assert bio3d.metadata.solver_name == "bio3d_nma_cna"
+    assert bio3d.metadata.track == "B"
+    assert bio3d.metadata.paradigm == "hybrid_prior"
+    assert bio3d.metadata.taxonomy_group == "hybrid"
+    assert bio3d.metadata.hybrid_subtype == "H-CC"
+    assert bio3d.metadata.uses_custom_graph is True
+    assert bio3d.metadata.uses_external_ml is False
+
+    assert encom.metadata.hyperparameters["r3_compatible"] is True
+    assert bio3d.metadata.hyperparameters["r3_native"] is True
 
 
 def test_encom_and_bio3d_parsers_unit(tmp_path: Path) -> None:

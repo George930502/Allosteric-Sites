@@ -6,7 +6,7 @@ Strictly static-apo / static-holo analysis with ZERO classical MD inputs:
 3. Exact Kirchhoff spanning-tree thermostatistics (Ciftci-Erman framework):
    bare C-alpha geometric Laplacian vs. physicochemical energy-weighted Laplacian across beta sweep.
 
-Scope & Resolution Guardrail Note (Protocol v3.2):
+Scope & Resolution Guardrail Note (Protocol v3.3):
 - This script serves as the Tier R1 atomistic reference oracle (machine-precision
   differential baseline for ``src/evalpipe/hygiene.py`` on Tier R1 targets such as 4OBE and 1OPL).
 - Its ``5TBY`` section reflects pre-guardrail historical exploratory analysis only; in

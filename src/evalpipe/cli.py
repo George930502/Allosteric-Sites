@@ -17,6 +17,7 @@ from evalpipe.manifests import verify_manifest_hashes
 from evalpipe.runner import (
     evaluate_predictions_file,
     evaluate_solver,
+    evaluate_specificity,
     export_tier_inputs,
     load_solver,
     scaffold_solver,
@@ -288,21 +289,21 @@ def compare_cmd(
         str | None,
         typer.Option(
             "--taxonomy-group",
-            help="Filter candidates by D4 taxonomy group (all|classical|traditional_ml|deep_learning|cross_paradigm).",
+            help="Filter candidates by Policy D2 taxonomy group (all|classical|traditional_ml|deep_learning|hybrid).",
         ),
     ] = None,
-    include_quarantined: Annotated[
-        bool,
-        typer.Option(
-            "--include-quarantined",
-            help="Include quarantined cross_paradigm rows in the main leaderboard display (still marked QUARANTINED_CROSS_PARADIGM).",
-        ),
-    ] = False,
     holm_family_size: Annotated[
         int | None,
         typer.Option(
             "--holm-family-size",
-            help="Optional explicit Holm-Bonferroni family size m (defaults to number of comparable candidates).",
+            help="Optional explicit within-paradigm Holm-Bonferroni family size m (defaults to number of comparable candidates).",
+        ),
+    ] = None,
+    global_holm_family_size: Annotated[
+        int | None,
+        typer.Option(
+            "--global-holm-family-size",
+            help="Optional global cross-paradigm Holm-Bonferroni family size m_global to co-report alongside within-paradigm p_Holm.",
         ),
     ] = None,
     out_md: Annotated[
@@ -328,8 +329,8 @@ def compare_cmd(
             target_ids=parsed_target_ids,
             exclude_targets=parsed_exclude_targets,
             taxonomy_group=taxonomy_group,
-            include_quarantined=include_quarantined,
             holm_family_size=holm_family_size,
+            global_holm_family_size=global_holm_family_size,
             out_md=out_md,
             out_json=out_json,
             seed=seed,
@@ -474,6 +475,134 @@ def evaluate_predictions_cmd(
     if output is not None:
         out_resolved = output if output.is_absolute() else (root / output)
         console.print(f"Report written to: {out_resolved}")
+
+
+@app.command("specificity")
+def specificity_cmd(
+    solver: Annotated[
+        str,
+        typer.Option(
+            "--solver",
+            "-s",
+            help="Solver spec: 'path/to/file.py:ClassName' or 'pkg.module:ClassName'.",
+        ),
+    ],
+    positive_tier: Annotated[
+        BenchmarkTier,
+        typer.Option("--positive-tier", help="Positive allosteric benchmark tier (default tier1_dev)."),
+    ] = "tier1_dev",
+    negative_tier: Annotated[
+        BenchmarkTier,
+        typer.Option("--negative-tier", help="Rigid negative calibration tier (default aux_rigid_negatives)."),
+    ] = "aux_rigid_negatives",
+    beta: Annotated[
+        float,
+        typer.Option("--beta", help="Inverse temperature beta for canonical GraphBundle."),
+    ] = 0.5,
+    seed: Annotated[
+        int,
+        typer.Option("--seed", help="Deterministic random seed."),
+    ] = 42,
+    timeout_sec: Annotated[
+        float,
+        typer.Option("--timeout-sec", help="Uniform per-target wall-clock timeout in seconds (default 900.0)."),
+    ] = 900.0,
+    n_spatial_permutations: Annotated[
+        int,
+        typer.Option("--n-spatial-permutations", help="Spatial permutation replicates per protein for Z_spatial (default 50)."),
+    ] = 50,
+    pseudo_patch_size: Annotated[
+        int,
+        typer.Option("--pseudo-patch-size", help="Canonical BFS pseudo-orthosteric patch size for seeded diagnostic (default 12)."),
+    ] = 12,
+    confirm_one_shot_holdout: Annotated[
+        bool,
+        typer.Option("--confirm-one-shot-holdout", help="Explicitly confirm one-shot evaluation on tier2_holdout."),
+    ] = False,
+    unlock_tier3: Annotated[
+        bool,
+        typer.Option("--unlock-tier3", help="Explicitly unlock tier3_challenge."),
+    ] = False,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Optional JSON path to save SpecificityReport."),
+    ] = None,
+) -> None:
+    """Evaluate size-invariant, seed-honest specificity on tier1_dev + aux_rigid_negatives (Protocol v3.3, H-02)."""
+    root = default_repo_root()
+    try:
+        solver_obj, solver_sha = load_solver(solver, base_dir=root)
+        report = evaluate_specificity(
+            solver_obj,
+            positive_tier=positive_tier,
+            negative_tier=negative_tier,
+            beta=beta,
+            seed=seed,
+            timeout_sec=timeout_sec,
+            n_spatial_permutations=n_spatial_permutations,
+            pseudo_patch_size=pseudo_patch_size,
+            confirm_one_shot_holdout=confirm_one_shot_holdout,
+            unlock_tier3=unlock_tier3,
+            base_dir=root,
+            solver_spec=solver,
+            solver_sha256=solver_sha,
+            output_path=output,
+        )
+    except (
+        ImportError,
+        AttributeError,
+        PermissionError,
+        ValueError,
+        TypeError,
+        FileNotFoundError,
+        RuntimeError,
+    ) as exc:
+        console.print(f"[red]Specificity evaluation blocked/failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    table = Table(
+        title=(
+            f"Specificity Summary: {report.solver_metadata.solver_name} "
+            f"(status={report.status}, pos={report.positive_tier}, neg={report.negative_tier})"
+        )
+    )
+    table.add_column("Metric", style="bold")
+    table.add_column("Value")
+    table.add_row("Status", report.status)
+    table.add_row(
+        "Positives (failed / total)",
+        f"{report.n_positive_failed} / {report.n_positive_total}",
+    )
+    table.add_row(
+        "Negatives (failed / total)",
+        f"{report.n_negative_failed} / {report.n_negative_total}",
+    )
+    table.add_row(
+        "Z_spatial SepAUROC",
+        f"{report.z_spatial_sep_auroc:.4f}" if report.z_spatial_sep_auroc is not None else "N/A",
+    )
+    table.add_row(
+        "log(N_surf)-Residualized SepAUROC",
+        f"{report.size_residualized_sep_auroc:.4f}"
+        if report.size_residualized_sep_auroc is not None
+        else "N/A",
+    )
+    table.add_row(
+        "Adaptive FAR (Z_spatial)",
+        f"{report.adaptive_far:.2%}" if report.adaptive_far is not None else "N/A",
+    )
+    if report.pseudo_seed_diagnostic is not None:
+        pd = report.pseudo_seed_diagnostic
+        p_z = pd.get("z_spatial_sep_auroc")
+        p_far = pd.get("adaptive_far")
+        table.add_row(
+            "Pseudo-Seed Diagnostic (Z_spatial SepAUROC / FAR)",
+            f"{p_z:.4f} / {p_far:.2%}" if (p_z is not None and p_far is not None) else "N/A",
+        )
+    console.print(table)
+    if output is not None:
+        out_resolved = output if output.is_absolute() else (root / output)
+        console.print(f"Specificity report written to: {out_resolved}")
 
 
 if __name__ == "__main__":

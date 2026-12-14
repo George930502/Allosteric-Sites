@@ -1,4 +1,4 @@
-"""Reference Template Solver for the Allosteric-Sites Plug-In Sandbox.
+"""Reference Template Solver for the Allosteric-Sites Plug-In Sandbox (evalpipe 0.4.0 / Protocol v3.3).
 
 Copy this template (or run ``uv run evalpipe init-solver <name> --track A|B``)
 into ``submissions/<your_method>/solver.py`` and implement ``solve()``.
@@ -41,9 +41,9 @@ class TemplateSolver:
             family="template_reference",
             # Valid paradigms: "classical_physics", "ml_dl", "quantum_propagator",
             # "coarse_grained", "hardware_nisq", "hybrid_prior", "sanity_control".
-            # Valid D4 taxonomy_group values: "classical", "traditional_ml",
-            # "deep_learning", "cross_paradigm", "quantum_propagator",
-            # "coarse_grained", "hardware_nisq", "sanity_control".
+            # Valid Policy D2 taxonomy_group values: "classical", "traditional_ml",
+            # "deep_learning", "hybrid" (requires hybrid_subtype="H-CC"|"H-CM"|"H-CD"|"H-MD"),
+            # "quantum_propagator", "coarse_grained", "hardware_nisq", "sanity_control".
             # For ML/DL/hybrid solvers (track="B", uses_external_ml=True), also populate
             # training_source="..." and leakage_clean_targets=[...].
             paradigm="classical_physics",

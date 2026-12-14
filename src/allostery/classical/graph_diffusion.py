@@ -993,8 +993,8 @@ class BondToBondBagPypeSolver:
     Falls back explicitly to Track A Cα bond-to-bond on ``ResolutionTier.R3`` structures.
     """
 
-    def __init__(self, timeout_sec: int = 300) -> None:
-        self.timeout_sec = int(timeout_sec)
+    def __init__(self, timeout_sec: float = 900.0) -> None:
+        self.timeout_sec = float(timeout_sec)
         self.metadata = SolverMetadata(
             solver_name="bond_to_bond_bagpype",
             family="kirchhoff_graph",

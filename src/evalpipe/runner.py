@@ -13,6 +13,7 @@ Architectural invariant:
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -28,6 +29,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from evalpipe.contract import (
     AllostericSolver,
@@ -35,9 +37,13 @@ from evalpipe.contract import (
     EvaluationRunReport,
     SolverMetadata,
     SolverOutput,
+    SpecificityReport,
+    SpecificityTargetRecord,
     TargetEvalRecord,
 )
 from evalpipe.controls import (
+    _build_surface_adjacency,
+    _grow_bfs_patch_deterministic,
     negative_control_1_random_background,
     negative_control_2a_matched_surface_patches,
     null_n1_maslov_sneppen,
@@ -45,17 +51,20 @@ from evalpipe.controls import (
     null_n4_random_seed_patches,
 )
 from evalpipe.hygiene import (
+    AA3_TO_1,
+    MODIFIED_AA_MAP,
+    STANDARD_AA,
     CleanedStructure,
     GraphBundle,
     build_structural_graph,
     compute_preprocessing_covariates,
-    extract_partner_contacts,
     load_and_clean_structure,
+    parse_mmcif_atoms,
 )
 from evalpipe.manifests import (
     _kabsch_weighted,
+    align_sequences_nw,
     compute_sha256,
-    extract_ca_and_sequence,
     load_manifest,
     verify_manifest_hashes,
 )
@@ -69,7 +78,7 @@ from evalpipe.metrics import (
 from evalpipe.models import BenchmarkEntry, TierManifest
 from evalpipe.projection import build_surface_and_distal_mask, project_cleaned_structure
 
-HARNESS_VERSION: str = "0.3.0"
+HARNESS_VERSION: str = "0.4.0"
 
 MANIFEST_REL_PATHS: dict[str, str] = {
     "tier1_dev": "data/benchmarks/tier1_dev.json",
@@ -273,6 +282,37 @@ def _align_solver_output(
     return scores, c_mat
 
 
+def _run_solver_with_timeout(
+    solver: AllostericSolver,
+    structure: CleanedStructure,
+    graph: GraphBundle,
+    ortho_keys: list[str],
+    *,
+    seed: int,
+    timeout_sec: float = 900.0,
+) -> SolverOutput:
+    """Invoke ``solver.solve(...)`` under a uniform SIGALRM wall-clock timeout (H-03)."""
+    use_alarm = (
+        timeout_sec > 0.0
+        and math.isfinite(timeout_sec)
+        and hasattr(signal, "SIGALRM")
+        and threading.current_thread() is threading.main_thread()
+    )
+    if not use_alarm:
+        return solver.solve(structure, graph, ortho_keys, seed=seed)
+
+    def _alarm_handler(_signum: int, _frame: Any) -> None:
+        raise TimeoutError(f"Solver exceeded harness timeout_sec={timeout_sec:.1f}s")
+
+    prev_handler = signal.signal(signal.SIGALRM, _alarm_handler)
+    signal.setitimer(signal.ITIMER_REAL, float(timeout_sec))
+    try:
+        return solver.solve(structure, graph, ortho_keys, seed=seed)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        signal.signal(signal.SIGALRM, prev_handler)
+
+
 def _summarize_control2a(raw: dict[str, Any]) -> dict[str, Any]:
     """Keep all scientific Control 2A diagnostics while omitting bulky per-patch index lists."""
     keep_keys = (
@@ -298,6 +338,7 @@ def _summarize_control2a(raw: dict[str, Any]) -> dict[str, Any]:
         "n_eligible_residues",
         "n_perm_pool_residues",
         "patch_size",
+        "site_sizes",
         "target_dist_A",
         "bank_mean_dist_A",
         "mean_dist_gap_A",
@@ -339,31 +380,44 @@ def _run_full_mode_nulls(
     *,
     seed: int,
     n_replicates: int = 5,
+    timeout_sec: float = 900.0,
 ) -> dict[str, Any]:
-    """Run Nulls N1, N2, and (if orthosteric-seeded) N4 diagnostics in full mode."""
+    """Run Nulls N1, N2, and (if orthosteric-seeded) N4 diagnostics in full mode (H-03, H-10, H-15)."""
     nulls_out: dict[str, Any] = {}
     allo_set = set(entry.allosteric_residues_distal or entry.allosteric_residues)
+    secondary_set = set(entry.known_secondary_allosteric_residues) - allo_set
+    secondary_mask = np.asarray(
+        [r.key in secondary_set for r in structure.residues], dtype=bool
+    )
     labels_all = np.asarray([1 if r.key in allo_set else 0 for r in structure.residues], dtype=int)
 
-    def _score_null_pr_auc(g_mod: GraphBundle, ortho_override: list[str]) -> float | None:
+    def _score_null_pr_auc(
+        g_mod: GraphBundle, ortho_override: list[str]
+    ) -> tuple[float | None, bool]:
         if solver is None:
-            return None
+            return None, False
         try:
-            out = solver.solve(structure, g_mod, ortho_override, seed=seed)
+            out = _run_solver_with_timeout(
+                solver,
+                structure,
+                g_mod,
+                list(ortho_override),
+                seed=seed,
+                timeout_sec=timeout_sec,
+            )
             out_valid = SolverOutput.model_validate(out)
             sc, _ = _align_solver_output(structure, out_valid)
-            # Protocol v3.2 (F-RT-09): Always mask the TRUE orthosteric site in projection
-            # so N4 shares the exact same distal_mask denominator as the real run (never
-            # leaking the orthosteric active site into background as false positives).
+            # Protocol v3.3 (F-RT-09, H-10): Always mask the TRUE orthosteric site AND
+            # known secondary allosteric residues so nulls share the exact distal denominator.
             proj = project_cleaned_structure(structure, sc, ortho_keys=entry.orthosteric_residues)
-            dmask = np.asarray(proj.distal_mask, dtype=bool)
+            dmask = np.asarray(proj.distal_mask, dtype=bool) & (~secondary_mask)
             d_scores = np.asarray(proj.per_residue_scores, dtype=float)[dmask]
             d_labels = labels_all[dmask]
-            return compute_pr_auc(d_scores, d_labels)
+            return compute_pr_auc(d_scores, d_labels), False
         except Exception:
-            return 0.0
+            return None, True
 
-    # Protocol v3.2 (F-H2): Run canonical GraphBundle nulls N1/N2 ONLY for live solvers
+    # Protocol v3.3 (F-H2): Run canonical GraphBundle nulls N1/N2 ONLY for live solvers
     # that actually consume GraphBundle (not custom-graph Track B or sanity controls).
     run_graph_nulls = (
         solver is not None
@@ -389,13 +443,18 @@ def _run_full_mode_nulls(
             seed=seed,
         )
         n1_pr_aucs: list[float] = []
+        n1_failed = 0
         for w_rep in n1_mats:
             g_rep = dataclasses.replace(graph, weight_matrix=w_rep)
-            val = _score_null_pr_auc(g_rep, entry.orthosteric_residues)
-            if val is not None:
+            val, failed = _score_null_pr_auc(g_rep, entry.orthosteric_residues)
+            if failed:
+                n1_failed += 1
+            elif val is not None:
                 n1_pr_aucs.append(val)
         nulls_out["N1_maslov_sneppen"] = {
             "n_replicates": len(n1_mats),
+            "n_null_ok": len(n1_pr_aucs),
+            "n_null_failed": n1_failed,
             "mean_pr_auc": float(np.mean(n1_pr_aucs)) if n1_pr_aucs else None,
             "evaluated": bool(n1_pr_aucs),
         }
@@ -410,13 +469,18 @@ def _run_full_mode_nulls(
             seed=seed + 100,
         )
         n2_pr_aucs: list[float] = []
+        n2_failed = 0
         for w_rep in n2_mats:
             g_rep = dataclasses.replace(graph, weight_matrix=w_rep)
-            val = _score_null_pr_auc(g_rep, entry.orthosteric_residues)
-            if val is not None:
+            val, failed = _score_null_pr_auc(g_rep, entry.orthosteric_residues)
+            if failed:
+                n2_failed += 1
+            elif val is not None:
                 n2_pr_aucs.append(val)
         nulls_out["N2_distance_shell_shuffle"] = {
             "n_replicates": len(n2_mats),
+            "n_null_ok": len(n2_pr_aucs),
+            "n_null_failed": n2_failed,
             "mean_pr_auc": float(np.mean(n2_pr_aucs)) if n2_pr_aucs else None,
             "evaluated": bool(n2_pr_aucs),
         }
@@ -435,13 +499,18 @@ def _run_full_mode_nulls(
             seed=seed + 200,
         )
         n4_pr_aucs: list[float] = []
+        n4_failed = 0
         for patch in n4_res["patches"]:
             patch_keys = [structure.residues[i].key for i in patch]
-            val = _score_null_pr_auc(graph, patch_keys)
-            if val is not None:
+            val, failed = _score_null_pr_auc(graph, patch_keys)
+            if failed:
+                n4_failed += 1
+            elif val is not None:
                 n4_pr_aucs.append(val)
         nulls_out["N4_random_seed_patches"] = {
             "n_replicates": int(n4_res["n_patches"]),
+            "n_null_ok": len(n4_pr_aucs),
+            "n_null_failed": n4_failed,
             "mean_pr_auc": float(np.mean(n4_pr_aucs)) if n4_pr_aucs else None,
             "evaluated": bool(n4_pr_aucs),
         }
@@ -449,12 +518,64 @@ def _run_full_mode_nulls(
     return nulls_out
 
 
+def _match_chain_ca_pairs(
+    holo_chain_res: list[tuple[str, str, np.ndarray]],
+    apo_chain_res: list[tuple[str, str, np.ndarray]],
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Match Cα coordinates between one holo chain and one apo chain via exact seq_id or NW alignment.
+
+    Each residue tuple is ``(seq_tok, aa1, ca_xyz)``. Returns ``(holo_ca, apo_ca, seq_id)``.
+    """
+    holo_by_tok = {tok: idx for idx, (tok, _, _) in enumerate(holo_chain_res)}
+    exact_h: list[np.ndarray] = []
+    exact_a: list[np.ndarray] = []
+    exact_aa_match = 0
+    for tok, aa_a, xyz_a in apo_chain_res:
+        h_idx = holo_by_tok.get(tok)
+        if h_idx is not None:
+            exact_h.append(holo_chain_res[h_idx][2])
+            exact_a.append(xyz_a)
+            if holo_chain_res[h_idx][1] == aa_a:
+                exact_aa_match += 1
+
+    min_len = min(len(holo_chain_res), len(apo_chain_res))
+    if len(exact_h) >= 3 and min_len > 0:
+        seq_id_exact = float(exact_aa_match) / float(len(exact_h))
+        if seq_id_exact >= 0.50:
+            return (
+                np.asarray(exact_h, dtype=np.float64),
+                np.asarray(exact_a, dtype=np.float64),
+                seq_id_exact,
+            )
+
+    if min_len < 3:
+        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.float64), 0.0
+
+    seq_h = "".join(aa for _, aa, _ in holo_chain_res)
+    seq_a = "".join(aa for _, aa, _ in apo_chain_res)
+    aligned_pairs, n_matches = align_sequences_nw(seq_h, seq_a)
+    seq_id = float(n_matches) / float(min_len)
+    if len(aligned_pairs) < 3 or seq_id < 0.50:
+        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.float64), seq_id
+
+    nw_h = np.asarray([holo_chain_res[i][2] for i, _ in aligned_pairs], dtype=np.float64)
+    nw_a = np.asarray([apo_chain_res[j][2] for _, j in aligned_pairs], dtype=np.float64)
+    return nw_h, nw_a, seq_id
+
+
 def _extract_holo_ligand_in_apo_frame(
     entry: BenchmarkEntry,
     apo_structure: CleanedStructure,
     base_dir: Path,
-) -> np.ndarray | None:
-    """Extract holo allosteric ligand heavy atoms aligned to the apo frame via Kabsch Cα superposition.
+) -> list[np.ndarray] | None:
+    """Extract per-instance holo allosteric ligand heavy atoms aligned to the apo frame (H-18, H-12).
+
+    Groups ligand atoms by ``(auth_asym_id, auth_seq_id, ins_code, comp_id)`` so
+    multi-copy symmetric ligands never collapse to an empty oligomer center.
+    Performs global Kabsch alignment on 1-to-1 chain matches, per-subunit Kabsch
+    alignment across symmetric ``_asm1.cif`` biological assembly copies (``A``,
+    ``A-2``, ...), and Needleman-Wunsch sequence-aligned chain matching when holo
+    and apo chain IDs differ (e.g., ``holo_chains=['R']`` vs. apo chains).
 
     Returns ``None`` cleanly on ligand-free targets (e.g., 5TBY, 1NKP), blind/negative
     entries, or when the holo mmCIF is absent.
@@ -465,43 +586,149 @@ def _extract_holo_ligand_in_apo_frame(
     if not holo_path.exists():
         return None
     try:
-        holo_chains = entry.holo_chains if entry.holo_chains else entry.apo_chains
-        contacts = extract_partner_contacts(
-            holo_path,
-            protein_chains=holo_chains,
-            ligand_comps=[entry.allosteric_ligand_comp],
-            cutoff=4.5,
-        )
-        lig_coords = np.asarray(contacts["partner_coords"], dtype=np.float64)
-        if lig_coords.size == 0:
+        target_comp = entry.allosteric_ligand_comp.upper()
+        holo_chains = list(entry.holo_chains) if entry.holo_chains else list(entry.apo_chains)
+        holo_chain_set = set(holo_chains)
+        atoms = parse_mmcif_atoms(holo_path)
+
+        # Group holo polymer atoms & Cα records by chain, and ligand atoms by instance key.
+        holo_prot_pts_by_chain: dict[str, list[np.ndarray]] = {}
+        holo_ca_grouped: dict[str, list[tuple[int, str, str, np.ndarray]]] = {}
+        lig_instances_raw: dict[tuple[str, int, str, str], list[np.ndarray]] = {}
+
+        for a in atoms:
+            ch = a["asym"]
+            comp = a["comp"]
+            xyz = np.asarray(a["xyz"], dtype=np.float64)
+            mapped_comp: str | None = None
+            if a["group"] == "ATOM" and comp in STANDARD_AA:
+                mapped_comp = comp
+            elif comp in MODIFIED_AA_MAP:
+                mapped_comp = MODIFIED_AA_MAP[comp]
+
+            if mapped_comp is not None and ch in holo_chain_set:
+                holo_prot_pts_by_chain.setdefault(ch, []).append(xyz)
+                if a["atom"] == "CA":
+                    aa1 = AA3_TO_1.get(mapped_comp, "X")
+                    holo_ca_grouped.setdefault(ch, []).append((a["seq"], a["ins_code"], aa1, xyz))
+                continue
+
+            if comp == target_comp and comp != "HOH":
+                lig_instances_raw.setdefault(
+                    (ch, a["seq"], a["ins_code"], comp), []
+                ).append(xyz)
+
+        if not lig_instances_raw or not holo_prot_pts_by_chain:
             return None
-        holo_ca, _, holo_keys = extract_ca_and_sequence(holo_path, chains=holo_chains)
-        holo_key_to_idx = {k: i for i, k in enumerate(holo_keys)}
-        # Match residues by exact canonical key, falling back to auth_seq_id on single-chain pairs.
-        matched_apo: list[np.ndarray] = []
-        matched_holo: list[np.ndarray] = []
+
+        # Build per-chain protein KD-trees to find contacting ligand instances and their host chains.
+        chain_trees: dict[str, cKDTree] = {
+            ch: cKDTree(np.asarray(pts, dtype=np.float64))
+            for ch, pts in holo_prot_pts_by_chain.items()
+            if pts
+        }
+        if not chain_trees:
+            return None
+
+        contacting_instances: list[tuple[np.ndarray, str]] = []
+        best_overall: tuple[float, np.ndarray, str] | None = None
+        for inst_key in sorted(lig_instances_raw.keys()):
+            inst_arr = np.asarray(lig_instances_raw[inst_key], dtype=np.float64).reshape(-1, 3)
+            # Identify the primary host holo chain (most heavy-atom contacts <= 4.5 A,
+            # tie-breaking by minimum heavy-atom distance then chain ID).
+            best_contact_rank: tuple[int, float, str] | None = None
+            primary_contact_ch: str | None = None
+            inst_best_d = float("inf")
+            inst_best_ch = ""
+            for ch, tree in chain_trees.items():
+                dists, _ = tree.query(inst_arr, k=1)
+                dmin = float(np.min(dists))
+                n_contacts = int(np.sum(dists <= 4.5))
+                if n_contacts > 0:
+                    rank = (-n_contacts, dmin, ch)
+                    if best_contact_rank is None or rank < best_contact_rank:
+                        best_contact_rank = rank
+                        primary_contact_ch = ch
+                if dmin < inst_best_d:
+                    inst_best_d = dmin
+                    inst_best_ch = ch
+            if primary_contact_ch is not None:
+                contacting_instances.append((inst_arr, primary_contact_ch))
+            if best_overall is None or inst_best_d < best_overall[0]:
+                best_overall = (inst_best_d, inst_arr, inst_best_ch)
+
+        if not contacting_instances and best_overall is not None:
+            contacting_instances.append((best_overall[1], best_overall[2]))
+        if not contacting_instances:
+            return None
+
+        # Sort holo Cα records per chain and group apo Cα records per chain.
+        holo_chain_res: dict[str, list[tuple[str, str, np.ndarray]]] = {}
+        for ch, items in holo_ca_grouped.items():
+            items.sort(key=lambda t: (t[0], t[1]))
+            holo_chain_res[ch] = [(f"{seq}{ins}", aa1, xyz) for seq, ins, aa1, xyz in items]
+
+        apo_chain_res: dict[str, list[tuple[str, str, np.ndarray]]] = {}
         for idx_a, res_a in enumerate(apo_structure.residues):
-            idx_h = holo_key_to_idx.get(res_a.key)
-            if idx_h is not None:
-                matched_apo.append(apo_structure.ca_coords[idx_a])
-                matched_holo.append(holo_ca[idx_h])
-        if len(matched_apo) < 3 and len(apo_structure.chains) == 1 and len(holo_chains) == 1:
-            holo_by_seq = {k.split(":", 1)[1]: i for i, k in enumerate(holo_keys) if ":" in k}
-            matched_apo.clear()
-            matched_holo.clear()
-            for idx_a, res_a in enumerate(apo_structure.residues):
-                seq_tok = f"{res_a.auth_seq_id}{res_a.ins_code}"
-                idx_h = holo_by_seq.get(seq_tok)
-                if idx_h is not None:
-                    matched_apo.append(apo_structure.ca_coords[idx_a])
-                    matched_holo.append(holo_ca[idx_h])
-        if len(matched_apo) < 3:
-            return None
-        rot, trans = _kabsch_weighted(
-            np.asarray(matched_holo, dtype=np.float64),
-            np.asarray(matched_apo, dtype=np.float64),
-        )
-        return lig_coords.reshape(-1, 3) @ rot.T + trans
+            tok = f"{res_a.auth_seq_id}{res_a.ins_code}"
+            aa1 = AA3_TO_1.get(res_a.comp, "X")
+            apo_chain_res.setdefault(res_a.chain, []).append(
+                (tok, aa1, apo_structure.ca_coords[idx_a])
+            )
+
+        # Unified per-subunit homologous Kabsch projection (H-18):
+        # Maps every ligand instance from its primary host holo chain onto ALL homologous
+        # apo chains (seq_id >= 0.70 OR exact/assembly-prefix match with seq_id >= 0.50;
+        # falling back to best seq_id >= 0.50 chain when renamed), handling 1-to-1 monomers,
+        # swapped homodimer chains (e.g. 6BL1 A<->B), AU homodimers (apo=['A','B'] vs holo=['A']),
+        # biological assemblies (_asm1.cif: A, A-2, ...), and renamed chains (8JXS R->A).
+        apo_chains = list(apo_structure.chains)
+        transformed: list[np.ndarray] = []
+        emitted_centroids: list[np.ndarray] = []
+
+        def _append_unique(coords_xform: np.ndarray) -> None:
+            c = coords_xform.mean(axis=0)
+            if all(float(np.linalg.norm(c - prev)) > 2.0 for prev in emitted_centroids):
+                emitted_centroids.append(c)
+                transformed.append(coords_xform)
+
+        for h_ch in holo_chains:
+            h_res = holo_chain_res.get(h_ch)
+            if not h_res or len(h_res) < 3:
+                continue
+            insts_for_h = [inst for inst, host_ch in contacting_instances if host_ch == h_ch]
+            if not insts_for_h:
+                continue
+
+            matched_homologs: list[tuple[float, str, np.ndarray, np.ndarray]] = []
+            fallback_matches: list[tuple[float, str, np.ndarray, np.ndarray]] = []
+            for a_ch in apo_chains:
+                a_res = apo_chain_res.get(a_ch)
+                if not a_res:
+                    continue
+                mh, ma, seq_id = _match_chain_ca_pairs(h_res, a_res)
+                if mh.shape[0] < 3 or seq_id < 0.50:
+                    continue
+                is_name_or_asm = (a_ch == h_ch) or (a_ch.split("-", 1)[0] == h_ch)
+                if seq_id >= 0.70 or is_name_or_asm:
+                    matched_homologs.append((seq_id, a_ch, mh, ma))
+                else:
+                    fallback_matches.append((seq_id, a_ch, mh, ma))
+
+            if matched_homologs:
+                chosen = matched_homologs
+            elif fallback_matches:
+                fallback_matches.sort(key=lambda item: (-item[0], item[1]))
+                chosen = fallback_matches[:1]
+            else:
+                chosen = []
+
+            for _, _, mh, ma in chosen:
+                rot, trans = _kabsch_weighted(mh, ma)
+                for inst in insts_for_h:
+                    _append_unique(inst @ rot.T + trans)
+
+        return transformed if transformed else None
     except Exception:
         return None
 
@@ -518,6 +745,7 @@ def _evaluate_single_target(
     seed: int,
     base_dir: Path,
     solver: AllostericSolver | None = None,
+    timeout_sec: float = 900.0,
 ) -> TargetEvalRecord:
     """Run the canonical downstream evaluation pipeline for one target.
 
@@ -542,8 +770,8 @@ def _evaluate_single_target(
     )
 
     # Pre-compute distal mask & prevalence so even failed targets keep denominator metadata.
-    # Protocol v3.2 (F-H6): unpack distal_mask_arr (matching proj.distal_mask scored below)
-    # and log surface-eligible count separately in covariates.
+    # Protocol v3.3 (F-H6, H-10): unpack distal_mask_arr and exclude known secondary
+    # allosteric residues from negative evaluation while logging n_secondary_masked.
     distal_mask_arr, _, eligible_mask_arr = build_surface_and_distal_mask(
         structure.ca_coords,
         structure.heavy_atoms_by_idx,
@@ -551,11 +779,20 @@ def _evaluate_single_target(
         structure.ca_neighbors_10a_array,
         ortho_idx,
     )
-    n_distal_eligible = int(np.sum(distal_mask_arr))
-    covariates["n_surface_eligible"] = int(np.sum(eligible_mask_arr))
     allo_set = set(allo_keys)
+    secondary_set = set(entry.known_secondary_allosteric_residues) - allo_set
+    secondary_mask = np.asarray(
+        [r.key in secondary_set for r in structure.residues], dtype=bool
+    )
+    secondary_idx = [i for i, flag in enumerate(secondary_mask) if flag]
+    eval_distal_mask = distal_mask_arr & (~secondary_mask)
+    n_secondary_masked = int(np.sum(distal_mask_arr & secondary_mask))
+
+    n_distal_eligible = int(np.sum(eval_distal_mask))
+    covariates["n_surface_eligible"] = int(np.sum(eligible_mask_arr))
+    covariates["n_secondary_masked"] = n_secondary_masked
     labels_all = np.asarray([1 if r.key in allo_set else 0 for r in structure.residues], dtype=int)
-    n_allo_distal = int(np.sum(labels_all[distal_mask_arr])) if not is_blind else 0
+    n_allo_distal = int(np.sum(labels_all[eval_distal_mask])) if not is_blind else 0
     pi_p = (
         float(n_allo_distal / n_distal_eligible)
         if (not is_blind and n_distal_eligible > 0)
@@ -573,20 +810,25 @@ def _evaluate_single_target(
         except Exception as exc:
             error_message = f"SolverOutput validation/alignment failed: {exc}"
 
-    # Protocol v3.2 (F-RT-11): Close the silent all-zero / constant-vector loophole.
-    # Returning a constant vector (e.g. [0.0]*N on caught error/timeout) would otherwise
-    # earn tie-averaged PR-AUC = pi_p and EF@5% = 1.0 over honest failure (0.0).
+    # Protocol v3.3 (F-RT-11, H-04): Enforce non-degeneracy strictly on the distal
+    # evaluation pool (eval_distal_mask), closing the ortho-only non-zero loophole.
     resolved_fail_status: Literal["failed", "timeout", "failed_degenerate"] = failure_status
-    if (
-        error_message is None
-        and aligned_scores is not None
-        and not is_blind
-        and aligned_scores.size > 0
-        and float(np.ptp(aligned_scores)) <= 1e-12
-    ):
-        error_message = "Degenerate constant score vector (ptp <= 1e-12; scored identically to failure)."
-        resolved_fail_status = "failed_degenerate"
+    if error_message is None and aligned_scores is not None and not is_blind:
+        distal_gate_scores = aligned_scores[eval_distal_mask]
+        if (
+            distal_gate_scores.size == 0
+            or not bool(np.all(np.isfinite(distal_gate_scores)))
+            or float(np.ptp(distal_gate_scores)) <= 1e-12
+        ):
+            error_message = (
+                "Degenerate distal score vector (non-finite or distal ptp <= 1e-12; "
+                "scored identically to failure)."
+            )
+            resolved_fail_status = "failed_degenerate"
 
+    has_holo_ligand = bool(
+        not is_blind and entry.holo_cif_path and entry.allosteric_ligand_comp
+    )
     if error_message is not None or aligned_scores is None:
         return TargetEvalRecord(
             target_id=entry.target_id,
@@ -611,6 +853,8 @@ def _evaluate_single_target(
             top1_any_overlap=None if is_blind else False,
             top3_any_overlap=None if is_blind else False,
             top5_any_overlap=None if is_blind else False,
+            dca_hit_4a=False if has_holo_ligand else None,
+            dcc_hit_10a=False if has_holo_ligand else None,
             pi_p=pi_p,
             n_distal_eligible=n_distal_eligible,
             n_allosteric_distal=n_allo_distal,
@@ -656,7 +900,7 @@ def _evaluate_single_target(
             covariates=covariates,
         )
 
-    dmask = np.asarray(proj.distal_mask, dtype=bool)
+    dmask = np.asarray(proj.distal_mask, dtype=bool) & (~secondary_mask)
     distal_scores = np.asarray(proj.per_residue_scores, dtype=np.float64)[dmask]
     distal_labels = labels_all[dmask]
 
@@ -665,11 +909,15 @@ def _evaluate_single_target(
     ef_5pct = compute_enrichment_factor(distal_scores, distal_labels, top_frac=0.05)
     ef_10pct = compute_enrichment_factor(distal_scores, distal_labels, top_frac=0.10)
     holo_lig_atoms = _extract_holo_ligand_in_apo_frame(entry, structure, base_dir)
+    ca_coords_by_key = {
+        r.key: structure.ca_coords[i] for i, r in enumerate(structure.residues)
+    }
     hits = evaluate_top5_hits(
         proj.sites,
         allo_keys,
         holo_ligand_atoms=holo_lig_atoms,
         true_sites=entry.allosteric_sites,
+        ca_coords_by_key=ca_coords_by_key,
     )
 
     n_draws = 200 if mode == "fast" else 10000
@@ -677,9 +925,19 @@ def _evaluate_single_target(
         proj.per_residue_scores,
         allo_idx,
         ortho_idx,
+        exclude_indices=secondary_idx if secondary_idx else None,
         n_draws=n_draws,
         seed=seed,
     )
+    allo_sites_idx: list[list[int]] | None = None
+    if entry.allosteric_sites:
+        mapped_sites = [
+            [structure.key_to_idx[k] for k in s if k in structure.key_to_idx]
+            for s in entry.allosteric_sites
+        ]
+        valid_mapped = [s for s in mapped_sites if len(s) >= 3]
+        if valid_mapped:
+            allo_sites_idx = valid_mapped
     c2a_raw = negative_control_2a_matched_surface_patches(
         proj.per_residue_scores,
         structure.ca_coords,
@@ -690,6 +948,7 @@ def _evaluate_single_target(
         ca_dmat=structure.ca_dmat,
         heavy_atoms_by_idx=structure.heavy_atoms_by_idx,
         residue_keys=[r.key for r in structure.residues],
+        allo_sites_indices=allo_sites_idx,
         n_draws=n_draws,
         seed=seed,
     )
@@ -706,6 +965,7 @@ def _evaluate_single_target(
             proj.surface_mask,
             solver,
             seed=seed,
+            timeout_sec=timeout_sec,
         )
 
     return TargetEvalRecord(
@@ -755,6 +1015,7 @@ def _run_se3_permutation_invariance_check(
     *,
     seed: int,
     n_rotations: int = 2,
+    timeout_sec: float = 900.0,
 ) -> dict[str, Any]:
     """Check SE(3) rigid-body rotation+translation and residue-order permutation invariance."""
     n = len(structure.residues)
@@ -795,7 +1056,7 @@ def _run_se3_permutation_invariance_check(
         ]
         new_struct = CleanedStructure(
             pdb_id=structure.pdb_id,
-            cif_path=structure.cif_path,
+            cif_path="<in-memory-transformed>",
             chains=list(structure.chains),
             method=structure.method,
             resolution_A=structure.resolution_A,
@@ -827,7 +1088,14 @@ def _run_se3_permutation_invariance_check(
         )
 
         try:
-            out = solver.solve(new_struct, new_graph, entry.orthosteric_residues, seed=seed)
+            out = _run_solver_with_timeout(
+                solver,
+                new_struct,
+                new_graph,
+                list(entry.orthosteric_residues),
+                seed=seed,
+                timeout_sec=timeout_sec,
+            )
             validated = SolverOutput.model_validate(out)
             xform_scores_in_new_order, _ = _align_solver_output(new_struct, validated)
             xform_scores_orig_order = xform_scores_in_new_order[inv_perm]
@@ -863,15 +1131,18 @@ def _run_se3_permutation_invariance_check(
 
 
 def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Compute aggregate_summary (overall/preformed/cryptic) and covariate_breakdowns."""
+    """Compute aggregate_summary (overall/preformed/cryptic/by_archetype/by_resolution_tier) and covariate_breakdowns."""
 
     def _agg(subset: list[TargetEvalRecord]) -> dict[str, Any]:
         scored = [r for r in subset if r.pr_auc is not None and r.auroc is not None]
         if not scored:
             return {
                 "n": 0,
-                "n_failed": sum(1 for r in subset if r.status == "failed"),
+                "n_failed": sum(1 for r in subset if r.status not in ("ok", "blind_predicted")),
+                "n_timeout": sum(1 for r in subset if r.status == "timeout"),
+                "n_failed_degenerate": sum(1 for r in subset if r.status == "failed_degenerate"),
                 "mean_pr_auc": None,
+                "median_pr_auc": None,
                 "mean_auroc": None,
                 "mean_ef_5pct": None,
                 "mean_ef_10pct": None,
@@ -882,12 +1153,21 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
                 "top1_any_overlap_rate": None,
                 "top3_any_overlap_rate": None,
                 "top5_any_overlap_rate": None,
+                "dca_hit_4a_rate": None,
+                "dcc_hit_10a_rate": None,
+                "n_holo_evaluated": 0,
                 "mean_runtime_sec": float(np.mean([r.runtime_sec for r in subset])) if subset else 0.0,
             }
+        pr_vals = [float(r.pr_auc) for r in scored]
+        dca_vals = [1.0 if r.dca_hit_4a else 0.0 for r in scored if r.dca_hit_4a is not None]
+        dcc_vals = [1.0 if r.dcc_hit_10a else 0.0 for r in scored if r.dcc_hit_10a is not None]
         return {
             "n": len(scored),
-            "n_failed": sum(1 for r in scored if r.status == "failed"),
-            "mean_pr_auc": float(np.mean([float(r.pr_auc) for r in scored])),
+            "n_failed": sum(1 for r in scored if r.status not in ("ok", "blind_predicted")),
+            "n_timeout": sum(1 for r in scored if r.status == "timeout"),
+            "n_failed_degenerate": sum(1 for r in scored if r.status == "failed_degenerate"),
+            "mean_pr_auc": float(np.mean(pr_vals)),
+            "median_pr_auc": float(np.median(pr_vals)),
             "mean_auroc": float(np.mean([float(r.auroc) for r in scored])),
             "mean_ef_5pct": float(np.mean([float(r.ef_5pct or 0.0) for r in scored])),
             "mean_ef_10pct": float(np.mean([float(r.ef_10pct or 0.0) for r in scored])),
@@ -904,11 +1184,14 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
             "top5_any_overlap_rate": float(
                 np.mean([1.0 if r.top5_any_overlap else 0.0 for r in scored])
             ),
+            "dca_hit_4a_rate": float(np.mean(dca_vals)) if dca_vals else None,
+            "dcc_hit_10a_rate": float(np.mean(dcc_vals)) if dcc_vals else None,
+            "n_holo_evaluated": len(dca_vals),
             "mean_runtime_sec": float(np.mean([r.runtime_sec for r in scored])),
         }
 
     def _agg_cluster_collapsed(subset: list[TargetEvalRecord]) -> dict[str, Any]:
-        """Protocol v3.2 (F-H4 / F-RT-03): Stratum-pure family-cluster-collapsed equal-weight aggregate."""
+        """Protocol v3.3 (F-H4 / F-RT-03): Stratum-pure family-cluster-collapsed equal-weight aggregate."""
         scored = [r for r in subset if r.pr_auc is not None and r.auroc is not None]
         if not scored:
             return {
@@ -930,7 +1213,7 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
         clusters: dict[str, list[TargetEvalRecord]] = {}
         for r in scored:
             base_cid = str(r.covariates.get("homolog_cluster") or r.target_id)
-            # Protocol v3.2 (F-RT-03): Collapse by (homolog_cluster, stratum) to guarantee
+            # Protocol v3.3 (F-RT-03): Collapse by (homolog_cluster, stratum) to guarantee
             # strict stratum purity and order-invariance on mixed-stratum clusters.
             cid = f"{base_cid}::{r.stratum}"
             clusters.setdefault(cid, []).append(r)
@@ -961,20 +1244,34 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
     non_blind = [r for r in records if r.stratum not in ("blind", "rigid_negative")]
     preformed = [r for r in non_blind if r.stratum == "preformed"]
     cryptic = [r for r in non_blind if r.stratum == "cryptic"]
+    by_archetype = {
+        arch: _agg([r for r in non_blind if r.archetype == arch])
+        for arch in sorted({r.archetype for r in non_blind})
+    }
+    by_resolution_tier = {
+        rt: _agg([r for r in non_blind if r.resolution_tier == rt])
+        for rt in sorted({r.resolution_tier for r in non_blind})
+    }
 
+    n_failed_degenerate_total = sum(1 for r in records if r.status == "failed_degenerate")
     aggregate = {
         "overall": _agg(non_blind),
         "cluster_collapsed": _agg_cluster_collapsed(non_blind),
         "preformed": _agg(preformed),
         "cryptic": _agg(cryptic),
-        "n_failed": sum(1 for r in records if r.status in ("failed", "timeout", "failed_degenerate")),
+        "by_archetype": by_archetype,
+        "by_resolution_tier": by_resolution_tier,
+        "n_failed": sum(1 for r in records if r.status not in ("ok", "blind_predicted")),
         "n_timeout": sum(1 for r in records if r.status == "timeout"),
-        "n_degenerate": sum(1 for r in records if r.status == "failed_degenerate"),
+        "n_failed_degenerate": n_failed_degenerate_total,
+        "n_degenerate": n_failed_degenerate_total,
         "n_blind": sum(1 for r in records if r.stratum in ("blind", "rigid_negative")),
         "mean_runtime_sec": float(np.mean([r.runtime_sec for r in records])) if records else 0.0,
     }
 
     covariate_breakdowns = {
+        "by_archetype": by_archetype,
+        "by_resolution_tier": by_resolution_tier,
         "assembly_truncated": {
             "true": _agg([r for r in non_blind if r.covariates.get("assembly_truncated") is True]),
             "false": _agg([r for r in non_blind if r.covariates.get("assembly_truncated") is False]),
@@ -1045,31 +1342,7 @@ def evaluate_solver(
     invariance_checks: list[dict[str, Any]] = []
     checked_monomer = False
     checked_oligomer = False
-
-    def _run_with_timeout(
-        st: CleanedStructure,
-        gr: GraphBundle,
-        ortho: list[str],
-    ) -> SolverOutput:
-        use_alarm = (
-            timeout_sec > 0.0
-            and math.isfinite(timeout_sec)
-            and hasattr(signal, "SIGALRM")
-            and threading.current_thread() is threading.main_thread()
-        )
-        if not use_alarm:
-            return solver.solve(st, gr, ortho, seed=seed)
-
-        def _alarm_handler(_signum: int, _frame: Any) -> None:
-            raise TimeoutError(f"Solver exceeded harness timeout_sec={timeout_sec:.1f}s")
-
-        prev_handler = signal.signal(signal.SIGALRM, _alarm_handler)
-        signal.setitimer(signal.ITIMER_REAL, float(timeout_sec))
-        try:
-            return solver.solve(st, gr, ortho, seed=seed)
-        finally:
-            signal.setitimer(signal.ITIMER_REAL, 0.0)
-            signal.signal(signal.SIGALRM, prev_handler)
+    checked_assembly = False
 
     for entry in manifest.entries:
         cif_path = root / entry.apo_cif_path
@@ -1079,6 +1352,7 @@ def evaluate_solver(
             chains=entry.apo_chains,
             min_seq=min_seq,
             max_seq=max_seq,
+            fallback_resolution_A=entry.apo_resolution_A,
         )
         graph = build_structural_graph(structure, beta=beta)
 
@@ -1088,7 +1362,14 @@ def evaluate_solver(
         fail_status: Literal["failed", "timeout"] = "failed"
         t0 = time.perf_counter()
         try:
-            raw_out = _run_with_timeout(structure, graph, list(entry.orthosteric_residues))
+            raw_out = _run_solver_with_timeout(
+                solver,
+                structure,
+                graph,
+                list(entry.orthosteric_residues),
+                seed=seed,
+                timeout_sec=timeout_sec,
+            )
             solver_out = SolverOutput.model_validate(raw_out)
             if solver_out.runtime_sec == 0.0:
                 solver_out = solver_out.model_copy(
@@ -1112,19 +1393,27 @@ def evaluate_solver(
             seed=seed,
             base_dir=root,
             solver=solver,
+            timeout_sec=timeout_sec,
         )
         records.append(rec)
 
-        # Protocol v3.2 (F-RT-04): Verify SE(3)+permutation invariance on BOTH a monomer
-        # and a multi-chain oligomer (when present), with 2 rotations per target.
+        # Protocol v3.3 (F-RT-04, H-14): Verify SE(3)+permutation invariance on a monomer,
+        # standard multi-chain oligomer, AND multi-char biological assembly (_asm1.cif) when present.
         if (
             verify_invariance
             and entry.stratum not in ("blind", "rigid_negative")
             and solver_out is not None
             and rec.status == "ok"
         ):
+            is_assembly = ("_asm" in entry.apo_cif_path.lower()) or any(
+                "-" in c for c in structure.chains
+            )
             is_oligo = len(structure.chains) > 1
-            should_check = (not is_oligo and not checked_monomer) or (is_oligo and not checked_oligomer)
+            should_check = (
+                (not is_oligo and not checked_monomer)
+                or (is_oligo and not is_assembly and not checked_oligomer)
+                or (is_assembly and not checked_assembly)
+            )
             if should_check:
                 orig_scores, _ = _align_solver_output(structure, solver_out)
                 chk = _run_se3_permutation_invariance_check(
@@ -1135,9 +1424,12 @@ def evaluate_solver(
                     orig_scores,
                     seed=seed,
                     n_rotations=2,
+                    timeout_sec=timeout_sec,
                 )
                 invariance_checks.append(chk)
-                if is_oligo:
+                if is_assembly:
+                    checked_assembly = True
+                elif is_oligo:
                     checked_oligomer = True
                 else:
                     checked_monomer = True
@@ -1179,7 +1471,7 @@ def evaluate_solver(
         n_targets_total=len(records),
         n_evaluated=sum(1 for r in records if r.status == "ok"),
         n_blind=sum(1 for r in records if r.status == "blind_predicted"),
-        n_failed=sum(1 for r in records if r.status in ("failed", "timeout", "failed_degenerate")),
+        n_failed=sum(1 for r in records if r.status not in ("ok", "blind_predicted")),
         invariance_check=invariance_check,
         aggregate_summary=aggregate_summary,
         covariate_breakdowns=covariate_breakdowns,
@@ -1232,6 +1524,7 @@ def export_tier_inputs(
             chains=entry.apo_chains,
             min_seq=min_seq,
             max_seq=max_seq,
+            fallback_resolution_A=entry.apo_resolution_A,
         )
         graph = build_structural_graph(structure, beta=beta)
 
@@ -1344,6 +1637,7 @@ def evaluate_predictions_file(
             chains=entry.apo_chains,
             min_seq=min_seq,
             max_seq=max_seq,
+            fallback_resolution_A=entry.apo_resolution_A,
         )
         graph = build_structural_graph(structure, beta=beta)
 
@@ -1396,12 +1690,455 @@ def evaluate_predictions_file(
         n_targets_total=len(records),
         n_evaluated=sum(1 for r in records if r.status == "ok"),
         n_blind=sum(1 for r in records if r.status == "blind_predicted"),
-        n_failed=sum(1 for r in records if r.status == "failed"),
+        n_failed=sum(1 for r in records if r.status not in ("ok", "blind_predicted")),
         invariance_check=None,
         aggregate_summary=aggregate_summary,
         covariate_breakdowns=covariate_breakdowns,
         records=records,
     )
+
+    if output_path is not None:
+        out = Path(output_path)
+        if not out.is_absolute():
+            out = root / out
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+    return report
+
+
+def _canonical_pseudo_orthosteric_patch(
+    structure: CleanedStructure,
+    *,
+    patch_size: int = 12,
+    contact_cutoff_A: float = 8.0,
+) -> list[str]:
+    """Build a deterministic canonical contiguous BFS surface patch for pseudo-seed diagnostics (H-02).
+
+    Selects eligible surface residues (``rsasa >= 0.05 | ca_neighbors_10a <= p90``),
+    orders them canonically by residue key, chooses the canonical median-burial
+    surface residue as seed (tie-breaking by canonical residue key), and grows a
+    deterministic contiguous BFS patch of size ``min(patch_size, n_surface)``.
+    Strictly SE(3)- and residue-order-permutation-invariant.
+    """
+    n = len(structure.residues)
+    if n == 0:
+        return []
+    _, surface_mask, _ = build_surface_and_distal_mask(
+        structure.ca_coords,
+        structure.heavy_atoms_by_idx,
+        structure.rsasa_array,
+        structure.ca_neighbors_10a_array,
+        ortho_indices=(),
+    )
+    surf_idx = [i for i in range(n) if bool(surface_mask[i])]
+    if not surf_idx:
+        surf_idx = list(range(n))
+    surf_sorted = sorted(surf_idx, key=lambda i: str(structure.residues[i].key))
+    surf_arr = np.asarray(surf_sorted, dtype=int)
+    surf_burial = np.asarray(structure.ca_neighbors_10a_array[surf_arr], dtype=np.float64)
+    med_burial = float(np.median(surf_burial))
+    seed_local = min(
+        range(surf_arr.size),
+        key=lambda u: (abs(float(surf_burial[u]) - med_burial), str(structure.residues[int(surf_arr[u])].key)),
+    )
+    adj, sub_dmat = _build_surface_adjacency(surf_arr, structure.ca_dmat, contact_cutoff_A=contact_cutoff_A)
+    local_patch = _grow_bfs_patch_deterministic(
+        seed_local,
+        min(max(1, int(patch_size)), surf_arr.size),
+        adj,
+        sub_dmat,
+    )
+    global_patch = sorted(
+        (int(surf_arr[u]) for u in local_patch),
+        key=lambda i: str(structure.residues[i].key),
+    )
+    return [structure.residues[i].key for i in global_patch]
+
+
+def _compute_within_protein_spatial_null_z(
+    structure: CleanedStructure,
+    aligned_scores: np.ndarray,
+    ortho_keys: list[str],
+    *,
+    seed: int,
+    target_id: str,
+    n_permutations: int = 50,
+) -> tuple[float, float, float, float, int, list[Any]]:
+    """Compute observed Top-1 site score and Within-Protein Spatial Null-Z (H-02).
+
+    Permutes ``aligned_scores`` across distal residues ``R = n_permutations`` times
+    deterministically (seeded by ``(seed, target_id)``), projects each permutation
+    through ``project_cleaned_structure`` on the identical protein structure, and
+    returns ``(top1_obs, z_spatial, perm_mean, perm_sd, n_surf_eligible, obs_sites)``.
+    """
+    proj_obs = project_cleaned_structure(structure, aligned_scores, ortho_keys=ortho_keys)
+    top1_obs = float(proj_obs.sites[0].score) if proj_obs.sites else 0.0
+    if not math.isfinite(top1_obs):
+        top1_obs = 0.0
+    n_surf = int(proj_obs.n_surface_eligible)
+
+    dmask = np.asarray(proj_obs.distal_mask, dtype=bool)
+    distal_idx = np.flatnonzero(dmask)
+    n_perm = max(2, int(n_permutations))
+    if distal_idx.size < 3 or float(np.ptp(aligned_scores[distal_idx])) <= 1e-12:
+        return top1_obs, 0.0, top1_obs, 0.0, n_surf, proj_obs.sites
+
+    digest = hashlib.sha256(f"{seed}:{target_id}".encode()).digest()
+    target_seed = int.from_bytes(digest[:8], "little")
+    rng = np.random.default_rng(target_seed)
+
+    perm_top1 = np.empty(n_perm, dtype=np.float64)
+    base_distal = aligned_scores[distal_idx].copy()
+    for r in range(n_perm):
+        s_perm = aligned_scores.copy()
+        s_perm[distal_idx] = rng.permutation(base_distal)
+        proj_r = project_cleaned_structure(structure, s_perm, ortho_keys=ortho_keys)
+        s_top1 = float(proj_r.sites[0].score) if proj_r.sites else 0.0
+        perm_top1[r] = s_top1 if math.isfinite(s_top1) else 0.0
+
+    perm_mean = float(np.mean(perm_top1))
+    perm_sd = float(np.std(perm_top1, ddof=1)) if n_perm > 1 else 0.0
+    diff = top1_obs - perm_mean
+    if perm_sd > 1e-12:
+        z_spatial = float(diff / perm_sd)
+    elif abs(diff) > 1e-12:
+        # Monotone finite-sample boundary cap when all R permutations collapse to a constant
+        # (e.g., R/R zero-cluster permutations on a large protein with a compact sparse pocket),
+        # preventing a cliff drop from +sqrt(R) (at R-1 zeros) down to 0.0 (at R zeros).
+        z_spatial = float(math.copysign(math.sqrt(float(n_perm)), diff))
+    else:
+        z_spatial = 0.0
+    if not math.isfinite(z_spatial):
+        z_spatial = 0.0
+    return top1_obs, z_spatial, perm_mean, perm_sd, n_surf, proj_obs.sites
+
+
+def _compute_specificity_summary(
+    pos_records: list[SpecificityTargetRecord],
+    neg_records: list[SpecificityTargetRecord],
+) -> dict[str, Any]:
+    """Compute uniform fixed-denominator specificity metrics across positive and negative cohorts (H-02)."""
+    if not pos_records or not neg_records:
+        return {
+            "z_spatial_sep_auroc": None,
+            "size_residualized_sep_auroc": None,
+            "raw_top1_sep_auroc_confounded_diagnostic": None,
+            "adaptive_z_threshold": None,
+            "adaptive_threshold_source": None,
+            "adaptive_far": None,
+            "n_false_alarms": None,
+            "size_ols_slope_log_nsurf": None,
+            "size_ols_r_squared": None,
+        }
+
+    all_recs = pos_records + neg_records
+    labels = np.asarray([1] * len(pos_records) + [0] * len(neg_records), dtype=np.int8)
+    z_all = np.asarray([float(r.z_spatial) for r in all_recs], dtype=np.float64)
+    raw_all = np.asarray([float(r.top1_score) for r in all_recs], dtype=np.float64)
+    log_nsurf = np.log(
+        np.maximum(np.asarray([float(r.n_surface_eligible) for r in all_recs], dtype=np.float64), 2.0)
+    )
+
+    z_sep_auroc = compute_auroc(z_all, labels)
+    raw_sep_auroc = compute_auroc(raw_all, labels)
+
+    # log(N_surf)-residualized SepAUROC via OLS: Top1_score ~ 1 + log(N_surf)
+    x_mat = np.column_stack([np.ones(len(all_recs), dtype=np.float64), log_nsurf])
+    beta_ols, _, _, _ = np.linalg.lstsq(x_mat, raw_all, rcond=None)
+    slope = float(beta_ols[1]) if math.isfinite(float(beta_ols[1])) else 0.0
+    y_hat = x_mat @ beta_ols
+    residuals = raw_all - y_hat
+    rss = float(np.sum(residuals**2))
+    tss = float(np.sum((raw_all - float(np.mean(raw_all))) ** 2))
+    r_squared = float(np.clip(1.0 - rss / tss, 0.0, 1.0)) if tss > 1e-15 else 0.0
+    size_resid_auroc = compute_auroc(residuals, labels)
+
+    # Uniform adaptive FAR calibrated on Z_spatial using consistent top5_hit (JI >= 0.25).
+    pos_hit_z = [float(r.z_spatial) for r in pos_records if r.top5_hit is True]
+    if pos_hit_z:
+        adaptive_thr = float(np.median(pos_hit_z))
+        thr_source = "positive_median_top5_hit_z_spatial"
+    else:
+        adaptive_thr = float(np.median([float(r.z_spatial) for r in pos_records]))
+        thr_source = "positive_median_all_z_spatial_fallback"
+
+    n_false_alarms = sum(1 for r in neg_records if float(r.z_spatial) > adaptive_thr)
+    adaptive_far = float(n_false_alarms) / float(len(neg_records))
+
+    return {
+        "z_spatial_sep_auroc": float(z_sep_auroc),
+        "size_residualized_sep_auroc": float(size_resid_auroc),
+        "raw_top1_sep_auroc_confounded_diagnostic": float(raw_sep_auroc),
+        "adaptive_z_threshold": adaptive_thr,
+        "adaptive_threshold_source": thr_source,
+        "adaptive_far": adaptive_far,
+        "n_false_alarms": int(n_false_alarms),
+        "size_ols_slope_log_nsurf": slope,
+        "size_ols_r_squared": r_squared,
+    }
+
+
+def evaluate_specificity(
+    solver: AllostericSolver,
+    *,
+    positive_tier: BenchmarkTier = "tier1_dev",
+    negative_tier: BenchmarkTier = "aux_rigid_negatives",
+    beta: float = 0.5,
+    seed: int = 42,
+    timeout_sec: float = 900.0,
+    n_spatial_permutations: int = 50,
+    pseudo_patch_size: int = 12,
+    confirm_one_shot_holdout: bool = False,
+    unlock_tier3: bool = False,
+    base_dir: str | Path | None = None,
+    solver_spec: str = "",
+    solver_sha256: str = "",
+    output_path: str | Path | None = None,
+) -> SpecificityReport:
+    """Evaluate size-invariant, seed-honest specificity on ``tier1_dev`` + ``aux_rigid_negatives`` (Protocol v3.3, H-02).
+
+    - **Unseeded solvers (``uses_orthosteric_seed=False``):** Evaluates all targets under
+      uniform fixed denominators, computing Within-Protein Spatial Null-Z (``Z_spatial``
+      over ``R=50`` deterministic spatial score permutations), ``log(N_surf)``-residualized
+      SepAUROC, and uniform adaptive FAR.
+    - **Seeded solvers (``uses_orthosteric_seed=True``):** NEVER invokes ``solver.solve``
+      with empty ``orthosteric_keys = []``! Main specificity status is
+      ``"not_applicable_seed_required"`` (N/A), alongside a clearly separated secondary
+      ``pseudo_seed_diagnostic`` using a deterministic canonical 12-residue contiguous BFS
+      surface patch on each rigid negative.
+    """
+    _enforce_holdout_guard(
+        positive_tier,
+        confirm_one_shot_holdout=confirm_one_shot_holdout,
+        unlock_tier3=unlock_tier3,
+    )
+    _enforce_holdout_guard(
+        negative_tier,
+        confirm_one_shot_holdout=confirm_one_shot_holdout,
+        unlock_tier3=unlock_tier3,
+    )
+    if not isinstance(solver, AllostericSolver):
+        raise TypeError("solver must implement evalpipe.contract.AllostericSolver")
+    metadata = SolverMetadata.model_validate(solver.metadata)
+
+    root = Path(base_dir).resolve() if base_dir is not None else _default_repo_root()
+    pos_manifest, pos_sha, _ = _load_and_verify_tier_manifest(root, positive_tier)
+    neg_manifest, neg_sha, _ = _load_and_verify_tier_manifest(root, negative_tier)
+    git_sha, git_dirty = _git_provenance(root)
+
+    def _eval_cohort_entry(
+        entry: BenchmarkEntry,
+        cohort: Literal["positive", "rigid_negative"],
+        ortho_override: list[str] | None = None,
+    ) -> SpecificityTargetRecord:
+        cif_path = root / entry.apo_cif_path
+        min_seq, max_seq = _entry_seq_bounds(entry)
+        structure = load_and_clean_structure(
+            cif_path,
+            chains=entry.apo_chains,
+            min_seq=min_seq,
+            max_seq=max_seq,
+            fallback_resolution_A=entry.apo_resolution_A,
+        )
+        graph = build_structural_graph(structure, beta=beta)
+        ortho_keys = (
+            list(ortho_override)
+            if ortho_override is not None
+            else list(entry.orthosteric_residues)
+        )
+        ortho_idx = [structure.key_to_idx[k] for k in ortho_keys if k in structure.key_to_idx]
+        distal_mask_arr, _, eligible_mask_arr = build_surface_and_distal_mask(
+            structure.ca_coords,
+            structure.heavy_atoms_by_idx,
+            structure.rsasa_array,
+            structure.ca_neighbors_10a_array,
+            ortho_idx,
+        )
+        n_surf_default = int(np.sum(eligible_mask_arr))
+
+        err_msg: str | None = None
+        fail_status: Literal["failed", "timeout", "failed_degenerate"] = "failed"
+        aligned_scores: np.ndarray | None = None
+        try:
+            raw_out = _run_solver_with_timeout(
+                solver,
+                structure,
+                graph,
+                ortho_keys,
+                seed=seed,
+                timeout_sec=timeout_sec,
+            )
+            validated = SolverOutput.model_validate(raw_out)
+            aligned_scores, _ = _align_solver_output(structure, validated)
+            d_scores = aligned_scores[distal_mask_arr]
+            if (
+                d_scores.size == 0
+                or not bool(np.all(np.isfinite(d_scores)))
+                or float(np.ptp(d_scores)) <= 1e-12
+            ):
+                err_msg = "Degenerate distal score vector (non-finite or distal ptp <= 1e-12)."
+                fail_status = "failed_degenerate"
+        except (TimeoutError, subprocess.TimeoutExpired) as exc:
+            err_msg = f"Timeout ({timeout_sec:.1f}s): {exc}"
+            fail_status = "timeout"
+        except Exception as exc:
+            err_msg = f"{type(exc).__name__}: {exc}"
+            fail_status = "failed"
+
+        if err_msg is not None or aligned_scores is None:
+            return SpecificityTargetRecord(
+                target_id=entry.target_id,
+                cohort=cohort,
+                tier=entry.tier,
+                n_residues=len(structure.residues),
+                n_surface_eligible=n_surf_default,
+                status=fail_status,
+                error_message=err_msg,
+                top1_score=0.0,
+                z_spatial=0.0,
+                perm_mean=0.0,
+                perm_sd=0.0,
+                n_spatial_permutations=int(n_spatial_permutations),
+                top5_hit=False if cohort == "positive" else None,
+                pseudo_orthosteric_keys=list(ortho_override) if ortho_override else [],
+            )
+
+        top1_obs, z_sp, perm_mean, perm_sd, n_surf, obs_sites = (
+            _compute_within_protein_spatial_null_z(
+                structure,
+                aligned_scores,
+                ortho_keys,
+                seed=seed,
+                target_id=entry.target_id,
+                n_permutations=n_spatial_permutations,
+            )
+        )
+        top5_hit_val: bool | None = None
+        if cohort == "positive":
+            allo_keys = entry.allosteric_residues_distal or entry.allosteric_residues
+            ca_by_key = {r.key: structure.ca_coords[i] for i, r in enumerate(structure.residues)}
+            hits = evaluate_top5_hits(
+                obs_sites,
+                allo_keys,
+                true_sites=entry.allosteric_sites,
+                ca_coords_by_key=ca_by_key,
+            )
+            top5_hit_val = bool(hits["top5_hit"])
+
+        return SpecificityTargetRecord(
+            target_id=entry.target_id,
+            cohort=cohort,
+            tier=entry.tier,
+            n_residues=len(structure.residues),
+            n_surface_eligible=n_surf,
+            status="ok",
+            top1_score=top1_obs,
+            z_spatial=z_sp,
+            perm_mean=perm_mean,
+            perm_sd=perm_sd,
+            n_spatial_permutations=int(n_spatial_permutations),
+            top5_hit=top5_hit_val,
+            pseudo_orthosteric_keys=list(ortho_override) if ortho_override else [],
+        )
+
+    # Evaluate positive cohort (all non-blind entries under fixed denominator).
+    pos_entries = [
+        e
+        for e in pos_manifest.entries
+        if e.stratum not in ("blind", "rigid_negative") and len(e.allosteric_residues) > 0
+    ]
+    pos_records = [_eval_cohort_entry(e, "positive") for e in pos_entries]
+    n_pos_failed = sum(1 for r in pos_records if r.status != "ok")
+
+    if metadata.uses_orthosteric_seed:
+        # H-02 Seed-Honest Protocol: NEVER pass empty orthosteric_keys=[] to seeded solvers.
+        pseudo_neg_records: list[SpecificityTargetRecord] = []
+        for entry in neg_manifest.entries:
+            cif_path = root / entry.apo_cif_path
+            min_seq, max_seq = _entry_seq_bounds(entry)
+            struct_tmp = load_and_clean_structure(
+                cif_path,
+                chains=entry.apo_chains,
+                min_seq=min_seq,
+                max_seq=max_seq,
+                fallback_resolution_A=entry.apo_resolution_A,
+            )
+            pseudo_keys = _canonical_pseudo_orthosteric_patch(
+                struct_tmp, patch_size=pseudo_patch_size
+            )
+            pseudo_neg_records.append(
+                _eval_cohort_entry(entry, "rigid_negative", ortho_override=pseudo_keys)
+            )
+
+        pseudo_metrics = _compute_specificity_summary(pos_records, pseudo_neg_records)
+        pseudo_diag: dict[str, Any] = {
+            "protocol_role": "secondary_pseudo_seed_diagnostic",
+            "pseudo_patch_size": int(pseudo_patch_size),
+            "n_negative_total": len(pseudo_neg_records),
+            "n_negative_failed": sum(1 for r in pseudo_neg_records if r.status != "ok"),
+            **pseudo_metrics,
+            "negative_records": [r.model_dump() for r in pseudo_neg_records],
+        }
+        report = SpecificityReport(
+            harness_version=HARNESS_VERSION,
+            timestamp_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            git_commit_sha=git_sha,
+            git_dirty=git_dirty,
+            positive_tier=positive_tier,
+            negative_tier=negative_tier,
+            positive_manifest_sha256=pos_sha,
+            negative_manifest_sha256=neg_sha,
+            beta=float(beta),
+            seed=int(seed),
+            n_spatial_permutations=int(n_spatial_permutations),
+            solver_spec=solver_spec,
+            solver_sha256=solver_sha256,
+            solver_metadata=metadata,
+            status="not_applicable_seed_required",
+            reason=(
+                "Solver requires orthosteric_keys (uses_orthosteric_seed=True); "
+                "aux_rigid_negatives has no orthosteric annotations. See pseudo_seed_diagnostic "
+                "for secondary canonical-BFS-patch diagnostic."
+            ),
+            n_positive_total=len(pos_records),
+            n_positive_failed=n_pos_failed,
+            n_negative_total=len(neg_manifest.entries),
+            n_negative_failed=0,
+            positive_records=pos_records,
+            negative_records=[],
+            pseudo_seed_diagnostic=pseudo_diag,
+        )
+    else:
+        neg_records = [_eval_cohort_entry(e, "rigid_negative", ortho_override=[]) for e in neg_manifest.entries]
+        n_neg_failed = sum(1 for r in neg_records if r.status != "ok")
+        metrics = _compute_specificity_summary(pos_records, neg_records)
+        report = SpecificityReport(
+            harness_version=HARNESS_VERSION,
+            timestamp_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            git_commit_sha=git_sha,
+            git_dirty=git_dirty,
+            positive_tier=positive_tier,
+            negative_tier=negative_tier,
+            positive_manifest_sha256=pos_sha,
+            negative_manifest_sha256=neg_sha,
+            beta=float(beta),
+            seed=int(seed),
+            n_spatial_permutations=int(n_spatial_permutations),
+            solver_spec=solver_spec,
+            solver_sha256=solver_sha256,
+            solver_metadata=metadata,
+            status="ok",
+            reason=None,
+            n_positive_total=len(pos_records),
+            n_positive_failed=n_pos_failed,
+            n_negative_total=len(neg_records),
+            n_negative_failed=n_neg_failed,
+            positive_records=pos_records,
+            negative_records=neg_records,
+            pseudo_seed_diagnostic=None,
+            **metrics,
+        )
 
     if output_path is not None:
         out = Path(output_path)

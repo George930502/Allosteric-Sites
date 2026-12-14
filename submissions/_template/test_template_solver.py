@@ -1,4 +1,4 @@
-"""Structure-free CI unit tests for submissions/_template/solver.py.
+"""Structure-free CI unit tests for submissions/_template/solver.py (evalpipe 0.4.0 / Protocol v3.3).
 
 Runs on every PR without requiring fetched local mmCIF files.
 """
@@ -116,6 +116,7 @@ def _make_synthetic_inputs(
 def test_template_solver_implements_protocol() -> None:
     solver = TemplateSolver()
     assert isinstance(solver, AllostericSolver)
+    assert solver.metadata.taxonomy_group == "classical"
     assert solver.metadata.track == "A"
     assert solver.metadata.uses_custom_graph is False
     assert solver.metadata.uses_external_ml is False

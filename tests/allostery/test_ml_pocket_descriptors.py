@@ -10,7 +10,9 @@ import pytest
 
 from allostery._learned_shared import (
     TIER1_LEAKAGE_CLEAN_TARGETS,
+    TIER1_STRICT_L0_CLEAN_TARGETS,
     get_leakage_clean_targets,
+    get_strict_l0_clean_targets,
     load_ml_manifest,
     measure_raw_vs_canonical_se3_drift,
     ml_cache_env,
@@ -157,8 +159,10 @@ def test_learned_shared_leakage_table_integrity() -> None:
         "pesto",
         "grasp",
         "vnegnn",
+        "vn_egnn",
         "kalasanty",
         "puresnet_v1",
+        "deeppocket",
         "unisite_3d",
         "unisite_1d",
         "bindembed21",
@@ -167,20 +171,33 @@ def test_learned_shared_leakage_table_integrity() -> None:
         "seq2pocket",
         "seq2pocket_cbs",
         "ifsite",
+        "mef_allosite",
+        "af2bind",
     }
     assert set(TIER1_LEAKAGE_CLEAN_TARGETS) == expected_keys
-    assert get_leakage_clean_targets("fpocket") is None
-    assert get_leakage_clean_targets("fpocket_drug_score") is None
+    assert set(TIER1_STRICT_L0_CLEAN_TARGETS) == expected_keys
+    # Temporal post-2010 proxy for UNDISCLOSED_SPLIT fpocket solvers (H-08)
+    assert len(get_leakage_clean_targets("fpocket") or []) == 14
+    assert len(get_leakage_clean_targets("fpocket_drug_score") or []) == 14
+    # v1.1 L2/L3-clean counts
     assert len(get_leakage_clean_targets("unisite_3d") or []) == 7
     assert len(get_leakage_clean_targets("unisite_1d") or []) == 7
-    assert len(get_leakage_clean_targets("seq2pocket_cbs") or []) == 14
+    assert len(get_leakage_clean_targets("seq2pocket_cbs") or []) == 18
+    assert len(get_leakage_clean_targets("deeppocket") or []) == 14
+    assert len(get_leakage_clean_targets("mef_allosite") or []) == 20
+    assert len(get_leakage_clean_targets("af2bind") or []) == 23
+    # Strict-L0 must always be a subset of L2/L3-clean
+    for key in expected_keys:
+        l23 = set(get_leakage_clean_targets(key) or [])
+        l0 = set(get_strict_l0_clean_targets(key) or [])
+        assert l0 <= l23, f"{key}: Strict-L0 not subset of L2/L3-clean"
     p2rank_clean = get_leakage_clean_targets("p2rank")
     assert p2rank_clean is not None
     orig_len = len(p2rank_clean)
-    assert orig_len == 23
+    assert orig_len == 24
     allopred_clean = get_leakage_clean_targets("allopred")
     assert allopred_clean is not None
-    assert len(allopred_clean) == 22
+    assert len(allopred_clean) == 20
     # Mutating returned copy must not mutate module-level constant
     p2rank_clean.append("MUTATED")
     assert len(TIER1_LEAKAGE_CLEAN_TARGETS["p2rank"] or []) == orig_len
@@ -232,11 +249,15 @@ def test_traditional_ml_registry_and_metadata_contracts() -> None:
 
     assert fp_pls.metadata.solver_name == "fpocket"
     assert fp_pls.metadata.training_source == "LeGuilloux2009_PLS_LigandPockets"
-    assert fp_pls.metadata.leakage_clean_targets is None
+    assert fp_pls.metadata.leakage_clean_targets is not None
+    assert len(fp_pls.metadata.leakage_clean_targets) == 14
+    assert "post-2010" in fp_pls.metadata.hyperparameters["leakage_audit_note"]
 
     assert fp.metadata.solver_name == "fpocket_drug_score"
     assert fp.metadata.training_source == "Crystal_Holo_DCD_NRDD_GLM"
-    assert fp.metadata.leakage_clean_targets is None
+    assert fp.metadata.leakage_clean_targets is not None
+    assert len(fp.metadata.leakage_clean_targets) == 14
+    assert "post-2010" in fp.metadata.hyperparameters["leakage_audit_note"]
 
     assert pr.metadata.solver_name == "p2rank"
     assert pr.metadata.training_source == "Crystal_Holo_PDBbind_Coach"

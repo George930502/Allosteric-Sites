@@ -1,16 +1,15 @@
 """Pure Classical Physics allosteric solvers and canonical registry.
 
-Exports 28 pure-classical baselines (22 standard solvers + 6 distance-detrended companions;
-11 Track A fixed-graph solvers + 17 Track B-Physics custom-representation solvers)
-organized into 5 semantic physics modules:
+Exports 26 active pure-classical baselines (20 standard solvers + 6 distance-detrended
+companions; 11 Track A fixed-graph solvers + 15 Track B-Physics custom-representation
+solvers) organized into 4 semantic physics modules:
 - ``graph_diffusion``: Kirchhoff, Markov, Bond-to-Bond, and RIN graph-theoretic solvers.
-- ``elastic_networks``: GNM/ANM PRS, ESSA, SBSMMA, EnCoM (NRGTEN), Bio3D NMA-CNA,
-  and Analytical GNM Transfer Entropy (Info-GNM-RST).
+- ``elastic_networks``: GNM/ANM PRS, ESSA, SBSMMA, EnCoM (NRGTEN), Analytical GNM
+  Transfer Entropy (Info-GNM-RST), and ``Bio3DNMACNASolver`` (reclassified to
+  ``hybrid`` ``H-CC`` under Policy D2 / M1-D5; registered in ``allostery.hybrid``).
 - ``percolation_rigidity``: Ohm percolation, AWSEM Frustratometer, and ProFlex pebble-game rigidity.
 - ``cavity_geometry``: FPocket Volume (pure zero-ML Voronoi convex hull), GHECOM, pyKVFinder,
   and AutoSite cavity/affinity-grid solvers.
-- ``conformational_modes``: Binding Leverage (Mitternacht 2011 / STRESS) Cα normal-mode
-  surface-probe leverage solver.
 """
 
 from __future__ import annotations
@@ -20,9 +19,6 @@ from allostery.classical.cavity_geometry import (
     FPocketVolumeSolver,
     GHECOMSolver,
     PyKVFinderSolver,
-)
-from allostery.classical.conformational_modes import (
-    BindingLeverageSolver,
 )
 from allostery.classical.elastic_networks import (
     Bio3DNMACNASolver,
@@ -68,7 +64,8 @@ CLASSICAL_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
     "enm_prs_track_a_detrended": ENMPRSTrackADetrendedSolver,
     "essa_track_a": ESSATrackASolver,
     "rin_betweenness": RINBetweennessSolver,
-    # Track B-Physics (15 standard + 2 detrended; pure zero-ML classical only)
+    # Track B-Physics (13 standard + 2 detrended; pure zero-ML classical only;
+    # bio3d_nma_cna moved to allostery.hybrid H-CC [M1-D5])
     "bond_to_bond_bagpype": BondToBondBagPypeSolver,
     "enm_prs_anm": ENMPRSANMSolver,
     "enm_prs_anm_detrended": ENMPRSANMDetrendedSolver,
@@ -83,8 +80,6 @@ CLASSICAL_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
     "pykvfinder": PyKVFinderSolver,
     "autosite": AutoSiteSolver,
     "proflex_rigidity": ProFlexRigiditySolver,
-    "bio3d_nma_cna": Bio3DNMACNASolver,
-    "binding_leverage_stress": BindingLeverageSolver,
     "gnm_transfer_entropy": GNMTransferEntropySolver,
 }
 
@@ -117,8 +112,6 @@ CLASSICAL_TRACK_B_SOLVERS: tuple[str, ...] = (
     "pykvfinder",
     "autosite",
     "proflex_rigidity",
-    "bio3d_nma_cna",
-    "binding_leverage_stress",
     "gnm_transfer_entropy",
 )
 
@@ -131,7 +124,7 @@ CLASSICAL_STANDARD_SOLVERS: tuple[str, ...] = (
     "enm_prs_track_a",
     "essa_track_a",
     "rin_betweenness",
-    # Track B-Physics standard (15)
+    # Track B-Physics standard (13)
     "bond_to_bond_bagpype",
     "enm_prs_anm",
     "essa_prody",
@@ -144,8 +137,6 @@ CLASSICAL_STANDARD_SOLVERS: tuple[str, ...] = (
     "pykvfinder",
     "autosite",
     "proflex_rigidity",
-    "bio3d_nma_cna",
-    "binding_leverage_stress",
     "gnm_transfer_entropy",
 )
 
@@ -165,7 +156,6 @@ __all__ = [
     "CLASSICAL_TRACK_A_SOLVERS",
     "CLASSICAL_TRACK_B_SOLVERS",
     "AutoSiteSolver",
-    "BindingLeverageSolver",
     "Bio3DNMACNASolver",
     "BondToBondBagPypeSolver",
     "BondToBondTrackADetrendedSolver",

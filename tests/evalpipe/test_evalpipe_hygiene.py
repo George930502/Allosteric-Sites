@@ -449,7 +449,7 @@ def test_f17_nw_iy_ix_symmetry() -> None:
 
 
 def test_preprocessing_covariates_and_synthetic_r1_to_r3(tmp_path: Path) -> None:
-    """Pure unit test for Protocol v3.2 compute_preprocessing_covariates and downgrade_structure_to_r3_synthetic."""
+    """Pure unit test for Protocol v3.3 compute_preprocessing_covariates and downgrade_structure_to_r3_synthetic."""
     cif_content = """data_SYNTH
 _entry.id SYNTH
 _exptl.method 'X-RAY DIFFRACTION'
@@ -632,3 +632,196 @@ HETATM C CE . MSE A 2 ? 6.8 4.0 0.0 1.00 32.0 1
     assert "SE" not in atom_names
     assert "S" in elements
     assert "SE" not in elements
+
+
+# ---------------------------------------------------------------------------
+# Protocol v3.3 Regression Tests (H-01, H-13, H-21)
+# ---------------------------------------------------------------------------
+
+
+def test_h01_headerless_asm1_fallback_resolution_and_tier_classification(tmp_path: Path) -> None:
+    """H-01: Headerless _asm1.cif with full sidechains classifies via fallback_resolution_A (or R2 without fallback), never R3."""
+    from evalpipe.hygiene import classify_resolution_tier
+
+    # Direct classify_resolution_tier contract
+    assert classify_resolution_tier(None, "Full-atom biological assembly", 0.92) == ResolutionTier.R2
+    assert classify_resolution_tier(None, "Homology model of X", 0.95) == ResolutionTier.R3
+    assert classify_resolution_tier(None, "C-alpha only trace", 0.0) == ResolutionTier.R3
+    assert classify_resolution_tier(1.78, "X-ray assembly", 0.92) == ResolutionTier.R1
+    assert classify_resolution_tier(1.78, "C-alpha trace", 0.0) == ResolutionTier.R3
+    assert classify_resolution_tier(3.70, "EM assembly", 0.92) == ResolutionTier.R2
+    assert classify_resolution_tier(5.50, "Low-res EM", 0.92) == ResolutionTier.R3
+
+    # Minimal headerless _asm1.cif (no _refine / _em_3d_reconstruction resolution)
+    cif_all_atom = """data_1ASM
+_entry.id 1ASM
+_exptl.method 'X-RAY DIFFRACTION'
+_struct.title 'Headerless biological assembly'
+loop_
+_atom_site.group_PDB
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.auth_comp_id
+_atom_site.auth_asym_id
+_atom_site.auth_seq_id
+_atom_site.pdbx_PDB_ins_code
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.pdbx_PDB_model_num
+ATOM N N  . ASP A 1 ? 0.0 0.0 0.0 1.00 22.0 1
+ATOM C CA . ASP A 1 ? 1.5 0.0 0.0 1.00 24.0 1
+ATOM C CB . ASP A 1 ? 1.5 1.5 0.0 1.00 26.0 1
+ATOM O OD1 . ASP A 1 ? 1.5 3.0 0.0 1.00 28.0 1
+ATOM N N  . LYS A 2 ? 4.5 0.0 0.0 1.00 32.0 1
+ATOM C CA . LYS A 2 ? 5.3 0.0 0.0 1.00 34.0 1
+ATOM C CB . LYS A 2 ? 5.3 1.5 0.0 1.00 36.0 1
+ATOM N NZ . LYS A 2 ? 3.5 3.0 0.0 1.00 38.0 1
+ATOM N N  . LYS A 5 ? 0.5 5.5 0.0 1.00 42.0 1
+ATOM C CA . LYS A 5 ? 1.5 6.0 0.0 1.00 44.0 1
+ATOM C CB . LYS A 5 ? 1.5 4.8 0.0 1.00 46.0 1
+ATOM N NZ . LYS A 5 ? 1.5 3.8 0.0 1.00 48.0 1
+"""
+    asm_path = tmp_path / "pdb_00001asm_asm1.cif"
+    asm_path.write_text(cif_all_atom, encoding="utf-8")
+
+    # 1. With fallback_resolution_A=1.78 -> Tier R1, rSASA > 0, heavy-atom edges > 0
+    s_r1 = load_and_clean_structure(asm_path, chains=["A"], fallback_resolution_A=1.78)
+    g_r1 = build_structural_graph(s_r1, beta=0.5)
+    assert s_r1.resolution_tier == ResolutionTier.R1
+    assert s_r1.resolution_A == pytest.approx(1.78)
+    assert bool(np.any(s_r1.rsasa_array > 0.0))
+    assert g_r1.heavy_atom_edge_count > 0
+
+    # 2. With fallback_resolution_A=3.70 -> Tier R2, rSASA > 0
+    s_r2 = load_and_clean_structure(asm_path, chains=["A"], fallback_resolution_A=3.70)
+    assert s_r2.resolution_tier == ResolutionTier.R2
+    assert bool(np.any(s_r2.rsasa_array > 0.0))
+
+    # 3. Without fallback_resolution_A -> conservative Tier R2 (NOT R3!)
+    s_nofb = load_and_clean_structure(asm_path, chains=["A"])
+    assert s_nofb.resolution_tier == ResolutionTier.R2
+    assert bool(np.any(s_nofb.rsasa_array > 0.0))
+
+    # 4. C-alpha only headerless CIF -> Tier R3 even with fallback_resolution_A=1.78
+    cif_ca_only = """data_1CAO
+_entry.id 1CAO
+_exptl.method 'X-RAY DIFFRACTION'
+_struct.title 'C-alpha only trace'
+loop_
+_atom_site.group_PDB
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.auth_comp_id
+_atom_site.auth_asym_id
+_atom_site.auth_seq_id
+_atom_site.pdbx_PDB_ins_code
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.pdbx_PDB_model_num
+ATOM C CA . ALA A 1 ? 0.0 0.0 0.0 1.00 20.0 1
+ATOM C CA . VAL A 2 ? 3.8 0.0 0.0 1.00 25.0 1
+"""
+    ca_path = tmp_path / "ca_only.cif"
+    ca_path.write_text(cif_ca_only, encoding="utf-8")
+    s_ca = load_and_clean_structure(ca_path, chains=["A"], fallback_resolution_A=1.78)
+    assert s_ca.resolution_tier == ResolutionTier.R3
+    assert np.all(s_ca.rsasa_array == 0.0)
+
+
+def test_h13_backbone_mask_enforces_ca_dist_le_4p5() -> None:
+    """H-13: _build_backbone_mask rejects consecutive auth_seq_id with Cα-Cα > 4.5 Å chain break."""
+    from evalpipe.hygiene import _build_backbone_mask
+
+    coords = np.array([[0.0, 0.0, 0.0], [3.8, 0.0, 0.0], [8.69, 0.0, 0.0]], dtype=np.float64)
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    residues = [
+        ResidueInfo(
+            key=f"A:{seq}",
+            chain="A",
+            auth_seq_id=seq,
+            comp="ALA",
+            ca_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            cb_or_centroid_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            rsasa=0.5,
+            ca_neighbors_10a=2,
+        )
+        for i, seq in enumerate((331, 332, 333))
+    ]
+    bb = _build_backbone_mask(residues, ca_dmat=dmat)
+    assert bool(bb[0, 1]) is True  # 3.80 A <= 4.5 A
+    assert bool(bb[1, 2]) is False  # 4.89 A > 4.5 A chain break (e.g. 4AVA A:332-A:333)
+    # Also verify fallback without explicit ca_dmat
+    bb_no_dmat = _build_backbone_mask(residues)
+    assert np.array_equal(bb, bb_no_dmat)
+
+
+def test_h21_synthetic_r3_downgrade_strips_cif_path() -> None:
+    """H-21: downgrade_structure_to_r3_synthetic sets cif_path='<in-memory-r3>' so disk CIF cannot leak."""
+    coords = np.array([[0.0, 0.0, 0.0], [3.8, 0.0, 0.0], [7.6, 0.0, 0.0]], dtype=np.float64)
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    residues = [
+        ResidueInfo(
+            key=f"A:{i + 1}",
+            chain="A",
+            auth_seq_id=i + 1,
+            comp="ALA",
+            ca_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            cb_or_centroid_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            rsasa=0.6,
+            ca_neighbors_10a=2,
+        )
+        for i in range(3)
+    ]
+    s = CleanedStructure(
+        pdb_id="ORIG",
+        cif_path="/path/to/original_r1.cif",
+        chains=["A"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=1.5,
+        title="Original R1",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="ok",
+        stripped_het_counts={},
+        residues=residues,
+        ca_coords=coords,
+        cb_coords=coords.copy(),
+        rsasa_array=np.full(3, 0.6),
+        ca_neighbors_10a_array=np.full(3, 2, dtype=np.int64),
+        z_b_array=np.zeros(3),
+        ca_dmat=dmat,
+        key_to_idx={r.key: i for i, r in enumerate(residues)},
+        heavy_atoms_by_idx=[[("CA", "C", coords[i])] for i in range(3)],
+    )
+    r3_s, r3_g = downgrade_structure_to_r3_synthetic(s)
+    assert r3_s.cif_path == "<in-memory-r3>"
+    assert r3_s.resolution_tier == ResolutionTier.R3
+    assert r3_g.heavy_atom_edge_count == 0
+
+
+@pytest.mark.requires_structures
+def test_h01_tier1_dev_zero_r3_misclassifications() -> None:
+    """H-01 integration lock: all 25 v1.1 tier1_dev targets (incl. _asm1.cif) classify as R1/R2 (25 R1, 0 R3)."""
+    from evalpipe.manifests import load_manifest
+
+    manifest = load_manifest(ROOT_DIR / "data" / "benchmarks" / "tier1_dev.json")
+    tiers: list[ResolutionTier] = []
+    for entry in manifest.entries:
+        s = load_and_clean_structure(
+            ROOT_DIR / entry.apo_cif_path,
+            chains=entry.apo_chains,
+            fallback_resolution_A=entry.apo_resolution_A,
+        )
+        tiers.append(s.resolution_tier)
+        assert bool(np.any(s.rsasa_array > 0.0)), f"{entry.target_id} had zero rSASA!"
+    assert tiers.count(ResolutionTier.R3) == 0
+    assert tiers.count(ResolutionTier.R1) + tiers.count(ResolutionTier.R2) == len(manifest.entries)
+    assert tiers.count(ResolutionTier.R1) == len(manifest.entries)

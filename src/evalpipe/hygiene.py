@@ -807,13 +807,20 @@ def classify_resolution_tier(
     title: str,
     sidechain_heavy_fraction: float,
 ) -> ResolutionTier:
-    """Classify structure into Resolution Tier R1, R2, or R3."""
-    if (
-        resolution_A is None
-        or resolution_A > 5.0
-        or "HOMOLOGY" in title.upper()
-        or sidechain_heavy_fraction < 0.5
-    ):
+    """Classify structure into Resolution Tier R1, R2, or R3 (Protocol v3.3, H-01).
+
+    Homology models, Cα-only / incomplete side-chain structures (``sc_frac < 0.50``),
+    and low-resolution structures (``> 5.0 Å``) are classified as Tier R3.
+    When ``resolution_A is None`` (e.g., headerless biological assembly ``_asm1.cif``
+    without fallback resolution) yet full side-chain heavy atoms are present
+    (``sc_frac >= 0.50``) and the title is not a homology model, classify
+    conservatively as Tier R2 rather than dropping to Cα-only Tier R3.
+    """
+    if "HOMOLOGY" in title.upper() or sidechain_heavy_fraction < 0.5:
+        return ResolutionTier.R3
+    if resolution_A is None:
+        return ResolutionTier.R2
+    if resolution_A > 5.0:
         return ResolutionTier.R3
     if resolution_A > 3.5:
         return ResolutionTier.R2
@@ -865,6 +872,9 @@ def load_and_clean_structure(
     max_seq: int | None = None,
     seq_ranges: dict[str, tuple[int, int]] | None = None,
     canonical_sequences: dict[str, str] | None = None,
+    *,
+    fallback_resolution_A: float | None = None,
+    fallback_method: str | None = None,
 ) -> CleanedStructure:
     """Load, strip, annotate, and guard an mmCIF structure into a deterministic CleanedStructure."""
     path = Path(cif_path)
@@ -951,13 +961,20 @@ def load_and_clean_structure(
                 non_gly_with_sc += 1
     sc_frac = (non_gly_with_sc / non_gly_total) if non_gly_total > 0 else 1.0
 
-    resolution_tier = classify_resolution_tier(header["resolution_A"], header["title"], sc_frac)
+    eff_res = header["resolution_A"] if header["resolution_A"] is not None else fallback_resolution_A
+    eff_method = (
+        header["method"]
+        if header["method"] != "UNKNOWN"
+        else (fallback_method or "UNKNOWN")
+    )
+
+    resolution_tier = classify_resolution_tier(eff_res, header["title"], sc_frac)
 
     ca_b_list = [entry["ca_b"] for _, entry in ordered_items]
     b_valid, b_reason, z_b_array = evaluate_b_factor_validity(
         resolution_tier=resolution_tier,
-        method=header["method"],
-        resolution_A=header["resolution_A"],
+        method=eff_method,
+        resolution_A=eff_res,
         ca_b_values=ca_b_list,
     )
 
@@ -991,7 +1008,7 @@ def load_and_clean_structure(
     heavy_atoms_by_idx: list[list[tuple[str, str, np.ndarray]]] = [
         entry["heavy_atoms"] for _, entry in ordered_items
     ]
-    # Protocol v3.2 (F-RT-07): heavy-atom rSASA is physically undefined on Tier R3
+    # Protocol v3.3 (F-RT-07): heavy-atom rSASA is physically undefined on Tier R3
     # (C-alpha-only / low-res EM); zeroing rsasa_array prevents C-alpha-sphere rSASA
     # hallucination and forces burial-safe C-alpha neighbor masking in projection.
     if resolution_tier == ResolutionTier.R3:
@@ -1041,8 +1058,8 @@ def load_and_clean_structure(
         pdb_id=header["pdb_id"],
         cif_path=str(path),
         chains=selected_chains,
-        method=header["method"],
-        resolution_A=header["resolution_A"],
+        method=eff_method,
+        resolution_A=eff_res,
         title=header["title"],
         resolution_tier=resolution_tier,
         b_factor_valid=b_valid,
@@ -1060,8 +1077,12 @@ def load_and_clean_structure(
     )
 
 
-def _build_backbone_mask(residues: list[ResidueInfo]) -> np.ndarray:
-    """Boolean (N, N) symmetric covalent backbone adjacency mask."""
+def _build_backbone_mask(
+    residues: list[ResidueInfo],
+    ca_dmat: np.ndarray | None = None,
+    max_ca_dist_A: float = 4.5,
+) -> np.ndarray:
+    """Boolean (N, N) symmetric covalent backbone adjacency mask with physical Cα-Cα <= 4.5 Å guard (H-13)."""
     n = len(residues)
     mask = np.zeros((n, n), dtype=bool)
     for i in range(n - 1):
@@ -1071,8 +1092,16 @@ def _build_backbone_mask(residues: list[ResidueInfo]) -> np.ndarray:
             abs(rj.auth_seq_id - ri.auth_seq_id) == 1
             or (rj.auth_seq_id == ri.auth_seq_id and rj.ins_code != ri.ins_code)
         ):
-            mask[i, i + 1] = True
-            mask[i + 1, i] = True
+            if ca_dmat is not None:
+                ca_dist = float(ca_dmat[i, i + 1])
+            else:
+                dx = ri.ca_xyz[0] - rj.ca_xyz[0]
+                dy = ri.ca_xyz[1] - rj.ca_xyz[1]
+                dz = ri.ca_xyz[2] - rj.ca_xyz[2]
+                ca_dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if ca_dist <= float(max_ca_dist_A):
+                mask[i, i + 1] = True
+                mask[i + 1, i] = True
     return mask
 
 
@@ -1110,7 +1139,7 @@ def build_structural_graph(
 
     n = len(structure.residues)
     tier = structure.resolution_tier
-    backbone_mask = _build_backbone_mask(structure.residues)
+    backbone_mask = _build_backbone_mask(structure.residues, ca_dmat=structure.ca_dmat)
     noncovalent_mask = np.zeros((n, n), dtype=bool)
     eps_matrix = np.zeros((n, n), dtype=np.float64)
     weight_matrix = np.zeros((n, n), dtype=np.float64)
@@ -1368,7 +1397,7 @@ def compute_preprocessing_covariates(
     entry_notes: str | None = None,
     homolog_cluster: str | None = None,
 ) -> dict[str, Any]:
-    """Compute structural preprocessing & confounding covariates for a cleaned apo structure (Protocol v3.2).
+    """Compute structural preprocessing & confounding covariates for a cleaned apo structure (Protocol v3.3).
 
     Detects assembly truncation, stripped metals/cofactors, apo organic cosolvents vs.
     inorganic ions within 4.5 Å of the allosteric pocket, chain breaks and proximity
@@ -1492,7 +1521,7 @@ def downgrade_structure_to_r3_synthetic(
     *,
     beta: float = 0.5,
 ) -> tuple[CleanedStructure, GraphBundle]:
-    """Downgrade an R1/R2 CleanedStructure to a synthetic Cα-only Tier R3 structure and graph (Protocol v3.2).
+    """Downgrade an R1/R2 CleanedStructure to a synthetic Cα-only Tier R3 structure and graph (Protocol v3.3).
 
     Enables zero-leakage synthetic ``R1 -> R3`` resolution ablations on ``tier1_dev``
     without touching Tier 3 challenge targets: strips all side-chain heavy atoms,
@@ -1508,7 +1537,7 @@ def downgrade_structure_to_r3_synthetic(
     heavy_atoms_ca_only: list[list[tuple[str, str, np.ndarray]]] = [
         [("CA", "C", ca_coords[i].copy())] for i in range(n)
     ]
-    # Protocol v3.2 (F-RT-07): C-alpha-sphere rSASA hallucinates 100% surface exposure
+    # Protocol v3.3 (F-RT-07): C-alpha-sphere rSASA hallucinates 100% surface exposure
     # (flipping 739 buried residues across tier1_dev); set rsasa_array=0.0 on Tier R3
     # so projection relies purely on burial-safe C-alpha neighbor counts.
     rsasa_array = np.zeros(n, dtype=np.float64)
@@ -1527,7 +1556,7 @@ def downgrade_structure_to_r3_synthetic(
 
     r3_struct = CleanedStructure(
         pdb_id=structure.pdb_id,
-        cif_path=structure.cif_path,
+        cif_path="<in-memory-r3>",
         chains=list(structure.chains),
         method=structure.method,
         resolution_A=structure.resolution_A,

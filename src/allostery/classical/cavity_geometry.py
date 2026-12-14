@@ -115,7 +115,7 @@ def run_fpocket_on_pdb(
     n_residues: int,
     *,
     fpocket_bin: Path | None = None,
-    timeout_sec: float = 120.0,
+    timeout_sec: float = 900.0,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """Run MIT ``fpocket`` with default parameters on ``pdb_path`` and parse residue scores."""
     exe = fpocket_bin if fpocket_bin is not None else resolve_tool("fpocket")
@@ -248,7 +248,7 @@ class FPocketVolumeSolver:
         self,
         *,
         fpocket_bin: Path | None = None,
-        timeout_sec: float = 120.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         self._fpocket_bin = fpocket_bin
         self._timeout_sec = float(timeout_sec)
@@ -333,7 +333,7 @@ class GHECOMSolver:
         self,
         *,
         ghecom_bin: Path | None = None,
-        timeout_sec: float = 180.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         self._ghecom_bin = ghecom_bin
         self._timeout_sec = float(timeout_sec)
@@ -607,7 +607,7 @@ class PyKVFinderSolver:
         self,
         *,
         biophys_python: Path | None = None,
-        timeout_sec: float = 180.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         self._biophys_python = biophys_python
         self._timeout_sec = float(timeout_sec)
@@ -708,7 +708,7 @@ class AutoSiteSolver:
         prepare_receptor_bin: Path | None = None,
         autosite_bin: Path | None = None,
         contact_cutoff_A: float = 4.5,
-        timeout_sec: float = 240.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         self._prepare_receptor_bin = prepare_receptor_bin
         self._autosite_bin = autosite_bin

@@ -1,13 +1,14 @@
-"""Automated Repository Hygiene Gatekeeper.
+"""Automated Repository Hygiene Gatekeeper (evalpipe 0.4.0 / Protocol v3.3 / v1.1).
 
 Enforces six non-negotiable repository invariants in CI:
   (a) AST one-way import isolation:
       - src/evalpipe NEVER imports allostery or submissions
       - src/* NEVER imports scripts or tests
   (b) Git tracking & size boundary:
-      - git ls-files contains ZERO tracked files under .local/, .tools/, .internal/,
-        docs_zh/, data/corpus*/, src/litpipe/, tests/litpipe/, configs/, curation_outputs/,
-        or non-.gitkeep files under outputs/, data/cache/, data/downloads/
+      - git ls-files contains ZERO tracked files under .local/, .tools/, .agents/,
+        .internal/, docs_zh/, data/corpus*/, src/litpipe/, tests/litpipe/, configs/,
+        curation_outputs/, root AGENTS.md, src/*/AGENTS.md, or non-.gitkeep files
+        under outputs/, data/cache/, data/downloads/
       - git ls-files contains ZERO *.cif, *.pdb, *.sqlite, *.db, *.pdf, or .env files
       - NO tracked or untracked non-ignored file under experiments/ exceeds 250 KB
         (256,000 bytes)
@@ -22,9 +23,14 @@ Enforces six non-negotiable repository invariants in CI:
       - Flags relocated/removed identifiers (litpipe, curation_outputs, trackb_expansion,
         stage1_v31, v31_hardening, run_stage1_baselines, experiments/runs/stage1_,
         experiments/notes/stage1_, legacy phase2b/prestage1/gate0/docs/0X_*, deleted
-        stage0 & internal filenames, plus retired v0.2.1/v0.3.0 identifiers:
+        stage0 & internal filenames, plus retired pre-v0.5.0 identifiers:
         tier2a_checkpoint, tier2b_holdout, ml_dl.md, run_ml_baselines, pocket_ml,
-        geometric_dl, discovery_workflow.md) outside the explicit historical whitelist
+        geometric_dl, discovery_workflow.md, cross_paradigm_reference.md,
+        cross_paradigm_tier1_, allostery.hybrid.cross_paradigm, conformational_modes,
+        binding_leverage_stress, CoVibAllAtomZigZagFPocketSolver,
+        COVIBPaperFaithfulSolver, covib_allatom_zigzag_fpocket,
+        QUARANTINED_CROSS_PARADIGM, evalpipe 0.3.0, Protocol v3.2) outside the
+        explicit historical whitelist
   (f) Canonical bibliography sanity:
       - docs/references.bib exists, is non-empty, contains at least one BibTeX @entry,
         and has balanced curly braces
@@ -177,15 +183,15 @@ STALE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         ),
     ),
     (
-        "obsolete 'tier2a_checkpoint' split reference (replaced by v1.0 tier2_holdout)",
+        "obsolete 'tier2a_checkpoint' split reference (replaced by v1.1 tier2_holdout)",
         re.compile(r"tier2a_checkpoint", re.IGNORECASE),
     ),
     (
-        "obsolete 'tier2b_holdout' split reference (replaced by v1.0 tier2_holdout)",
+        "obsolete 'tier2b_holdout' split reference (replaced by v1.1 tier2_holdout)",
         re.compile(r"tier2b_holdout", re.IGNORECASE),
     ),
     (
-        "replaced 'ml_dl.md' report reference (use traditional_ml.md, deep_learning.md, cross_paradigm_reference.md)",
+        "replaced 'ml_dl.md' report reference (use traditional_ml.md, deep_learning.md, hybrid_methods.md)",
         re.compile(r"\bml_dl\.md\b", re.IGNORECASE),
     ),
     (
@@ -203,6 +209,45 @@ STALE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "relocated 'discovery_workflow.md' reference (moved to gitignored .local/discovery_workflow.md)",
         re.compile(r"discovery_workflow\.md", re.IGNORECASE),
+    ),
+    (
+        "renamed 'cross_paradigm_reference.md' report reference (use experiments/benchmarks/hybrid_methods.md)",
+        re.compile(r"cross_paradigm_reference\.md", re.IGNORECASE),
+    ),
+    (
+        "renamed 'cross_paradigm_tier1_' result reference (use experiments/results/hybrid_tier1_*.json)",
+        re.compile(r"cross_paradigm_tier1_", re.IGNORECASE),
+    ),
+    (
+        "renamed 'allostery.hybrid.cross_paradigm' module reference (use allostery.hybrid.learned_hybrid)",
+        re.compile(r"allostery\.hybrid\.cross_paradigm", re.IGNORECASE),
+    ),
+    (
+        "removed 'conformational_modes' module reference (disqualified STRESS logged in NR-006)",
+        re.compile(r"conformational_modes", re.IGNORECASE),
+    ),
+    (
+        "removed 'binding_leverage_stress' solver reference (disqualified STRESS logged in NR-006)",
+        re.compile(r"binding_leverage_stress", re.IGNORECASE),
+    ),
+    (
+        "removed 'CoVibAllAtomZigZagFPocketSolver' / COVIB solver reference (logged in NR-004/NR-005)",
+        re.compile(
+            r"CoVibAllAtomZigZagFPocketSolver|COVIBPaperFaithfulSolver|covib_allatom_zigzag_fpocket",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "removed 'QUARANTINED_CROSS_PARADIGM' verdict reference (hybrid is promoted symmetrically in Protocol v3.3)",
+        re.compile(r"QUARANTINED_CROSS_PARADIGM"),
+    ),
+    (
+        "stale 'evalpipe 0.3.0' reference (current harness is evalpipe 0.4.0)",
+        re.compile(r"evalpipe\s+0\.3\.0", re.IGNORECASE),
+    ),
+    (
+        "stale 'Protocol v3.2' reference (current protocol is Protocol v3.3)",
+        re.compile(r"Protocol\s+v3\.2", re.IGNORECASE),
     ),
 ]
 
@@ -302,8 +347,10 @@ def check_git_tracking_and_size_boundary(
         )
         if matched_prefix is not None:
             violations.append(f"[GIT] {path}:1: {matched_prefix} must be gitignored and untracked")
-        elif re.match(r"^src/[^/]+/AGENTS\.md$", path):
-            violations.append(f"[GIT] {path}:1: src/*/AGENTS.md must be gitignored and untracked (keep only root AGENTS.md)")
+        elif path == "AGENTS.md" or re.match(r"^src/[^/]+/AGENTS\.md$", path):
+            violations.append(
+                f"[GIT] {path}:1: AGENTS.md and src/*/AGENTS.md must be gitignored and untracked (personal AI workflow config)"
+            )
         elif re.match(r"^data/corpus[^/]*/", path):
             violations.append(f"[GIT] {path}:1: data/corpus*/ must be gitignored and untracked")
         elif any(path.startswith(prefix) for prefix in FORBIDDEN_TRACKED_EPHEMERAL_DIRS) and name != ".gitkeep":

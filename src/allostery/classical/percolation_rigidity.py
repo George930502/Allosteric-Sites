@@ -261,7 +261,7 @@ class OhmSolver:
         corr_rounds: int = 200,
         ohm_contacts_bin: Path | None = None,
         ohm_diffuse_bin: Path | None = None,
-        timeout_sec: float = 300.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         self._distance_cutoff = float(distance_cutoff)
         self._alpha = float(alpha)
@@ -718,7 +718,7 @@ class FrustratometerSolver:
         ndecoys: int = 100000,
         density_metric: str = "n_highly_frustrated",
         python_bin: Path | None = None,
-        timeout_sec: float = 300.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         if density_metric not in ("n_highly_frustrated", "rel_highly_frustrated"):
             raise ValueError(f"Unsupported density_metric: {density_metric!r}")
@@ -894,7 +894,7 @@ class ProFlexRigiditySolver:
         proflex_bin: Path | None = None,
         reduce_bin: Path | None = None,
         proflex_home: Path | None = None,
-        timeout_sec: float = 180.0,
+        timeout_sec: float = 900.0,
     ) -> None:
         self._proflex_bin = proflex_bin
         self._reduce_bin = reduce_bin

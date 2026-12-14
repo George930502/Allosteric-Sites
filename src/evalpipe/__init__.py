@@ -1,13 +1,18 @@
 """Scientific-neutral evaluation and comparison harness for allosteric site discovery."""
 
+__version__ = "0.4.0"
+
 from evalpipe.contract import (
     AllostericSolver,
     ComparisonReport,
     EvalTaskInput,
     EvaluationRunReport,
+    HybridSubtype,
     PairwiseComparisonResult,
     SolverMetadata,
     SolverOutput,
+    SpecificityReport,
+    SpecificityTargetRecord,
     TargetEvalRecord,
 )
 from evalpipe.hygiene import (
@@ -44,6 +49,7 @@ __all__ = [
     "EvalTaskInput",
     "EvaluationRunReport",
     "GraphBundle",
+    "HybridSubtype",
     "PairwiseComparisonResult",
     "ProjectedSite",
     "ProjectionResult",
@@ -51,8 +57,11 @@ __all__ = [
     "ResolutionTier",
     "SolverMetadata",
     "SolverOutput",
+    "SpecificityReport",
+    "SpecificityTargetRecord",
     "TargetEvalRecord",
     "TierManifest",
+    "__version__",
     "align_to_canonical_sequence",
     "build_structural_graph",
     "classify_resolution_tier",

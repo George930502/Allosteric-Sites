@@ -621,12 +621,15 @@ def _make_sphere_points(n: int, radius: float = 20.0) -> np.ndarray:
 
 
 def test_harness_version_and_beta_defaults() -> None:
-    """Protocol v3.2 (0.3.0): HARNESS_VERSION='0.3.0' and default beta=0.5."""
-    assert HARNESS_VERSION == "0.3.0"
+    """Protocol v3.3 (0.4.0): HARNESS_VERSION='0.4.0' and default beta=0.5."""
+    from evalpipe.contract import SpecificityReport
+
+    assert HARNESS_VERSION == "0.4.0"
     assert EvalTaskInput.model_fields["beta"].default == 0.5
     assert EvaluationRunReport.model_fields["beta"].default == 0.5
-    assert EvaluationRunReport.model_fields["harness_version"].default == "0.3.0"
-    assert ComparisonReport.model_fields["harness_version"].default == "0.3.0"
+    assert EvaluationRunReport.model_fields["harness_version"].default == "0.4.0"
+    assert ComparisonReport.model_fields["harness_version"].default == "0.4.0"
+    assert SpecificityReport.model_fields["harness_version"].default == "0.4.0"
 
     assert inspect.signature(build_structural_graph).parameters["beta"].default == 0.5
     assert inspect.signature(downgrade_structure_to_r3_synthetic).parameters["beta"].default == 0.5
@@ -964,7 +967,7 @@ def test_fh6_runner_distal_mask_denominator_alignment(tmp_path: Path) -> None:
 
 
 def test_ml_dl_solver_metadata_and_track_a_guard() -> None:
-    """Protocol v3.2: SolverMetadata supports paradigm='ml_dl', training_source, and leakage_clean_targets."""
+    """Protocol v3.3: SolverMetadata supports paradigm='ml_dl', training_source, and leakage_clean_targets."""
     meta_ml = SolverMetadata(
         solver_name="pas_ser_v2",
         family="ml_pocket_ranker",
@@ -1006,7 +1009,7 @@ def test_ml_dl_solver_metadata_and_track_a_guard() -> None:
 
 
 def test_backwards_compatible_legacy_report_deserialization() -> None:
-    """Protocol v3.2: Minimal legacy JSON reports without optional fields validate cleanly."""
+    """Protocol v3.3: Minimal legacy JSON reports without optional fields validate cleanly."""
     legacy_run_payload: dict[str, Any] = {
         "harness_version": "0.2.0",
         "timestamp_utc": "2026-12-06T00:00:00Z",
@@ -1088,7 +1091,7 @@ def test_backwards_compatible_legacy_report_deserialization() -> None:
 
 
 def test_compare_runs_target_subset_and_cli_options(tmp_path: Path) -> None:
-    """Protocol v3.2: target_ids / exclude_targets filter paired stats & record target_subset_applied."""
+    """Protocol v3.3: target_ids / exclude_targets filter paired stats & record target_subset_applied."""
     # 12 targets: T00..T05 preformed, T06..T11 cryptic.
     # Make candidate beat baseline strongly on T02..T11, but lose on T00..T01.
     base_pr = [0.40, 0.40] + [0.10] * 10
@@ -1231,7 +1234,7 @@ def test_compare_runs_target_subset_and_cli_options(tmp_path: Path) -> None:
 
 
 def test_track_b_physics_vs_ml_leaderboard_rendering_and_parity(tmp_path: Path) -> None:
-    """Protocol v3.2: Render B (Physics) vs B (ML) clearly while preserving same_track_B comparability."""
+    """Protocol v3.3: Render B (Physics) vs B (ML) clearly while preserving same_track_B comparability."""
     from rich.console import Console
 
     rng = np.random.default_rng(11)
@@ -1272,9 +1275,11 @@ def test_track_b_physics_vs_ml_leaderboard_rendering_and_parity(tmp_path: Path) 
 
     cmp_rep = compare_runs(p_base, [p_ml, p_a], n_resamples=300, seed=42)
 
-    # Track B physics vs Track B ML preserves same_track_B paired comparability
+    # Protocol v3.3 (H-11): Track B physics vs Track B ML preserves paired comparability
+    # while explicitly flagging parity_status='ml_vs_physics_warning' & ml_parity.
     c_ml, c_a = cmp_rep.comparisons
-    assert c_ml.parity_status == "same_track_B"
+    assert c_ml.parity_status == "ml_vs_physics_warning"
+    assert c_ml.ml_parity == "ml_vs_physics_cross_paradigm"
     assert c_ml.parity_comparable is True
     assert c_ml.verdict == "SUPERIOR"
     assert c_a.parity_status == "cross_track_warning"
@@ -1310,8 +1315,8 @@ def test_track_b_physics_vs_ml_leaderboard_rendering_and_parity(tmp_path: Path) 
     assert "B (ML)" in rendered_rich
 
 
-def test_v32_holm_bonferroni_and_d4_quarantine_and_order_invariance(tmp_path: Path) -> None:
-    """Protocol v3.2 (F-RT-01, F-RT-02, F-RT-14): Two-pass Holm-Bonferroni, D4 quarantine, seed parity & order invariance."""
+def test_holm_bonferroni_hybrid_parity_and_order_invariance(tmp_path: Path) -> None:
+    """Protocol v3.3 (F-RT-01, F-RT-02, F-RT-14, H-11): Two-pass Holm-Bonferroni, symmetric hybrid parity, seed parity & order invariance."""
     n = 12
     base_pr = [0.10] * n
     base_au = [0.55] * n
@@ -1339,8 +1344,16 @@ def test_v32_holm_bonferroni_and_d4_quarantine_and_order_invariance(tmp_path: Pa
     )
     hybrid_rep = hybrid_rep.model_copy(
         update={
-            "solver_metadata": hybrid_rep.solver_metadata.model_copy(
-                update={"paradigm": "ml_dl", "taxonomy_group": "cross_paradigm", "uses_external_ml": True}
+            "solver_metadata": SolverMetadata(
+                solver_name="deepallo_hybrid",
+                family="plm_foundation",
+                paradigm="hybrid_prior",
+                taxonomy_group="hybrid",
+                hybrid_subtype="H-MD",
+                track="B",
+                uses_orthosteric_seed=False,
+                uses_custom_graph=True,
+                uses_external_ml=True,
             )
         }
     )
@@ -1370,17 +1383,17 @@ def test_v32_holm_bonferroni_and_d4_quarantine_and_order_invariance(tmp_path: Pa
     by_name1 = {c.candidate_name: c for c in cmp1.comparisons}
     by_name2 = {c.candidate_name: c for c in cmp2.comparisons}
 
-    # F-RT-01: Holm-Bonferroni applied across comparable family (m=2: pure_dl_a, pure_dl_b)
+    # F-RT-01 / H-11 (Protocol v3.3): Hybrid is promoted symmetrically (no quarantine),
+    # so comparable family has m=3: pure_dl_a, pure_dl_b, deepallo_hybrid (seeded_b still blocked).
     c1 = by_name1["pure_dl_a"]
-    assert c1.n_family_tests == 2
+    assert c1.n_family_tests == 3
     raw_p = c1.neutral_superiority_gate["pr_auc_gate"]["wilcoxon"]["p_two_sided"]
     holm_p = c1.neutral_superiority_gate["pr_auc_gate"]["p_holm"]
-    assert holm_p == pytest.approx(min(1.0, raw_p * 2.0), abs=1e-12)
-    # Cluster-collapsed gate also gets Holm-Bonferroni
+    assert holm_p == pytest.approx(min(1.0, raw_p * 3.0), abs=1e-12)
     cc_gate = c1.cluster_collapsed_summary["neutral_superiority_gate"]
     cc_raw = cc_gate["pr_auc_gate"]["wilcoxon"]["p_two_sided"]
     cc_holm = cc_gate["pr_auc_gate"]["p_holm"]
-    assert cc_holm == pytest.approx(min(1.0, cc_raw * 2.0), abs=1e-12)
+    assert cc_holm == pytest.approx(min(1.0, cc_raw * 3.0), abs=1e-12)
 
     # F-RT-14: Order-invariant BCa CI
     assert (
@@ -1388,17 +1401,19 @@ def test_v32_holm_bonferroni_and_d4_quarantine_and_order_invariance(tmp_path: Pa
         == by_name2["pure_dl_a"].neutral_superiority_gate["pr_auc_gate"]["bca_ci"]["ci_low"]
     )
 
-    # F-RT-02: Cross-paradigm quarantined out of main leaderboard & seed mismatch blocked
-    assert by_name1["deepallo_hybrid"].parity_status == "cross_paradigm_quarantined"
-    assert by_name1["deepallo_hybrid"].verdict == "QUARANTINED_CROSS_PARADIGM"
-    assert all(r["solver_name"] != "deepallo_hybrid" for r in cmp1.leaderboard)
-    assert len(cmp1.quarantined_leaderboard) == 1
+    # H-11: Canonical hybrid is compared symmetrically under Track+Seed parity (no quarantine)
+    assert by_name1["deepallo_hybrid"].candidate_taxonomy_group == "hybrid"
+    assert by_name1["deepallo_hybrid"].candidate_hybrid_subtype == "H-MD"
+    assert by_name1["deepallo_hybrid"].parity_status == "ml_vs_physics_warning"
+    assert by_name1["deepallo_hybrid"].ml_parity == "ml_vs_physics_cross_paradigm"
+    assert by_name1["deepallo_hybrid"].parity_comparable is True
+    assert any(r["solver_name"] == "deepallo_hybrid" for r in cmp1.leaderboard)
     assert by_name1["seeded_b"].parity_status == "seed_mismatch_warning"
     assert by_name1["seeded_b"].verdict == "CROSS_TRACK_UNCOMPARABLE"
 
 
-def test_v32_probit_monotone_invariance_and_homodimer_tie_symmetry() -> None:
-    """Protocol v3.2 (F-RT-06, F-RT-12): Monotone-invariant probit projection & homodimer tie symmetry."""
+def test_probit_monotone_invariance_and_homodimer_tie_symmetry() -> None:
+    """Protocol v3.3 (F-RT-06, F-RT-12): Monotone-invariant probit projection & homodimer tie symmetry."""
     from evalpipe.metrics import evaluate_top5_hits
     from evalpipe.projection import project_to_top5_sites
 
@@ -1448,8 +1463,8 @@ def test_v32_probit_monotone_invariance_and_homodimer_tie_symmetry() -> None:
     assert hits_multi["top1_hit"] is True
 
 
-def test_v32_degenerate_constant_zero_loophole_and_r3_rsasa() -> None:
-    """Protocol v3.2 (F-RT-07, F-RT-11): Constant-zero vector scored as failed_degenerate; R3 rsasa=0.0."""
+def test_degenerate_constant_zero_loophole_and_r3_rsasa() -> None:
+    """Protocol v3.3 (F-RT-07, F-RT-11): Constant-zero vector scored as failed_degenerate; R3 rsasa=0.0."""
     n = 20
     coords = _make_sphere_points(n, radius=15.0)
     dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
@@ -1534,6 +1549,925 @@ def test_v32_degenerate_constant_zero_loophole_and_r3_rsasa() -> None:
     assert rec.pr_auc == 0.0
     assert rec.ef_5pct == 0.0
     assert rec.auroc == 0.5
+
+
+# ---------------------------------------------------------------------------
+# Protocol v3.3 Comprehensive Regression Tests (H-02..H-21)
+# ---------------------------------------------------------------------------
+
+
+def _make_syn_struct_and_graph(n: int = 30, chains: list[str] | None = None, cif_path: str = "syn.cif") -> tuple[CleanedStructure, GraphBundle]:
+    ch_list = chains or ["A"]
+    coords = _make_sphere_points(n, radius=16.0)
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    residues: list[ResidueInfo] = []
+    per_ch = max(1, n // len(ch_list))
+    for i in range(n):
+        ch = ch_list[min(i // per_ch, len(ch_list) - 1)]
+        seq_id = (i % per_ch) + 1
+        residues.append(
+            ResidueInfo(
+                key=f"{ch}:{seq_id}",
+                chain=ch,
+                auth_seq_id=seq_id,
+                comp="ALA",
+                ca_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+                cb_or_centroid_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+                rsasa=0.5,
+                ca_neighbors_10a=4,
+            )
+        )
+    struct = CleanedStructure(
+        pdb_id="SYNV33",
+        cif_path=cif_path,
+        chains=ch_list,
+        method="X-RAY DIFFRACTION",
+        resolution_A=2.0,
+        title="Synthetic v3.3",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="ok",
+        stripped_het_counts={},
+        residues=residues,
+        ca_coords=coords,
+        cb_coords=coords.copy(),
+        rsasa_array=np.full(n, 0.5),
+        ca_neighbors_10a_array=np.full(n, 4, dtype=np.int64),
+        z_b_array=np.zeros(n),
+        ca_dmat=dmat,
+        key_to_idx={r.key: idx for idx, r in enumerate(residues)},
+        heavy_atoms_by_idx=[[("CA", "C", coords[i])] for i in range(n)],
+    )
+    return struct, build_structural_graph(struct, beta=0.5)
+
+
+def test_h04_h10_ortho_only_loophole_and_secondary_allosteric_masking() -> None:
+    """H-04 & H-10: Ortho-only non-zero scores fail F-RT-11; known_secondary_allosteric_residues excluded from negatives."""
+    struct, graph = _make_syn_struct_and_graph(n=30)
+    entry = BenchmarkEntry(
+        target_id="SYN_H04_H10",
+        tier="tier1_dev",
+        stratum="preformed",
+        archetype="compact_globular",
+        uniprot_id="P00001",
+        apo_pdb="SYNV33",
+        apo_chains=["A"],
+        apo_cif_path="syn.cif",
+        apo_resolution_A=2.0,
+        orthosteric_residues=["A:1", "A:2", "A:3"],
+        allosteric_residues=["A:15", "A:16", "A:17"],
+        known_secondary_allosteric_residues=["A:25", "A:26", "A:27", "A:28"],
+        n_residues_apo=30,
+    )
+    meta = SolverMetadata(
+        solver_name="ortho_cheat",
+        family="test",
+        paradigm="classical_physics",
+        track="A",
+        uses_orthosteric_seed=False,
+    )
+
+    # H-04: 1.0 on ortho, 0.0 on all distal -> MUST trigger failed_degenerate with pr_auc=0.0!
+    scores_cheat = [1.0 if i < 3 else 0.0 for i in range(30)]
+    out_cheat = SolverOutput(
+        target_id="SYNV33",
+        residue_keys=[r.key for r in struct.residues],
+        residue_scores=scores_cheat,
+        metadata=meta,
+    )
+    rec_cheat = _evaluate_single_target(
+        entry, struct, graph, out_cheat, error_message=None, mode="fast", seed=42, base_dir=Path(".")
+    )
+    assert rec_cheat.status == "failed_degenerate"
+    assert rec_cheat.pr_auc == 0.0
+    assert rec_cheat.covariates["n_secondary_masked"] == 4
+    # 30 total - 3 ortho - 4 secondary = 23 distal eligible
+    assert rec_cheat.n_distal_eligible == 23
+
+    # H-10: High scores on secondary allosteric residues (A:25..28) MUST NOT count as false positives!
+    scores_sec = [0.1] * 30
+    for idx in (14, 15, 16):  # true primary allosteric (A:15..17)
+        scores_sec[idx] = 0.8
+    for idx in (24, 25, 26, 27):  # known secondary allosteric (A:25..28) scored HIGHER than primary!
+        scores_sec[idx] = 1.0
+    out_sec = SolverOutput(
+        target_id="SYNV33",
+        residue_keys=[r.key for r in struct.residues],
+        residue_scores=scores_sec,
+        metadata=meta,
+    )
+    rec_sec = _evaluate_single_target(
+        entry, struct, graph, out_sec, error_message=None, mode="fast", seed=42, base_dir=Path(".")
+    )
+    assert rec_sec.status == "ok"
+    assert rec_sec.pr_auc == pytest.approx(1.0)
+    assert rec_sec.auroc == pytest.approx(1.0)
+    assert rec_sec.covariates["n_secondary_masked"] == 4
+
+
+def test_h05_h12_failure_accounting_and_aggregate_metrics() -> None:
+    """H-05 & H-12: n_failed counts failed+timeout+failed_degenerate; _agg emits median_pr_auc, dca/dcc rates, by_archetype & by_resolution_tier."""
+    from evalpipe.compare import _records_subset_rates
+    from evalpipe.runner import _summarize_records
+
+    def _rec(tid: str, status: str, pr: float, arch: str, rtier: str, dca: bool | None, dcc: bool | None) -> TargetEvalRecord:
+        return TargetEvalRecord(
+            target_id=tid,
+            tier="tier1_dev",
+            stratum="preformed",
+            archetype=arch,
+            apo_pdb="1AAA",
+            resolution_tier=rtier,
+            b_factor_valid=True,
+            n_residues=100,
+            status=status,  # type: ignore[arg-type]
+            pr_auc=pr,
+            auroc=0.6 if status == "ok" else 0.5,
+            ef_5pct=2.0 if status == "ok" else 0.0,
+            ef_10pct=1.5 if status == "ok" else 0.0,
+            max_ji_top5=0.4 if status == "ok" else 0.0,
+            top1_hit=(status == "ok"),
+            top3_hit=(status == "ok"),
+            top5_hit=(status == "ok"),
+            top1_any_overlap=(status == "ok"),
+            top3_any_overlap=(status == "ok"),
+            top5_any_overlap=(status == "ok"),
+            dca_hit_4a=dca,
+            dcc_hit_10a=dcc,
+        )
+
+    recs = [
+        _rec("T1", "ok", 0.60, "compact_globular", "R1", True, True),
+        _rec("T2", "ok", 0.20, "large_multidomain", "R2", False, True),
+        _rec("T3", "timeout", 0.0, "compact_globular", "R1", False, False),
+        _rec("T4", "failed_degenerate", 0.0, "large_multidomain", "R1", False, False),
+        _rec("T5", "failed", 0.0, "compact_globular", "R1", False, False),
+    ]
+    agg, cov = _summarize_records(recs)
+    overall = agg["overall"]
+    assert overall["n"] == 5
+    assert overall["n_failed"] == 3
+    assert overall["n_timeout"] == 1
+    assert overall["n_failed_degenerate"] == 1
+    assert agg["n_failed"] == 3
+    assert agg["n_timeout"] == 1
+    assert agg["n_failed_degenerate"] == 1
+    assert overall["median_pr_auc"] == pytest.approx(0.0)
+    assert overall["dca_hit_4a_rate"] == pytest.approx(1.0 / 5.0)
+    assert overall["dcc_hit_10a_rate"] == pytest.approx(2.0 / 5.0)
+    assert set(agg["by_archetype"].keys()) == {"compact_globular", "large_multidomain"}
+    assert set(agg["by_resolution_tier"].keys()) == {"R1", "R2"}
+    assert set(cov["by_archetype"].keys()) == {"compact_globular", "large_multidomain"}
+
+    sub_rates = _records_subset_rates(recs)
+    assert sub_rates["n_failed"] == 3
+    assert sub_rates["n_timeout"] == 1
+    assert sub_rates["n_failed_degenerate"] == 1
+
+
+def test_h03_h15_h21_timeout_guards_null_failure_tracking_and_cif_path() -> None:
+    """H-03, H-15, H-21: Timeout guards wrap invariance & nulls; nulls track n_null_failed; transformed cif_path stripped."""
+    import time
+
+    from evalpipe.runner import _run_se3_permutation_invariance_check
+
+    struct, graph = _make_syn_struct_and_graph(n=24, cif_path="/disk/secret_unrotated.cif")
+    entry = BenchmarkEntry(
+        target_id="SYN_H03",
+        tier="tier1_dev",
+        stratum="preformed",
+        archetype="compact_globular",
+        uniprot_id="P00001",
+        apo_pdb="SYNV33",
+        apo_chains=["A"],
+        apo_cif_path="syn.cif",
+        apo_resolution_A=2.0,
+        orthosteric_residues=["A:1", "A:2"],
+        allosteric_residues=["A:15", "A:16", "A:17"],
+        n_residues_apo=24,
+    )
+    meta = SolverMetadata(
+        solver_name="probe_solver",
+        family="test",
+        paradigm="classical_physics",
+        track="A",
+        uses_orthosteric_seed=False,
+    )
+
+    # 1. H-21: Verify cif_path seen during invariance check is '<in-memory-transformed>'
+    seen_paths: list[str] = []
+
+    class _InspectPathSolver:
+        metadata = meta
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            seen_paths.append(st.cif_path)
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=[float(np.sum(gr.weight_matrix[i])) for i in range(len(st.residues))],
+                metadata=meta,
+            )
+
+    orig_sc = np.asarray([float(np.sum(graph.weight_matrix[i])) for i in range(24)], dtype=np.float64)
+    chk_ok = _run_se3_permutation_invariance_check(
+        _InspectPathSolver(), struct, graph, entry, orig_sc, seed=42, n_rotations=1, timeout_sec=10.0
+    )
+    assert chk_ok["passed"] is True
+    assert seen_paths == ["<in-memory-transformed>"]
+
+    # 2. H-03: Slow solver times out cleanly inside invariance check
+    class _SlowSolver:
+        metadata = meta
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            time.sleep(0.5)
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=[float(i) for i in range(len(st.residues))],
+                metadata=meta,
+            )
+
+    chk_to = _run_se3_permutation_invariance_check(
+        _SlowSolver(), struct, graph, entry, orig_sc, seed=42, n_rotations=1, timeout_sec=0.05
+    )
+    assert chk_to["passed"] is False
+    assert "timeout" in str(chk_to["error"]).lower()
+
+    # 3. H-15: Failing solver in null loop increments n_null_failed instead of coercing to 0.0
+    class _CrashSolver:
+        metadata = meta
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            raise RuntimeError("boom in null replicate")
+
+    nulls = _run_full_mode_nulls(
+        struct, graph, entry, [0, 1], [14, 15, 16], [True] * 24, _CrashSolver(), seed=42, n_replicates=3, timeout_sec=5.0
+    )
+    assert nulls["N1_maslov_sneppen"]["n_null_failed"] == 3
+    assert nulls["N1_maslov_sneppen"]["n_null_ok"] == 0
+    assert nulls["N1_maslov_sneppen"]["mean_pr_auc"] is None
+    assert nulls["N1_maslov_sneppen"]["evaluated"] is False
+
+
+def test_h07_h11_hybrid_schema_symmetric_parity_and_global_holm(tmp_path: Path) -> None:
+    """H-07 & H-11: Hybrid+HybridSubtype validation, symmetric parity, and global_holm_family_size."""
+    # Hybrid requires hybrid_subtype
+    with pytest.raises(ValidationError, match="hybrid_subtype"):
+        SolverMetadata(
+            solver_name="bad_hyb",
+            family="hyb",
+            paradigm="hybrid_prior",
+            taxonomy_group="hybrid",
+            track="B",
+            uses_orthosteric_seed=False,
+        )
+
+    # Non-hybrid forbids hybrid_subtype
+    with pytest.raises(ValidationError, match="hybrid_subtype"):
+        SolverMetadata(
+            solver_name="bad_cls",
+            family="cls",
+            paradigm="classical_physics",
+            taxonomy_group="classical",
+            hybrid_subtype="H-CC",
+            track="B",
+            uses_orthosteric_seed=False,
+        )
+
+    # Valid canonical hybrid + retired taxonomy_group rejected
+    m_hyb = SolverMetadata(
+        solver_name="good_hyb",
+        family="hyb",
+        paradigm="hybrid_prior",
+        taxonomy_group="hybrid",
+        hybrid_subtype="H-CM",
+        track="B",
+        uses_orthosteric_seed=False,
+        uses_external_ml=True,
+    )
+    assert m_hyb.taxonomy_group == "hybrid"
+    assert m_hyb.hybrid_subtype == "H-CM"
+
+    with pytest.raises(ValidationError):
+        SolverMetadata.model_validate(
+            {
+                "solver_name": "retired_cp",
+                "family": "hyb",
+                "paradigm": "hybrid_prior",
+                "taxonomy_group": "cross_paradigm",
+                "track": "B",
+                "uses_orthosteric_seed": False,
+                "uses_external_ml": True,
+            }
+        )
+
+    # Symmetric parity (hybrid as baseline vs classical as candidate) + global_holm_family_size
+    n = 12
+    base_rep = _make_synthetic_run_report(
+        solver_name="hyb_base", track="B", pr_aucs=[0.12] * n, aurocs=[0.55] * n, max_jis=[0.1] * n
+    )
+    base_rep = base_rep.model_copy(update={"solver_metadata": m_hyb})
+    cand_rep = _make_synthetic_run_report(
+        solver_name="cls_cand",
+        track="B",
+        pr_aucs=[0.24 + 0.01 * (i % 3) for i in range(n)],
+        aurocs=[0.72 + 0.01 * (i % 3) for i in range(n)],
+        max_jis=[0.35] * n,
+    )
+    p_b = tmp_path / "hb.json"
+    p_c = tmp_path / "cc.json"
+    p_b.write_text(base_rep.model_dump_json(), encoding="utf-8")
+    p_c.write_text(cand_rep.model_dump_json(), encoding="utf-8")
+
+    cmp_rep = compare_runs(
+        p_b,
+        [p_c],
+        holm_family_size=4,
+        global_holm_family_size=20,
+        n_resamples=300,
+        seed=42,
+    )
+    comp = cmp_rep.comparisons[0]
+    assert comp.parity_comparable is True
+    assert comp.parity_status == "ml_vs_physics_warning"
+    assert comp.ml_parity == "ml_vs_physics_cross_paradigm"
+    assert comp.baseline_hybrid_subtype == "H-CM"
+    assert comp.n_family_tests == 4
+    assert comp.global_holm_family_size == 20
+    raw_p = comp.neutral_superiority_gate["pr_auc_gate"]["wilcoxon"]["p_two_sided"]
+    assert comp.neutral_superiority_gate["pr_auc_gate"]["p_holm"] == pytest.approx(min(1.0, raw_p * 4.0))
+    assert comp.global_p_holm_pr_auc == pytest.approx(min(1.0, raw_p * 20.0))
+
+
+def test_h02_evaluate_specificity_unseeded_and_seeded_honesty(tmp_path: Path) -> None:
+    """H-02: Native evaluate_specificity removes length confounder via Z_spatial & never passes [] to seeded solvers."""
+    from evalpipe.manifests import compute_sha256
+    from evalpipe.models import TierManifest
+    from evalpipe.runner import evaluate_specificity
+
+    # Build minimal synthetic workspace with 6 large positive structures (120 aa) & 6 small rigid negatives (30 aa)
+    bench_dir = tmp_path / "data" / "benchmarks"
+    struct_dir = bench_dir / "structures"
+    struct_dir.mkdir(parents=True, exist_ok=True)
+
+    def _write_cif(path: Path, pdb_id: str, n_res: int) -> None:
+        coords = _make_sphere_points(n_res, radius=12.0 + 0.08 * n_res)
+        lines = [
+            f"data_{pdb_id}",
+            f"_entry.id {pdb_id}",
+            "_exptl.method 'X-RAY DIFFRACTION'",
+            "_refine.ls_d_res_high 2.0",
+            "_struct.title 'Synthetic specificity test'",
+            "loop_",
+            "_atom_site.group_PDB",
+            "_atom_site.type_symbol",
+            "_atom_site.label_atom_id",
+            "_atom_site.label_alt_id",
+            "_atom_site.auth_comp_id",
+            "_atom_site.auth_asym_id",
+            "_atom_site.auth_seq_id",
+            "_atom_site.pdbx_PDB_ins_code",
+            "_atom_site.Cartn_x",
+            "_atom_site.Cartn_y",
+            "_atom_site.Cartn_z",
+            "_atom_site.occupancy",
+            "_atom_site.B_iso_or_equiv",
+            "_atom_site.pdbx_PDB_model_num",
+        ]
+        for i in range(n_res):
+            x, y, z = coords[i]
+            lines.append(f"ATOM C CA . ALA A {i + 1} ? {x:.3f} {y:.3f} {z:.3f} 1.00 25.0 1")
+            lines.append(f"ATOM C CB . ALA A {i + 1} ? {x + 1.2:.3f} {y:.3f} {z:.3f} 1.00 25.0 1")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    pos_entries = []
+    for k in range(6):
+        pid = f"POS{k}"
+        rel = f"data/benchmarks/structures/{pid}.cif"
+        _write_cif(tmp_path / rel, pid, 120)
+        pos_entries.append(
+            BenchmarkEntry(
+                target_id=f"{pid}_T",
+                tier="tier1_dev",
+                stratum="preformed",
+                archetype="compact_globular",
+                uniprot_id=f"P000{k}",
+                apo_pdb=pid,
+                apo_chains=["A"],
+                apo_cif_path=rel,
+                apo_resolution_A=2.0,
+                orthosteric_residues=["A:1", "A:2", "A:3"],
+                allosteric_residues=[f"A:{j}" for j in range(50, 60)],
+                n_residues_apo=120,
+            )
+        )
+
+    neg_entries = []
+    for k in range(6):
+        pid = f"NEG{k}"
+        rel = f"data/benchmarks/structures/{pid}.cif"
+        _write_cif(tmp_path / rel, pid, 30)
+        neg_entries.append(
+            BenchmarkEntry(
+                target_id=f"{pid}_N",
+                tier="aux_rigid_negatives",
+                stratum="rigid_negative",
+                archetype="compact_globular",
+                uniprot_id=f"N000{k}",
+                apo_pdb=pid,
+                apo_chains=["A"],
+                apo_cif_path=rel,
+                apo_resolution_A=2.0,
+                orthosteric_residues=[],
+                allosteric_residues=[],
+                n_residues_apo=30,
+                is_control=True,
+            )
+        )
+
+    pos_m = TierManifest(tier="tier1_dev", created_utc="2026-01-01T00:00:00Z", n_entries=6, entries=pos_entries)
+    neg_m = TierManifest(tier="aux_rigid_negatives", created_utc="2026-01-01T00:00:00Z", n_entries=6, entries=neg_entries)
+    p_pos = bench_dir / "tier1_dev.json"
+    p_neg = bench_dir / "aux_rigid_negatives.json"
+    p_pos.write_text(pos_m.model_dump_json(indent=2), encoding="utf-8")
+    p_neg.write_text(neg_m.model_dump_json(indent=2), encoding="utf-8")
+    hashes = {
+        "data/benchmarks/tier1_dev.json": compute_sha256(p_pos),
+        "data/benchmarks/aux_rigid_negatives.json": compute_sha256(p_neg),
+    }
+    (bench_dir / "manifest_hashes.json").write_text(json.dumps(hashes, indent=2), encoding="utf-8")
+
+    # 1. Unseeded RandomNoiseSolver: raw Top-1 is size-confounded (>0.8), Z_spatial is near chance (~0.5)
+    class _UnseededNoise:
+        metadata = SolverMetadata(
+            solver_name="unseeded_noise",
+            family="sanity",
+            paradigm="sanity_control",
+            track="A",
+            uses_orthosteric_seed=False,
+        )
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            rng = np.random.default_rng(seed + len(st.residues) + sum(ord(c) for c in st.pdb_id))
+            sc = rng.normal(0.0, 1.0, size=len(st.residues))
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=[float(x) for x in sc],
+                metadata=self.metadata,
+            )
+
+    rep_un = evaluate_specificity(
+        _UnseededNoise(),
+        base_dir=tmp_path,
+        n_spatial_permutations=15,
+        seed=42,
+    )
+    assert rep_un.status == "ok"
+    assert rep_un.n_positive_total == 6
+    assert rep_un.n_negative_total == 6
+    assert rep_un.z_spatial_sep_auroc is not None
+    assert rep_un.size_residualized_sep_auroc is not None
+    assert rep_un.adaptive_far is not None
+    assert rep_un.pseudo_seed_diagnostic is None
+    assert rep_un.raw_top1_sep_auroc_confounded_diagnostic is not None
+    assert rep_un.raw_top1_sep_auroc_confounded_diagnostic > 0.75
+
+    # 2. Seeded solver: NEVER invoked with empty orthosteric_keys=[]; status='not_applicable_seed_required' + pseudo_seed_diagnostic
+    observed_ortho_lengths: list[int] = []
+
+    class _SeededSolver:
+        metadata = SolverMetadata(
+            solver_name="seeded_probe",
+            family="test",
+            paradigm="classical_physics",
+            track="A",
+            uses_orthosteric_seed=True,
+        )
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            assert len(ortho) > 0, "H-02 violation: seeded solver invoked with empty orthosteric_keys!"
+            observed_ortho_lengths.append(len(ortho))
+            sc = np.linspace(0.1, 1.0, len(st.residues))
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=[float(x) for x in sc],
+                metadata=self.metadata,
+            )
+
+    rep_sd = evaluate_specificity(
+        _SeededSolver(),
+        base_dir=tmp_path,
+        n_spatial_permutations=10,
+        pseudo_patch_size=12,
+        seed=42,
+    )
+    assert rep_sd.status == "not_applicable_seed_required"
+    assert rep_sd.z_spatial_sep_auroc is None
+    assert rep_sd.adaptive_far is None
+    assert rep_sd.pseudo_seed_diagnostic is not None
+    assert rep_sd.pseudo_seed_diagnostic["pseudo_patch_size"] == 12
+    assert rep_sd.pseudo_seed_diagnostic["n_negative_total"] == 6
+    assert rep_sd.pseudo_seed_diagnostic["z_spatial_sep_auroc"] is not None
+    assert all(n_o > 0 for n_o in observed_ortho_lengths)
+
+
+def test_h18_extract_holo_ligand_asm1_and_renamed_chain(tmp_path: Path) -> None:
+    """H-18 & H-12: _extract_holo_ligand_in_apo_frame handles symmetric _asm1.cif (A, A-2) and renamed chains (R vs A)."""
+    from evalpipe.runner import _extract_holo_ligand_in_apo_frame
+
+    # Holo has Chain R (10 residues along x) + ligand LIG near x=5, y=3
+    holo_lines = [
+        "data_HOLO",
+        "_entry.id HOLO",
+        "loop_",
+        "_atom_site.group_PDB",
+        "_atom_site.type_symbol",
+        "_atom_site.label_atom_id",
+        "_atom_site.label_alt_id",
+        "_atom_site.auth_comp_id",
+        "_atom_site.auth_asym_id",
+        "_atom_site.auth_seq_id",
+        "_atom_site.pdbx_PDB_ins_code",
+        "_atom_site.Cartn_x",
+        "_atom_site.Cartn_y",
+        "_atom_site.Cartn_z",
+        "_atom_site.occupancy",
+        "_atom_site.B_iso_or_equiv",
+        "_atom_site.pdbx_PDB_model_num",
+    ]
+    aa_seq = ["ALA", "VAL", "LEU", "ILE", "PHE", "TRP", "TYR", "SER", "THR", "ASP"]
+    for i, comp in enumerate(aa_seq):
+        x = float(i) * 3.8
+        y = 1.5 * math.sin(float(i))
+        z = 1.5 * math.cos(float(i))
+        holo_lines.append(f"ATOM C CA . {comp} R {i + 1} ? {x:.3f} {y:.3f} {z:.3f} 1.00 20.0 1")
+    # Ligand near R:2 (x=3.8, y=1.26, z=0.81)
+    holo_lines.append("HETATM C C1 . LIG R 501 ? 3.800 3.500 0.800 1.00 20.0 1")
+    holo_lines.append("HETATM O O1 . LIG R 501 ? 4.800 3.500 0.800 1.00 20.0 1")
+    holo_cif = tmp_path / "holo.cif"
+    holo_cif.write_text("\n".join(holo_lines) + "\n", encoding="utf-8")
+
+    # Apo has 2 chains: A (shifted +10 in z) and A-2 (shifted -30 in z) with same sequence
+    apo_res: list[ResidueInfo] = []
+    apo_ca_list: list[np.ndarray] = []
+    for ch, z_shift in (("A", 10.0), ("A-2", -30.0)):
+        for i, comp in enumerate(aa_seq):
+            x = float(i) * 3.8
+            y = 1.5 * math.sin(float(i))
+            z = 1.5 * math.cos(float(i)) + z_shift
+            pt = np.array([x, y, z], dtype=np.float64)
+            apo_ca_list.append(pt)
+            apo_res.append(
+                ResidueInfo(
+                    key=f"{ch}:{i + 1}",
+                    chain=ch,
+                    auth_seq_id=i + 1,
+                    comp=comp,
+                    ca_xyz=(float(x), float(y), float(z)),
+                    cb_or_centroid_xyz=(float(x), float(y), float(z)),
+                    rsasa=0.5,
+                    ca_neighbors_10a=3,
+                )
+            )
+    apo_ca = np.vstack(apo_ca_list)
+    apo_struct = CleanedStructure(
+        pdb_id="APO1",
+        cif_path="apo_asm1.cif",
+        chains=["A", "A-2"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=2.0,
+        title="Symmetric assembly",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="ok",
+        stripped_het_counts={},
+        residues=apo_res,
+        ca_coords=apo_ca,
+        cb_coords=apo_ca.copy(),
+        rsasa_array=np.full(len(apo_res), 0.5),
+        ca_neighbors_10a_array=np.full(len(apo_res), 3, dtype=np.int64),
+        z_b_array=np.zeros(len(apo_res)),
+        ca_dmat=np.linalg.norm(apo_ca[:, None, :] - apo_ca[None, :, :], axis=-1),
+        key_to_idx={r.key: i for i, r in enumerate(apo_res)},
+        heavy_atoms_by_idx=[[("CA", "C", apo_ca[i])] for i in range(len(apo_res))],
+    )
+    entry = BenchmarkEntry(
+        target_id="APO1_HOLO_LIG",
+        tier="tier1_dev",
+        stratum="preformed",
+        archetype="obligate_dimer_ppi",
+        uniprot_id="P99999",
+        apo_pdb="APO1",
+        apo_chains=["A", "A-2"],
+        apo_cif_path="apo_asm1.cif",
+        apo_resolution_A=2.0,
+        holo_pdb="HOLO",
+        holo_chains=["R"],
+        holo_cif_path="holo.cif",
+        allosteric_ligand_comp="LIG",
+        orthosteric_residues=["A:1"],
+        allosteric_residues=["A:2", "A-2:2"],
+        n_residues_apo=len(apo_res),
+    )
+
+    instances = _extract_holo_ligand_in_apo_frame(entry, apo_struct, tmp_path)
+    assert instances is not None
+    assert len(instances) == 2
+    centroids = sorted(float(inst.mean(axis=0)[2]) for inst in instances)
+    assert centroids[0] == pytest.approx(-30.0 + 0.8, abs=0.2)
+    assert centroids[1] == pytest.approx(10.0 + 0.8, abs=0.2)
+
+
+def test_h18_swapped_homodimer_chains_and_au_homodimer_symmetry(tmp_path: Path) -> None:
+    """H-18 regression: swapped homodimer chains (A<->B) and AU homodimer (apo=['A','B'] vs holo=['A']) both map cleanly."""
+    from evalpipe.metrics import evaluate_top5_hits
+    from evalpipe.models import ProjectedSite
+    from evalpipe.runner import _extract_holo_ligand_in_apo_frame
+
+    aa_seq = ["ALA", "VAL", "LEU", "ILE", "PHE", "TRP", "TYR", "SER", "THR", "ASP"]
+
+    def _build_chain_pts(x_off: float, y_off: float, z_off: float) -> list[np.ndarray]:
+        return [
+            np.array(
+                [x_off + float(i) * 3.8, y_off + 1.5 * math.sin(float(i)), z_off + 1.5 * math.cos(float(i))],
+                dtype=np.float64,
+            )
+            for i in range(len(aa_seq))
+        ]
+
+    def _write_holo(path: Path, chains_dict: dict[str, list[np.ndarray]], lig_pts: list[tuple[str, np.ndarray]]) -> None:
+        lines = [
+            "data_HOLO",
+            "_entry.id HOLO",
+            "loop_",
+            "_atom_site.group_PDB",
+            "_atom_site.type_symbol",
+            "_atom_site.label_atom_id",
+            "_atom_site.label_alt_id",
+            "_atom_site.auth_comp_id",
+            "_atom_site.auth_asym_id",
+            "_atom_site.auth_seq_id",
+            "_atom_site.pdbx_PDB_ins_code",
+            "_atom_site.Cartn_x",
+            "_atom_site.Cartn_y",
+            "_atom_site.Cartn_z",
+            "_atom_site.occupancy",
+            "_atom_site.B_iso_or_equiv",
+            "_atom_site.pdbx_PDB_model_num",
+        ]
+        for ch, pts in chains_dict.items():
+            for i, (comp, pt) in enumerate(zip(aa_seq, pts, strict=True)):
+                lines.append(f"ATOM C CA . {comp} {ch} {i + 1} ? {pt[0]:.3f} {pt[1]:.3f} {pt[2]:.3f} 1.00 20.0 1")
+        for idx_l, (ch, pt) in enumerate(lig_pts):
+            lines.append(f"HETATM C C{idx_l + 1} . LIG {ch} 501 ? {pt[0]:.3f} {pt[1]:.3f} {pt[2]:.3f} 1.00 20.0 1")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Apo homodimer: Chain A at z=+20, Chain B at z=-20
+    apo_pts_a = _build_chain_pts(0.0, 0.0, 20.0)
+    apo_pts_b = _build_chain_pts(0.0, 0.0, -20.0)
+    apo_res: list[ResidueInfo] = []
+    apo_ca_list: list[np.ndarray] = []
+    for ch, pts in (("A", apo_pts_a), ("B", apo_pts_b)):
+        for i, (comp, pt) in enumerate(zip(aa_seq, pts, strict=True)):
+            apo_ca_list.append(pt)
+            apo_res.append(
+                ResidueInfo(
+                    key=f"{ch}:{i + 1}",
+                    chain=ch,
+                    auth_seq_id=i + 1,
+                    comp=comp,
+                    ca_xyz=(float(pt[0]), float(pt[1]), float(pt[2])),
+                    cb_or_centroid_xyz=(float(pt[0]), float(pt[1]), float(pt[2])),
+                    rsasa=0.5,
+                    ca_neighbors_10a=3,
+                )
+            )
+    apo_ca = np.vstack(apo_ca_list)
+    apo_struct = CleanedStructure(
+        pdb_id="APOH",
+        cif_path="apo_homodimer.cif",
+        chains=["A", "B"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=2.0,
+        title="Homodimer",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="ok",
+        stripped_het_counts={},
+        residues=apo_res,
+        ca_coords=apo_ca,
+        cb_coords=apo_ca.copy(),
+        rsasa_array=np.full(len(apo_res), 0.5),
+        ca_neighbors_10a_array=np.full(len(apo_res), 3, dtype=np.int64),
+        z_b_array=np.zeros(len(apo_res)),
+        ca_dmat=np.linalg.norm(apo_ca[:, None, :] - apo_ca[None, :, :], axis=-1),
+        key_to_idx={r.key: i for i, r in enumerate(apo_res)},
+        heavy_atoms_by_idx=[[("CA", "C", apo_ca[i])] for i in range(len(apo_res))],
+    )
+
+    # Case A: Swapped holo homodimer (holo A is at z=-20 matching apo B; holo B is at z=+20 matching apo A)
+    # Ligand binds near holo A:2 (x=3.8, y=3.5, z=-20 + 0.81) -> corresponds to apo B:2!
+    holo_swapped = tmp_path / "holo_swapped.cif"
+    _write_holo(
+        holo_swapped,
+        {"A": apo_pts_b, "B": apo_pts_a},
+        [("A", np.array([3.8, 3.5, -19.2])), ("A", np.array([4.8, 3.5, -19.2]))],
+    )
+    entry_swap = BenchmarkEntry(
+        target_id="SWAP_TEST",
+        tier="tier1_dev",
+        stratum="preformed",
+        archetype="obligate_dimer_ppi",
+        uniprot_id="P11111",
+        apo_pdb="APOH",
+        apo_chains=["A", "B"],
+        apo_cif_path="apo_homodimer.cif",
+        apo_resolution_A=2.0,
+        holo_pdb="HOLO",
+        holo_chains=["A", "B"],
+        holo_cif_path="holo_swapped.cif",
+        allosteric_ligand_comp="LIG",
+        orthosteric_residues=["A:1"],
+        allosteric_residues=["B:2", "B:3", "B:4"],
+        n_residues_apo=len(apo_res),
+    )
+    ligs_swap = _extract_holo_ligand_in_apo_frame(entry_swap, apo_struct, tmp_path)
+    assert ligs_swap is not None and len(ligs_swap) == 2
+    # Oracle predicting apo B:2 pocket must achieve dcc_min <= 4.0 A!
+    oracle_b = ProjectedSite(
+        rank=1,
+        score=1.0,
+        centroid_xyz=(4.3, 2.5, -19.2),
+        residue_keys=["B:2", "B:3", "B:4"],
+        n_residues=3,
+        max_diameter_A=8.0,
+    )
+    hits_swap = evaluate_top5_hits([oracle_b], ["B:2", "B:3", "B:4"], holo_ligand_atoms=ligs_swap)
+    assert hits_swap["dcc_min"] is not None and hits_swap["dcc_min"] <= 4.0
+    assert hits_swap["dcc_hit_10a"] is True
+
+    # Case B: AU homodimer apo=['A','B'] vs monomeric holo=['A'] -> must project onto BOTH A and B!
+    holo_mono = tmp_path / "holo_mono.cif"
+    _write_holo(
+        holo_mono,
+        {"A": apo_pts_a},
+        [("A", np.array([3.8, 3.5, 20.8])), ("A", np.array([4.8, 3.5, 20.8]))],
+    )
+    entry_au = entry_swap.model_copy(
+        update={"target_id": "AU_HOMO_TEST", "holo_chains": ["A"], "holo_cif_path": "holo_mono.cif"}
+    )
+    ligs_au = _extract_holo_ligand_in_apo_frame(entry_au, apo_struct, tmp_path)
+    assert ligs_au is not None and len(ligs_au) == 2
+    zs = sorted(float(inst.mean(axis=0)[2]) for inst in ligs_au)
+    assert zs[0] == pytest.approx(-19.2, abs=0.2)
+    assert zs[1] == pytest.approx(20.8, abs=0.2)
+
+
+def test_h02_spatial_null_z_monotone_when_perm_sd_zero() -> None:
+    """H-02 regression: Z_spatial is strictly monotone from R-1 zero permutations to R/R zero permutations (+sqrt(R)), never dropping to 0.0."""
+    from evalpipe.runner import _compute_within_protein_spatial_null_z
+
+    # Large sparse sphere (300 residues, radius=55 A -> sparse surface) with ONE tight 4-residue pocket (score=5.0)
+    # and 296 zeros. Any random permutation scatters those 4 residues far apart (> 24 A), so R/R permutations yield
+    # 0 valid 3-res clusters (perm_mean == 0.0, perm_sd == 0.0)!
+    n = 300
+    coords = _make_sphere_points(n, radius=55.0)
+    # Place 4 pocket residues tightly clustered near residue 0 (within 4 A of each other)
+    pocket_idx = [10, 11, 12, 13]
+    for k_i, r_idx in enumerate(pocket_idx):
+        coords[r_idx] = coords[10] + np.array([float(k_i) * 1.5, 0.0, 0.0])
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    residues = [
+        ResidueInfo(
+            key=f"A:{i + 1}",
+            chain="A",
+            auth_seq_id=i + 1,
+            comp="ALA",
+            ca_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            cb_or_centroid_xyz=(float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])),
+            rsasa=0.8,
+            ca_neighbors_10a=2,
+        )
+        for i in range(n)
+    ]
+    struct = CleanedStructure(
+        pdb_id="SPZ0",
+        cif_path="spz0.cif",
+        chains=["A"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=2.0,
+        title="Sparse pocket perm_sd==0 test",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="ok",
+        stripped_het_counts={},
+        residues=residues,
+        ca_coords=coords,
+        cb_coords=coords.copy(),
+        rsasa_array=np.full(n, 0.8),
+        ca_neighbors_10a_array=np.full(n, 2, dtype=np.int64),
+        z_b_array=np.zeros(n),
+        ca_dmat=dmat,
+        key_to_idx={r.key: i for i, r in enumerate(residues)},
+        heavy_atoms_by_idx=[[("CA", "C", coords[i])] for i in range(n)],
+    )
+    scores = np.zeros(n, dtype=np.float64)
+    scores[pocket_idx] = 5.0
+
+    n_perm = 25
+    top1_obs, z_sp, perm_mean, perm_sd, _, _ = _compute_within_protein_spatial_null_z(
+        struct, scores, [], seed=42, target_id="SPZ0_T", n_permutations=n_perm
+    )
+    assert top1_obs == pytest.approx(5.0)
+    assert perm_mean == pytest.approx(0.0)
+    assert perm_sd == pytest.approx(0.0)
+    # Strictly monotone boundary cap: +sqrt(R) > (R-1)/sqrt(R) (the R-1 zeros value)
+    z_at_r_minus_1 = (n_perm - 1.0) / math.sqrt(float(n_perm))
+    assert z_sp == pytest.approx(math.sqrt(float(n_perm)), abs=1e-12)
+    assert z_sp > z_at_r_minus_1
+
+    # When top1_obs == perm_mean == 0.0 (no cluster formed anywhere), z_spatial stays 0.0
+    scores_scattered = np.zeros(n, dtype=np.float64)
+    scores_scattered[[0, 100, 200, 299]] = 5.0
+    t_zero, z_zero, pm_zero, ps_zero, _, _ = _compute_within_protein_spatial_null_z(
+        struct, scores_scattered, [], seed=42, target_id="SPZ0_ZERO", n_permutations=n_perm
+    )
+    assert t_zero == pytest.approx(0.0)
+    assert pm_zero == pytest.approx(0.0)
+    assert ps_zero == pytest.approx(0.0)
+    assert z_zero == pytest.approx(0.0)
+
+
+@pytest.mark.requires_structures
+def test_h18_h12_live_tier1_dev_holo_ligand_alignment_and_1pvd_oracle_dcc() -> None:
+    """H-18 & H-12 live integration lock: 25/25 tier1_dev holo ligands align AND Ground-Truth Oracle passes dcc_hit_10a on 25/25 (incl. 6BL1 swapped chains, 1PVD, 8JXS, _asm1.cif)."""
+    from evalpipe.hygiene import load_and_clean_structure
+    from evalpipe.manifests import load_manifest
+    from evalpipe.metrics import evaluate_top5_hits
+    from evalpipe.models import ProjectedSite
+    from evalpipe.runner import _extract_holo_ligand_in_apo_frame
+
+    root_dir = Path(__file__).resolve().parents[2]
+    manifest = load_manifest(root_dir / "data" / "benchmarks" / "tier1_dev.json")
+    n_aligned = 0
+    for entry in manifest.entries:
+        struct = load_and_clean_structure(
+            root_dir / entry.apo_cif_path,
+            chains=entry.apo_chains,
+            fallback_resolution_A=entry.apo_resolution_A,
+        )
+        ligs = _extract_holo_ligand_in_apo_frame(entry, struct, root_dir)
+        assert ligs is not None and len(ligs) >= 1, f"{entry.target_id} holo ligand alignment returned None!"
+        n_aligned += 1
+
+        # Build Ground-Truth Oracle sites for every target and verify dcc_hit_10a == True (25/25!)
+        site_lists = (
+            [s for s in entry.allosteric_sites if len(s) >= 3]
+            if entry.allosteric_sites
+            else [entry.allosteric_residues]
+        )
+        oracle_sites: list[ProjectedSite] = []
+        for s_rank, s_keys in enumerate(site_lists[:5], start=1):
+            s_idx = [struct.key_to_idx[k] for k in s_keys if k in struct.key_to_idx]
+            if not s_idx:
+                continue
+            c = struct.ca_coords[s_idx].mean(axis=0)
+            oracle_sites.append(
+                ProjectedSite(
+                    rank=s_rank,
+                    score=1.0,
+                    centroid_xyz=(float(c[0]), float(c[1]), float(c[2])),
+                    residue_keys=list(s_keys),
+                    n_residues=len(s_keys),
+                    max_diameter_A=12.0,
+                )
+            )
+        hits = evaluate_top5_hits(
+            oracle_sites,
+            entry.allosteric_residues,
+            holo_ligand_atoms=ligs,
+            true_sites=entry.allosteric_sites,
+            ca_coords_by_key={r.key: struct.ca_coords[i] for i, r in enumerate(struct.residues)},
+        )
+        assert hits["dcc_hit_10a"] is True, (
+            f"{entry.target_id} oracle failed DCC<=10A: dcc_min={hits['dcc_min']}, dca_min={hits['dca_min']}"
+        )
+        if len(entry.apo_chains) >= 2 and len(site_lists) >= 2:
+            assert len(ligs) >= 2, (
+                f"{entry.target_id} multi-chain multi-site target should align >= 2 ligand instances (got {len(ligs)})"
+            )
+        if "_asm1.cif" in entry.apo_cif_path and len(entry.apo_chains) >= 2 and len(site_lists) >= 2:
+            assert len(ligs) >= 2, (
+                f"{entry.target_id} biological assembly should map >= 2 symmetric ligand copies (got {len(ligs)})"
+            )
+
+    assert n_aligned == 25
+
+
 
 
 

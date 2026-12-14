@@ -1,14 +1,13 @@
-"""Unit and integration tests for allostery.hybrid.cross_paradigm.
+"""Unit and integration tests for allostery.hybrid.learned_hybrid.
 
-Mirrors ``src/allostery/hybrid/cross_paradigm.py`` 1-to-1, testing all 4 quarantined
-cross-paradigm reference solvers (``AlloPredSolver``, ``DeepAlloSolver``,
-``IFSiteSolver``, ``COVIBPaperFaithfulSolver``) and the ``HYBRID_SOLVER_REGISTRY``.
+Mirrors ``src/allostery/hybrid/learned_hybrid.py`` 1-to-1, testing all 5 active
+learned-hybrid solvers (``AlloPredSolver``, ``DeepPocketSolver``, ``MEFAlloSiteSolver``,
+``DeepAlloSolver``, ``IFSiteSolver``) and the ``HYBRID_SOLVER_REGISTRY``.
 """
 
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -18,31 +17,31 @@ import pytest
 from allostery._learned_shared import (
     REPO_ROOT,
     apply_se3_permutation,
-    biophys_python_path,
     degrade_structure_to_r3,
     measure_raw_vs_canonical_se3_drift,
     ml_env_python,
     ml_tool_path,
-    resolve_tool,
 )
 from allostery.classical import CLASSICAL_SOLVER_REGISTRY
 from allostery.hybrid import (
     ALL_HYBRID_SOLVERS,
-    CROSS_PARADIGM_ACTIVE_SOLVERS,
-    CROSS_PARADIGM_POSTMORTEM_SOLVERS,
+    HYBRID_ACTIVE_SOLVERS,
     HYBRID_SOLVER_REGISTRY,
 )
-from allostery.hybrid.cross_paradigm import (
+from allostery.hybrid.classical_hybrid import write_sequential_cleaned_pdb
+from allostery.hybrid.learned_hybrid import (
     AlloPredSolver,
-    COVIBOpenSolver,
-    COVIBPaperFaithfulSolver,
     DeepAlloSolver,
+    DeepPocketSolver,
     IFSiteSolver,
+    MEFAlloSiteSolver,
     build_backbone_coords_per_chain,
     deterministic_fpocket_volume,
     map_allopred_pocket_scores,
+    parse_deeppocket_payload,
     parse_fpocket_19_features,
     parse_fpocket_pocket_residues,
+    parse_mef_allosite_payload,
     project_pocket_scores_to_residues,
 )
 from evalpipe.contract import AllostericSolver, SolverOutput
@@ -210,55 +209,127 @@ def _make_two_chain_structure(*, r3_ca_only: bool = False) -> tuple[CleanedStruc
 
 
 def test_hybrid_registry_and_metadata_contracts() -> None:
-    assert CROSS_PARADIGM_ACTIVE_SOLVERS == ("allopred", "deepallo", "ifsite")
-    assert CROSS_PARADIGM_POSTMORTEM_SOLVERS == ("covib_allatom_zigzag_fpocket",)
-    assert ALL_HYBRID_SOLVERS == (
+    expected_active = (
+        "essa_fpocket",
+        "apop",
+        "bio3d_nma_cna",
         "allopred",
+        "deeppocket",
+        "mef_allosite",
         "deepallo",
         "ifsite",
-        "covib_allatom_zigzag_fpocket",
     )
-    assert tuple(HYBRID_SOLVER_REGISTRY) == ALL_HYBRID_SOLVERS
-    assert "covib_allatom_zigzag_fpocket" not in CLASSICAL_SOLVER_REGISTRY
-    assert COVIBOpenSolver is COVIBPaperFaithfulSolver
+    assert expected_active == HYBRID_ACTIVE_SOLVERS
+    assert expected_active == ALL_HYBRID_SOLVERS
+    assert tuple(HYBRID_SOLVER_REGISTRY) == expected_active
+    assert "bio3d_nma_cna" not in CLASSICAL_SOLVER_REGISTRY
 
     ap = AlloPredSolver()
+    dp = DeepPocketSolver()
+    mef = MEFAlloSiteSolver()
     da = DeepAlloSolver()
     ifs = IFSiteSolver()
-    cov = COVIBPaperFaithfulSolver(cache_dir=None)
 
-    for solver in (ap, da, ifs, cov):
+    for solver, expected_subtype in (
+        (ap, "H-CM"),
+        (dp, "H-CD"),
+        (mef, "H-MD"),
+        (da, "H-MD"),
+        (ifs, "H-MD"),
+    ):
         assert isinstance(solver, AllostericSolver)
-        assert solver.metadata.taxonomy_group == "cross_paradigm"
+        assert solver.metadata.paradigm == "hybrid_prior"
+        assert solver.metadata.taxonomy_group == "hybrid"
+        assert solver.metadata.hybrid_subtype == expected_subtype
         assert solver.metadata.track == "B"
         assert solver.metadata.uses_custom_graph is True
         assert solver.metadata.uses_external_ml is True
         assert solver.metadata.r3_policy == "unsupported"
 
     assert ap.metadata.solver_name == "allopred"
-    assert ap.metadata.family == "cross_paradigm"
+    assert ap.metadata.family == "physics_ml_hybrid"
     assert ap.metadata.uses_orthosteric_seed is True
     assert ap.metadata.training_source == "Crystal_Holo_ASD"
     assert ap.metadata.leakage_clean_targets is not None
 
+    assert dp.metadata.solver_name == "deeppocket"
+    assert dp.metadata.uses_orthosteric_seed is False
+    assert dp.metadata.uses_se3_canonicalization is True
+    assert dp._timeout_sec == pytest.approx(900.0)
+
+    assert mef.metadata.solver_name == "mef_allosite"
+    assert mef.metadata.uses_orthosteric_seed is False
+    assert mef.metadata.uses_se3_canonicalization is True
+    assert mef.metadata.hyperparameters["n_ensemble_models"] == 12
+    assert mef._timeout_sec == pytest.approx(900.0)
+
     assert da.metadata.solver_name == "deepallo"
     assert da.metadata.uses_orthosteric_seed is False
-    assert da.metadata.training_source == "ASD_Release_201909_AS_ProtBert_AutoGluon"
+    assert da.metadata.training_source == "ASD2023_ProtBert_BFD_AutoGluon"
+    assert "btaf294" in da.metadata.hyperparameters["citation"]
     assert da.metadata.leakage_clean_targets is not None
 
     assert ifs.metadata.solver_name == "ifsite"
     assert ifs.metadata.uses_orthosteric_seed is False
     assert ifs.metadata.training_source == "Inverse_Folding_ESM_IF1_BindingMOAD_LightGBM"
+    assert "s13321-024-00821-4" in ifs.metadata.hyperparameters["citation"]
+    assert "multi_chain_continuous_adaptation" in ifs.metadata.hyperparameters
     assert ifs.metadata.leakage_clean_targets is not None
 
-    assert cov.metadata.solver_name == "covib_allatom_zigzag_fpocket"
-    assert cov.metadata.paradigm == "hybrid_prior"
-    assert cov.metadata.uses_orthosteric_seed is False
-    assert cov.metadata.hyperparameters["status"] == "quarantined_deprecated_cf01_cf02"
+
+def test_deeppocket_and_mef_allosite_r3_and_offline_parsers(tmp_path: Path) -> None:
+    r3_struct, r3_graph = _make_synthetic_structure(n_residues=6, tier=ResolutionTier.R3, chain_id="A")
+    with pytest.raises(RuntimeError, match=r"Tier R3|R1/R2"):
+        DeepPocketSolver().solve(r3_struct, r3_graph, [])
+    with pytest.raises(RuntimeError, match=r"Tier R3|R1/R2"):
+        MEFAlloSiteSolver().solve(r3_struct, r3_graph, [])
+
+    r1_struct, _ = _make_synthetic_structure(n_residues=6, tier=ResolutionTier.R1, chain_id="A")
+    rmap = write_sequential_cleaned_pdb(r1_struct, tmp_path / "syn.pdb")
+
+    dp_payload = {
+        "n_pockets": 2,
+        "pockets": [
+            {
+                "rank": 1,
+                "pocket_id": 2,
+                "probability": 0.85,
+                "segmented_residues": [["A", 1], ["A", 2]],
+                "fpocket_residues": [["A", 1]],
+            },
+            {
+                "rank": 2,
+                "pocket_id": 1,
+                "probability": 0.30,
+                "segmented_residues": [],
+                "fpocket_residues": [["A", 2], ["A", 5]],
+            },
+        ],
+    }
+    dp_scores = parse_deeppocket_payload(dp_payload, rmap, len(r1_struct.residues))
+    assert np.all(np.isfinite(dp_scores))
+    assert dp_scores[rmap[0]["idx"]] == pytest.approx(0.85)
+    assert dp_scores[rmap[1]["idx"]] == pytest.approx(0.85)  # max across pockets
+    assert dp_scores[rmap[4]["idx"]] == pytest.approx(0.30)  # fallback to fpocket_residues
+    assert dp_scores[rmap[3]["idx"]] == pytest.approx(0.0)
+
+    mef_payload = {
+        "n_pockets": 2,
+        "pockets": [
+            {"pocket_id": 1, "probability": 0.72, "residues": [["A", 3], ["A", 4]]},
+            {"pocket_id": 2, "probability": 0.25, "residues": [["A", 4], ["A", 6]]},
+        ],
+    }
+    mef_scores = parse_mef_allosite_payload(mef_payload, rmap, len(r1_struct.residues))
+    assert np.all(np.isfinite(mef_scores))
+    assert mef_scores[rmap[2]["idx"]] == pytest.approx(0.72)
+    assert mef_scores[rmap[3]["idx"]] == pytest.approx(0.72)
+    assert mef_scores[rmap[5]["idx"]] == pytest.approx(0.25)
+    assert mef_scores[rmap[0]["idx"]] == pytest.approx(0.0)
 
 
 # ---------------------------------------------------------------------------
-# Offline unit tests: AlloPred, DeepAllo, IFSite, COVIB
+# Offline unit tests: AlloPred, DeepAllo, IFSite
 # ---------------------------------------------------------------------------
 
 
@@ -374,46 +445,6 @@ def test_ifsite_backbone_coords_and_r3_rejection() -> None:
         IFSiteSolver().solve(s_r3, g_r3, [], seed=42)
 
 
-def test_covib_r3_fallback_and_mocked_subprocess_cache(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    struct_r3, graph_r3 = _make_synthetic_structure(n_residues=14, tier=ResolutionTier.R3)
-    xform_r3, _perm, inv_perm = apply_se3_permutation(struct_r3, seed=99)
-    graph_r3_x = build_structural_graph(xform_r3)
-
-    solver_r3 = COVIBPaperFaithfulSolver(n_conformers=12, n_modes=6, cache_dir=None)
-    out1 = SolverOutput.model_validate(solver_r3.solve(struct_r3, graph_r3, ["AAA:10", "AAA:11"], seed=42))
-    out2 = SolverOutput.model_validate(solver_r3.solve(xform_r3, graph_r3_x, ["AAA:10", "AAA:11"], seed=42))
-    s1 = np.asarray(out1.residue_scores, dtype=np.float64)
-    s2 = np.asarray(out2.residue_scores, dtype=np.float64)[inv_perm]
-    assert np.max(np.abs(s1 - s2)) <= 1e-6
-
-    struct, graph = _make_synthetic_structure(n_residues=6, chain_id="AAA")
-    calls = {"count": 0}
-
-    def fake_run(cmd: list[str], cwd: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        calls["count"] += 1
-        Path(cmd[-1]).write_text(json.dumps({"scores": [0.1, 0.2, 0.8, 0.3, 0.0, 0.5]}), encoding="utf-8")
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    solver = COVIBPaperFaithfulSolver(
-        n_conformers=10,
-        cache_dir=tmp_path / "covib_cache",
-        python_bin=tmp_path / "python",
-        fpocket_bin=tmp_path / "fpocket",
-    )
-    res1 = SolverOutput.model_validate(solver.solve(struct, graph, ["AAA:10"], seed=42))
-    assert calls["count"] == 1
-    assert res1.residue_scores == pytest.approx([0.1, 0.2, 0.8, 0.3, 0.0, 0.5])
-
-    xform_s, _p, inv_p = apply_se3_permutation(struct, seed=55)
-    res2 = SolverOutput.model_validate(solver.solve(xform_s, build_structural_graph(xform_s), ["AAA:10"], seed=42))
-    assert calls["count"] == 1
-    assert np.allclose(np.asarray(res2.residue_scores)[inv_p], res1.residue_scores)
-
-
 # ---------------------------------------------------------------------------
 # Structure-dependent real-model integration tests
 # ---------------------------------------------------------------------------
@@ -506,54 +537,3 @@ def test_real_deepallo_layer_b_invariance_and_r3() -> None:
     s_r3, g_r3 = degrade_structure_to_r3(struct)
     with pytest.raises(RuntimeError, match="R3"):
         solver.solve(s_r3, g_r3, [], seed=42)
-
-
-def _covib_tools_available() -> bool:
-    try:
-        resolve_tool("fpocket")
-        return biophys_python_path().exists()
-    except FileNotFoundError:
-        return False
-
-
-@pytest.mark.requires_structures
-@pytest.mark.skipif(not _covib_tools_available(), reason="Local .tools/ OpenMM/fpocket not installed")
-def test_real_covib_on_tier1_sample_with_invariance_and_r3(tmp_path: Path) -> None:
-    from evalpipe.models import BenchmarkEntry
-    from evalpipe.runner import _run_se3_permutation_invariance_check
-
-    manifest = json.loads((REPO_ROOT / "data" / "benchmarks" / "tier1_dev.json").read_text(encoding="utf-8"))
-    entry_dict = min(
-        (
-            e
-            for e in manifest["entries"]
-            if len(e["apo_chains"]) == 1 and (e.get("apo_resolution_A") or 99.0) <= 3.0
-        ),
-        key=lambda e: e["n_residues_apo"],
-    )
-    entry = BenchmarkEntry.model_validate(entry_dict)
-    struct = load_and_clean_structure(REPO_ROOT / entry.apo_cif_path, entry.apo_chains)
-    graph = build_structural_graph(struct)
-
-    solver = COVIBPaperFaithfulSolver(
-        n_conformers=4,
-        n_lanczos_modes=20,
-        n_modes=8,
-        n_zig_steps=2,
-        min_iterations=10,
-        cache_dir=tmp_path / "covib_cache",
-    )
-    out = SolverOutput.model_validate(solver.solve(struct, graph, entry.orthosteric_residues, seed=42))
-    scores = np.asarray(out.residue_scores, dtype=np.float64)
-    assert len(scores) == len(struct.residues)
-    assert float(np.std(scores)) > 0.0
-    inv = _run_se3_permutation_invariance_check(solver, struct, graph, entry, scores, seed=42)
-    assert inv["passed"] is True, f"{solver.metadata.solver_name} failed invariance: {inv}"
-
-    s_r3, g_r3 = degrade_structure_to_r3(struct)
-    r3_solver = COVIBPaperFaithfulSolver(n_conformers=6, cache_dir=None)
-    out_r3 = SolverOutput.model_validate(r3_solver.solve(s_r3, g_r3, entry.orthosteric_residues, seed=42))
-    inv_r3 = _run_se3_permutation_invariance_check(
-        r3_solver, s_r3, g_r3, entry, np.asarray(out_r3.residue_scores, dtype=np.float64), seed=42
-    )
-    assert inv_r3["passed"] is True, f"{r3_solver.metadata.solver_name} failed R3 invariance: {inv_r3}"

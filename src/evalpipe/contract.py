@@ -21,12 +21,14 @@ TaxonomyGroup = Literal[
     "classical",
     "traditional_ml",
     "deep_learning",
-    "cross_paradigm",
+    "hybrid",
     "quantum_propagator",
     "coarse_grained",
     "hardware_nisq",
     "sanity_control",
 ]
+
+HybridSubtype = Literal["H-CC", "H-CM", "H-CD", "H-MD"]
 
 R3Policy = Literal[
     "native_ca",
@@ -48,7 +50,7 @@ _PARADIGM_TO_DEFAULT_TAXONOMY: dict[str, str] = {
     "quantum_propagator": "quantum_propagator",
     "coarse_grained": "coarse_grained",
     "hardware_nisq": "hardware_nisq",
-    "hybrid_prior": "cross_paradigm",
+    "hybrid_prior": "hybrid",
     "sanity_control": "sanity_control",
 }
 
@@ -68,6 +70,7 @@ class SolverMetadata(BaseModel):
         "sanity_control",
     ]
     taxonomy_group: TaxonomyGroup
+    hybrid_subtype: HybridSubtype | None = None
     track: Literal["A", "B", "C"]
     uses_orthosteric_seed: bool
     uses_custom_graph: bool = False
@@ -83,16 +86,27 @@ class SolverMetadata(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _infer_taxonomy_group_default(cls, data: Any) -> Any:
-        if isinstance(data, dict) and data.get("taxonomy_group") is None:
-            paradigm = data.get("paradigm")
-            if isinstance(paradigm, str) and paradigm in _PARADIGM_TO_DEFAULT_TAXONOMY:
-                updated = dict(data)
-                updated["taxonomy_group"] = _PARADIGM_TO_DEFAULT_TAXONOMY[paradigm]
-                return updated
+        if isinstance(data, dict):
+            updated = dict(data)
+            raw_tg = updated.get("taxonomy_group")
+            if raw_tg is None:
+                paradigm = updated.get("paradigm")
+                if isinstance(paradigm, str) and paradigm in _PARADIGM_TO_DEFAULT_TAXONOMY:
+                    updated["taxonomy_group"] = _PARADIGM_TO_DEFAULT_TAXONOMY[paradigm]
+            elif raw_tg == "hybrid" and updated.get("hybrid_subtype") is None:
+                raise ValueError(
+                    "SolverMetadata with taxonomy_group='hybrid' must specify "
+                    "hybrid_subtype ('H-CC', 'H-CM', 'H-CD', or 'H-MD')."
+                )
+            return updated
         return data
 
     @model_validator(mode="after")
     def _enforce_track_a_parity(self) -> SolverMetadata:
+        if self.taxonomy_group != "hybrid" and self.hybrid_subtype is not None:
+            raise ValueError(
+                "hybrid_subtype may only be set when taxonomy_group == 'hybrid'."
+            )
         if self.track == "A":
             if self.uses_custom_graph:
                 raise ValueError(
@@ -231,7 +245,7 @@ class TargetEvalRecord(BaseModel):
 class EvaluationRunReport(BaseModel):
     """Complete provenance-locked evaluation report for a single solver on a tier."""
 
-    harness_version: str = "0.3.0"
+    harness_version: str = "0.4.0"
     timestamp_utc: str
     git_commit_sha: str
     git_dirty: bool = False
@@ -264,6 +278,8 @@ class PairwiseComparisonResult(BaseModel):
     candidate_track: str
     baseline_taxonomy_group: str = ""
     candidate_taxonomy_group: str = ""
+    baseline_hybrid_subtype: HybridSubtype | None = None
+    candidate_hybrid_subtype: HybridSubtype | None = None
     parity_status: Literal[
         "same_track_A",
         "same_track_B",
@@ -271,13 +287,17 @@ class PairwiseComparisonResult(BaseModel):
         "cross_track_warning",
         "seed_mismatch_warning",
         "ml_vs_physics_warning",
-        "cross_paradigm_quarantined",
     ]
     seed_parity: Literal["same_seed_regime", "seeded_vs_unseeded_warning"] = "same_seed_regime"
     ml_parity: Literal["same_ml_regime", "ml_vs_physics_cross_paradigm"] = "same_ml_regime"
     parity_comparable: bool
     n_paired_targets: int
     n_family_tests: int = 1
+    global_holm_family_size: int | None = None
+    global_p_holm_pr_auc: float | None = None
+    global_p_holm_auroc: float | None = None
+    global_cc_p_holm_pr_auc: float | None = None
+    global_cc_p_holm_auroc: float | None = None
     underpowered_subset_warning: bool = False
     mean_pr_auc_baseline: float
     mean_pr_auc_candidate: float
@@ -293,7 +313,6 @@ class PairwiseComparisonResult(BaseModel):
         "SUPERIOR",
         "NOT_SUPERIOR",
         "CROSS_TRACK_UNCOMPARABLE",
-        "QUARANTINED_CROSS_PARADIGM",
     ]
     stratum_summary: dict[str, dict[str, Any]] = Field(default_factory=dict)
     covariate_summary: dict[str, dict[str, Any]] = Field(default_factory=dict)
@@ -303,7 +322,7 @@ class PairwiseComparisonResult(BaseModel):
 class ComparisonReport(BaseModel):
     """Multi-solver paired leaderboard and neutral superiority comparison report."""
 
-    harness_version: str = "0.3.0"
+    harness_version: str = "0.4.0"
     timestamp_utc: str
     tier: str
     eval_mode: str
@@ -313,5 +332,60 @@ class ComparisonReport(BaseModel):
     taxonomy_group_filter: str | None = None
     target_subset_applied: dict[str, Any] | None = None
     leaderboard: list[dict[str, Any]] = Field(default_factory=list)
-    quarantined_leaderboard: list[dict[str, Any]] = Field(default_factory=list)
     comparisons: list[PairwiseComparisonResult] = Field(default_factory=list)
+
+
+class SpecificityTargetRecord(BaseModel):
+    """Per-target specificity evaluation record for positive or rigid-negative structures (H-02)."""
+
+    target_id: str
+    cohort: Literal["positive", "rigid_negative"]
+    tier: str
+    n_residues: int
+    n_surface_eligible: int
+    status: Literal["ok", "failed", "timeout", "failed_degenerate"]
+    error_message: str | None = None
+    top1_score: float = 0.0
+    z_spatial: float = 0.0
+    perm_mean: float = 0.0
+    perm_sd: float = 0.0
+    n_spatial_permutations: int = 50
+    top5_hit: bool | None = None
+    pseudo_orthosteric_keys: list[str] = Field(default_factory=list)
+
+
+class SpecificityReport(BaseModel):
+    """Size-invariant, seed-honest specificity report on tier1_dev + aux_rigid_negatives (Protocol v3.3, H-02)."""
+
+    harness_version: str = "0.4.0"
+    timestamp_utc: str
+    git_commit_sha: str
+    git_dirty: bool = False
+    positive_tier: BenchmarkTier = "tier1_dev"
+    negative_tier: BenchmarkTier = "aux_rigid_negatives"
+    positive_manifest_sha256: str
+    negative_manifest_sha256: str
+    beta: float = 0.5
+    seed: int = 42
+    n_spatial_permutations: int = 50
+    solver_spec: str = ""
+    solver_sha256: str = ""
+    solver_metadata: SolverMetadata
+    status: Literal["ok", "not_applicable_seed_required"]
+    reason: str | None = None
+    n_positive_total: int = 0
+    n_positive_failed: int = 0
+    n_negative_total: int = 0
+    n_negative_failed: int = 0
+    z_spatial_sep_auroc: float | None = None
+    size_residualized_sep_auroc: float | None = None
+    raw_top1_sep_auroc_confounded_diagnostic: float | None = None
+    adaptive_z_threshold: float | None = None
+    adaptive_threshold_source: str | None = None
+    adaptive_far: float | None = None
+    n_false_alarms: int | None = None
+    size_ols_slope_log_nsurf: float | None = None
+    size_ols_r_squared: float | None = None
+    positive_records: list[SpecificityTargetRecord] = Field(default_factory=list)
+    negative_records: list[SpecificityTargetRecord] = Field(default_factory=list)
+    pseudo_seed_diagnostic: dict[str, Any] | None = None

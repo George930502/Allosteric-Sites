@@ -661,7 +661,7 @@ def evaluate_strict_and_gate(
     max_stratum_regression: float = 0.03,
     enforce_stratum_guard: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate the Strict AND superiority gate with blocking IPW stratum guard (§6.3, Protocol v3.2).
+    """Evaluate the Strict AND superiority gate with blocking IPW stratum guard (§6.3, Protocol v3.3).
 
     A superiority claim passes ONLY IF ALL core conditions hold simultaneously:
     1. ``p_holm < alpha``
@@ -740,15 +740,20 @@ def evaluate_strict_and_gate(
                 "bca_ci_high": float(sub_bca["ci_high"]),
             }
 
+        reg_tol = float(max_stratum_regression)
         if "preformed" in stratum_summaries and "cryptic" in stratum_summaries:
             m_pre = stratum_summaries["preformed"]["mean_diff"]
             m_cry = stratum_summaries["cryptic"]["mean_diff"]
-            opposite_sign_cancellation = bool((m_pre > 0.0 > m_cry) or (m_cry > 0.0 > m_pre))
+            opposite_sign_cancellation = bool(
+                (m_pre > 0.0 and m_cry < -reg_tol) or (m_cry > 0.0 and m_pre < -reg_tol)
+            )
             ipw_keys = ["preformed", "cryptic"]
         else:
             all_means = [stratum_summaries[k]["mean_diff"] for k in unique_strata]
             opposite_sign_cancellation = bool(
-                len(all_means) >= 2 and any(m > 0.0 for m in all_means) and any(m < 0.0 for m in all_means)
+                len(all_means) >= 2
+                and any(m > 0.0 for m in all_means)
+                and any(m < -reg_tol for m in all_means)
             )
             ipw_keys = unique_strata
 
@@ -834,6 +839,27 @@ def prevalence_covariate_ols_check(
         raise ValueError("pi_values and n_dist_values must be strictly positive")
 
     n = int(y.size)
+    low_df_ols_warning = bool(n < 15)
+    if n < 10:
+        mean_y = float(np.mean(y))
+        return {
+            "intercept": mean_y,
+            "intercept_se": 0.0,
+            "intercept_p_two_sided": 1.0,
+            "intercept_ci_low": mean_y,
+            "intercept_ci_high": mean_y,
+            "beta_log_pi": 0.0,
+            "beta_log_n_dist": 0.0,
+            "r_squared": 0.0,
+            "n": n,
+            "df": 0,
+            "rank": 0,
+            "alpha": float(alpha),
+            "low_df_ols_warning": True,
+            "ols_skipped": True,
+            "prevalence_neutral_pass": False,
+        }
+
     log_pi = np.log(pi)
     log_n = np.log(n_dist)
     x1 = log_pi - float(np.mean(log_pi))
@@ -889,6 +915,8 @@ def prevalence_covariate_ols_check(
         "df": int(df),
         "rank": rank,
         "alpha": float(alpha),
+        "low_df_ols_warning": low_df_ols_warning,
+        "ols_skipped": False,
         "prevalence_neutral_pass": prevalence_neutral_pass,
     }
 
@@ -912,7 +940,7 @@ def evaluate_neutral_superiority_gate(
     n_resamples: int = 4000,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Prevalence-neutral superiority gate combining PR-AUC, AUROC co-gate, and OLS check (Protocol v3.2).
+    """Prevalence-neutral superiority gate combining PR-AUC, AUROC co-gate, and OLS check (Protocol v3.3).
 
     Passes ONLY IF ALL THREE hold simultaneously:
     1. ``evaluate_strict_and_gate`` on ``PR-AUC`` passes (including blocking stratum guard)
