@@ -928,12 +928,12 @@ def test_regression_f16_obrien_fleming_docstring_accuracy() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Protocol v3.3 Scientific-Neutral Evaluation Harness & Control 2A Unit Tests
+# Protocol v3.4 Scientific-Neutral Evaluation Harness & Control 2A Unit Tests
 # ---------------------------------------------------------------------------
 
 
 def test_blocking_stratum_guard_and_ipw() -> None:
-    """Protocol v3.3: blocking stratum guard rejects opposite-sign cancellation even with strong pooled delta."""
+    """Protocol v3.4: blocking stratum guard rejects opposite-sign cancellation even with strong pooled delta."""
     strata = ["preformed"] * 14 + ["cryptic"] * 6
     b = np.full(20, 0.30, dtype=float)
     # Pooled mean diff = (14 * 0.12 - 6 * 0.04) / 20 = +0.072 >= 0.03, r_rb > 0.45
@@ -977,7 +977,7 @@ def test_blocking_stratum_guard_and_ipw() -> None:
 
 
 def test_prevalence_covariate_ols_and_neutral_superiority_gate() -> None:
-    """Protocol v3.3: OLS covariate check & neutral superiority gate handle signal, null, and collinear edge cases."""
+    """Protocol v3.4: OLS covariate check & neutral superiority gate handle signal, null, and collinear edge cases."""
     rng = np.random.default_rng(123)
     n = 20
     pi_vals = rng.uniform(0.02, 0.15, size=n)
@@ -1022,9 +1022,16 @@ def test_prevalence_covariate_ols_and_neutral_superiority_gate() -> None:
     assert ng_pass["passed"] is True
     assert all(ng_pass["criteria"].values())
 
-    # Fails if AUROC co-gate fails
-    ng_fail_auroc = evaluate_neutral_superiority_gate(
+    # Protocol v3.4 directional AUROC co-gate: non-negative small delta (+0.002) PASSES,
+    # whereas genuine AUROC regression (-0.03) FAILS!
+    ng_dir_pass = evaluate_neutral_superiority_gate(
         pr_a, pr_b, au_b + 0.002, au_b, pi_vals, n_dist_vals, strata=strata, n_resamples=1000, seed=42
+    )
+    assert ng_dir_pass["passed"] is True
+    assert ng_dir_pass["criteria"]["pass_auroc_co_gate"] is True
+
+    ng_fail_auroc = evaluate_neutral_superiority_gate(
+        pr_a, pr_b, au_b - 0.03, au_b, pi_vals, n_dist_vals, strata=strata, n_resamples=1000, seed=42
     )
     assert ng_fail_auroc["passed"] is False
     assert ng_fail_auroc["criteria"]["pass_pr_auc_gate"] is True
@@ -1034,7 +1041,7 @@ def test_prevalence_covariate_ols_and_neutral_superiority_gate() -> None:
 def test_control2a_distance_matching_shell_null_and_role_tags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Protocol v3.3: Control 2A distance-matching fields, Distance-Shell Residue Null, and optional_diagnostic tags."""
+    """Protocol v3.4: Control 2A distance-matching fields, Distance-Shell Residue Null, and optional_diagnostic tags."""
     # Build synthetic spherical shell of 160 residues around ortho at origin (radius ~22 A)
     rng = np.random.default_rng(42)
     idx = np.arange(160, dtype=float) + 0.5
@@ -1169,7 +1176,7 @@ def test_fh4_contiguous_patch_null_calibration_and_invariance() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Protocol v3.3 Regression Tests (H-03, H-16, H-19, H-20)
+# Protocol v3.4 Regression Tests (H-03, H-16, H-19, H-20)
 # ---------------------------------------------------------------------------
 
 
@@ -1280,5 +1287,157 @@ def test_h20_control2a_min_ortho_distance_and_multisite_bfs_patches() -> None:
     # Per-site BFS patch size is 6 (NOT fused 12!)
     assert c2a["patch_size"] == 6
     assert c2a["site_sizes"] == [6, 6]
+    assert c2a["patch_null_strategy"] == "single_patch_symmetry_preserving"
     assert c2a["p_empirical_contiguous_patch"] < 0.05
+
+
+def test_v050_one_sided_superiority_holm_and_nonparametric_prevalence_check() -> None:
+    """Protocol v3.4 (Blind Spot #1, Double-Holm fix, reverse-incentive OLS fix, unified 4000 resamples)."""
+    import inspect
+
+    from evalpipe.compare import _apply_holm_with_family_size, compare_runs
+    from evalpipe.stats import (
+        bca_bootstrap_ci,
+        prevalence_neutrality_nonparametric_check,
+    )
+
+    # Unified n_resamples=4000 across stats.py and compare.py
+    assert inspect.signature(bca_bootstrap_ci).parameters["n_resamples"].default == 4000
+    assert inspect.signature(evaluate_neutral_superiority_gate).parameters["n_resamples"].default == 4000
+    assert inspect.signature(compare_runs).parameters["n_resamples"].default == 4000
+
+    # Blind Spot #1: 9 severely inferior solvers (delta < 0, p_two_sided ~ 1e-4) MUST NOT
+    # consume top step-down Holm multipliers and reduce penalty on 1 positive candidate!
+    base = np.full(20, 0.20, dtype=np.float64)
+    inferior_cands = [base - 0.15 for _ in range(9)]
+    pos_cand = base.copy()
+    pos_cand[:14] += 0.04
+    pos_cand[14:] -= 0.015
+
+    w_pos = paired_wilcoxon_signed_rank(pos_cand, base)
+    assert w_pos["mean_diff"] > 0.0 and w_pos["median_diff"] > 0.0
+    assert 0.0 < w_pos["p_one_sided_greater"] < 0.05
+
+    p_one_sided_all = []
+    for inf in inferior_cands:
+        w_inf = paired_wilcoxon_signed_rank(inf, base)
+        assert w_inf["p_two_sided"] < 0.001
+        assert w_inf["p_one_sided_greater"] == 1.0  # clamped!
+        p_one_sided_all.append(w_inf["p_one_sided_greater"])
+    p_one_sided_all.append(w_pos["p_one_sided_greater"])
+
+    adj = _apply_holm_with_family_size(p_one_sided_all)
+    # Positive candidate MUST receive full 10x multiplier, NOT 1x!
+    assert adj[-1] == pytest.approx(min(1.0, w_pos["p_one_sided_greater"] * 10.0), abs=1e-12)
+
+    # Reverse-incentive centered-OLS fix: right-skewed, unconfounded positive diffs (R^2 ~ 0.01)
+    # fail parametric centered-OLS Student-t CI, yet cleanly PASS nonparametric prevalence check!
+    n = 25
+    pi_vals = np.linspace(0.01, 0.12, n)
+    n_dist_vals = np.linspace(150.0, 900.0, n)
+    skewed_diffs = np.array(
+        [0.003] * 18 + [0.01, 0.015, 0.02, 0.03, 0.12, 0.28, 0.55],
+        dtype=np.float64,
+    )
+    # Interleave so high values aren't monotonic with pi (low R^2)
+    perm_idx = np.array([0, 24, 1, 2, 23, 3, 4, 22, 5, 6, 7, 8, 21, 9, 10, 11, 20, 12, 13, 19, 14, 15, 18, 16, 17])
+    skewed_diffs = skewed_diffs[perm_idx]
+    ols_old = prevalence_covariate_ols_check(skewed_diffs, pi_vals, n_dist_vals)
+    nonparam = prevalence_neutrality_nonparametric_check(
+        skewed_diffs, pi_vals, n_dist_vals, n_resamples=2000, seed=42
+    )
+    assert ols_old["prevalence_neutral_pass"] is False  # parametric Student-t fails skewed unconfounded!
+    assert nonparam["prevalence_neutral_pass"] is True  # nonparametric BCa + low-prev split passes!
+    assert nonparam["low_prevalence_mean_diff"] > 0.0
+    assert -1.0 <= nonparam["spearman_rho_log_pi"] <= 1.0
+    assert 0.0 <= nonparam["spearman_p_log_pi"] <= 1.0
+    assert -1.0 <= nonparam["spearman_rho_log_n_dist"] <= 1.0
+    assert 0.0 <= nonparam["spearman_p_log_n_dist"] <= 1.0
+
+    # Genuine prevalence gaming (wins on easy high-pi half, regresses -0.05 on hard low-pi half) -> FAILS!
+    gamed_diffs = np.where(pi_vals <= np.median(pi_vals), -0.05, 0.30)
+    nonparam_gamed = prevalence_neutrality_nonparametric_check(
+        gamed_diffs, pi_vals, n_dist_vals, n_resamples=1000, seed=42
+    )
+    assert nonparam_gamed["low_prevalence_mean_diff"] == pytest.approx(-0.05)
+    assert nonparam_gamed["pass_low_prevalence_non_regression"] is False
+    assert nonparam_gamed["prevalence_neutral_pass"] is False
+
+
+def test_v050_control2a_symmetry_preserving_1patch_variance_and_secondary_exclusion() -> None:
+    """Protocol v3.4 (Blind Spot #4 + secondary_mask): 1-patch Control 2A prevents sqrt(K) SD collapse."""
+    rng = np.random.default_rng(7)
+    # Build 4 identical subunits (K=4 symmetric homotetramer) with spatially smooth scores
+    coords_list: list[np.ndarray] = []
+    scores_list: list[float] = []
+    ortho_idx: list[int] = []
+    allo_sites: list[list[int]] = []
+    sec_idx: list[int] = []
+    # Base subunit has 40 residues: 4 ortho, 5 allo, 5 secondary, 26 background
+    base_pts = np.zeros((40, 3), dtype=np.float64)
+    for i in range(4):
+        base_pts[i] = np.array([0.0 + i * 1.0, 0.0, 0.0])
+    for i in range(5):
+        base_pts[4 + i] = np.array([18.0 + i * 1.0, 0.0, 0.0])
+    for i in range(5):
+        base_pts[9 + i] = np.array([0.0, 18.0 + i * 1.0, 0.0])
+    angles = np.linspace(0.3, 2.0 * math.pi - 0.3, 26)
+    for j, th in enumerate(angles):
+        base_pts[14 + j] = np.array([18.0 * math.cos(th), 18.0 * math.sin(th), rng.normal(0, 0.4)])
+    base_scores = rng.normal(0.0, 1.0, size=40)
+    base_scores[9:14] = 50.0  # huge decoy score strictly on known secondary site
+
+    offsets = [
+        np.array([-60.0, -60.0, 0.0]),
+        np.array([60.0, -60.0, 0.0]),
+        np.array([-60.0, 60.0, 0.0]),
+        np.array([60.0, 60.0, 0.0]),
+    ]
+    for off in offsets:
+        start = len(scores_list)
+        coords_list.append(base_pts + off[None, :])
+        scores_list.extend(base_scores.tolist())
+        ortho_idx.extend(range(start, start + 4))
+        allo_sites.append(list(range(start + 4, start + 9)))
+        sec_idx.extend(range(start + 9, start + 14))
+
+    coords = np.vstack(coords_list)
+    scores = np.asarray(scores_list, dtype=np.float64)
+    burial = np.full(coords.shape[0], 10.0, dtype=np.float64)
+    allo_all = [i for s in allo_sites for i in s]
+
+    c2a_k4 = negative_control_2a_matched_surface_patches(
+        scores=scores,
+        ca_coords=coords,
+        burial=burial,
+        ortho_indices=ortho_idx,
+        allo_indices=allo_all,
+        allo_sites_indices=allo_sites,
+        exclude_indices=sec_idx,
+        n_draws=400,
+        n_patch_draws=400,
+        seed=42,
+    )
+    c2a_k1 = negative_control_2a_matched_surface_patches(
+        scores=scores,
+        ca_coords=coords,
+        burial=burial,
+        ortho_indices=ortho_idx,
+        allo_indices=allo_sites[0],
+        allo_sites_indices=[allo_sites[0]],
+        exclude_indices=sec_idx,
+        n_draws=400,
+        n_patch_draws=400,
+        seed=42,
+    )
+    # 1-patch symmetry-preserving null: K=4 patch_null_sd must match K=1 (NOT shrink by 2x = sqrt(4)!)
+    ratio = c2a_k4["patch_null_sd"] / max(c2a_k1["patch_null_sd"], 1e-12)
+    assert 0.80 <= ratio <= 1.25
+    assert c2a_k4["patch_null_strategy"] == "single_patch_symmetry_preserving"
+    assert c2a_k4["n_allosteric_sites"] == 4
+    assert c2a_k4["n_secondary_excluded"] == len(sec_idx)
+    # Secondary site (score=50.0) must NEVER leak into the 20-patch bank or permutation null!
+    bank_union = {i for p in c2a_k4["bank_patches"] for i in p}
+    assert bank_union.isdisjoint(set(sec_idx))
+    assert c2a_k4["patch_null_mean"] < 5.0
 

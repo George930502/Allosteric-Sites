@@ -12,18 +12,26 @@ Architectural invariant:
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import dataclasses
 import hashlib
 import importlib
 import importlib.util
 import json
 import math
+import os
 import re
+import resource
+import selectors
+import shlex
 import signal
 import subprocess
 import sys
 import threading
 import time
+from collections import deque
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -40,6 +48,7 @@ from evalpipe.contract import (
     SpecificityReport,
     SpecificityTargetRecord,
     TargetEvalRecord,
+    TargetFailureStatus,
 )
 from evalpipe.controls import (
     _build_surface_adjacency,
@@ -76,9 +85,26 @@ from evalpipe.metrics import (
     validate_connectivity_matrix,
 )
 from evalpipe.models import BenchmarkEntry, TierManifest
-from evalpipe.projection import build_surface_and_distal_mask, project_cleaned_structure
+from evalpipe.projection import (
+    build_surface_and_distal_mask,
+    compute_oracle_ceiling_max_ji,
+    extract_native_discrete_pocket_sites,
+    project_cleaned_structure,
+    project_symmetry_collapsed_top5_sites,
+)
 
-HARNESS_VERSION: str = "0.4.0"
+HARNESS_VERSION: str = "0.5.0"
+DEFAULT_TIMEOUT_SEC: float = 7200.0
+DEFAULT_STALL_TIMEOUT_SEC: float = 300.0
+DEFAULT_WATCHDOG_POLL_SEC: float = 5.0
+
+
+class SolverStallError(TimeoutError):
+    """Raised by the Q2 CPU-progress liveness watchdog on zero CPU progress for ``stall_timeout_sec``."""
+
+
+class SolverComputeCeilingError(TimeoutError):
+    """Raised by the Q2 watchdog when active solver execution exceeds ``timeout_sec``."""
 
 MANIFEST_REL_PATHS: dict[str, str] = {
     "tier1_dev": "data/benchmarks/tier1_dev.json",
@@ -282,6 +308,691 @@ def _align_solver_output(
     return scores, c_mat
 
 
+def _parse_ps_time_to_sec(raw: str) -> float:
+    """Parse POSIX ``ps`` cumulative CPU time (``[[dd-]hh:]mm:ss[.ff]``) into seconds."""
+    s = raw.strip()
+    if not s:
+        return 0.0
+    days = 0.0
+    if "-" in s:
+        d_part, s = s.split("-", 1)
+        try:
+            days = float(d_part)
+        except ValueError:
+            days = 0.0
+    parts = s.split(":")
+    try:
+        if len(parts) == 3:
+            hrs = float(parts[0])
+            mins = float(parts[1])
+            secs = float(parts[2])
+            return days * 86400.0 + hrs * 3600.0 + mins * 60.0 + secs
+        if len(parts) == 2:
+            mins = float(parts[0])
+            secs = float(parts[1])
+            return days * 86400.0 + mins * 60.0 + secs
+        return days * 86400.0 + float(parts[0])
+    except ValueError:
+        return 0.0
+
+
+def _run_cmd_exact_rusage(
+    cmd: Sequence[str],
+    *,
+    timeout: float = 2.0,
+) -> tuple[int, str, float]:
+    """Run ``cmd`` and reap it with ``os.wait4`` to measure ONLY that child's exact CPU time.
+
+    Avoids the process-wide ``RUSAGE_CHILDREN`` race where a concurrent solver child
+    exiting during a watchdog helper call would have its CPU time misattributed to
+    watchdog overhead.
+    """
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        return -1, "", 0.0
+
+    chunks: list[bytes] = []
+    timed_out = False
+    stdout_pipe = proc.stdout
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    try:
+        if stdout_pipe is not None:
+            os.set_blocking(stdout_pipe.fileno(), False)
+            with selectors.DefaultSelector() as sel:
+                sel.register(stdout_pipe, selectors.EVENT_READ)
+                while True:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0.0:
+                        timed_out = True
+                        break
+                    events = sel.select(timeout=min(rem, 0.2))
+                    if not events:
+                        if proc.poll() is not None:
+                            # Drain any remaining buffered bytes after child exit.
+                            while True:
+                                try:
+                                    data = os.read(stdout_pipe.fileno(), 65536)
+                                except BlockingIOError:
+                                    break
+                                if not data:
+                                    break
+                                chunks.append(data)
+                            break
+                        continue
+                    eof = False
+                    while True:
+                        try:
+                            data = os.read(stdout_pipe.fileno(), 65536)
+                        except BlockingIOError:
+                            break
+                        if not data:
+                            eof = True
+                            break
+                        chunks.append(data)
+                    if eof:
+                        break
+    except Exception:
+        timed_out = True
+    finally:
+        if stdout_pipe is not None:
+            with contextlib.suppress(OSError):
+                stdout_pipe.close()
+
+    if timed_out:
+        with contextlib.suppress(OSError):
+            proc.kill()
+
+    child_cpu = 0.0
+    rc = -1
+    if hasattr(os, "wait4"):
+        try:
+            _, status, ru = os.wait4(proc.pid, 0)
+            rc = os.waitstatus_to_exitcode(status)
+            proc.returncode = rc
+            child_cpu = max(0.0, float(ru.ru_utime + ru.ru_stime))
+        except ChildProcessError:
+            rc = int(proc.returncode) if proc.returncode is not None else -1
+        except Exception:
+            with contextlib.suppress(Exception):
+                rc = int(proc.wait(timeout=1.0))
+    else:
+        with contextlib.suppress(Exception):
+            rc = int(proc.wait(timeout=1.0))
+
+    if timed_out:
+        return -1, "", child_cpu
+    text_out = b"".join(chunks).decode("utf-8", errors="replace")
+    return rc, text_out, child_cpu
+
+
+def _extract_docker_container_name(args_str: str) -> str | None:
+    """Extract container name from a ``docker run ... --name <cname>`` command line."""
+    if not args_str or ("docker" not in args_str and "podman" not in args_str):
+        return None
+    try:
+        tokens = shlex.split(args_str)
+    except ValueError:
+        tokens = args_str.split()
+    if not tokens:
+        return None
+    exe = os.path.basename(tokens[0]).lower()
+    if exe not in ("docker", "podman"):
+        return None
+
+    # Locate subcommand 'run' past optional global flags (e.g. -H host, --context ctx).
+    idx = 1
+    run_idx: int | None = None
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "run":
+            run_idx = idx
+            break
+        if tok in ("-H", "--host", "--context", "--config", "-l", "--log-level"):
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        # Non-flag subcommand other than 'run' (e.g. 'stats', 'rm', 'ps').
+        return None
+
+    if run_idx is None:
+        return None
+
+    j = run_idx + 1
+    while j < len(tokens):
+        tok = tokens[j]
+        if tok == "--name" and j + 1 < len(tokens):
+            cname = tokens[j + 1].strip()
+            return cname if cname and not cname.startswith("-") else None
+        if tok.startswith("--name="):
+            cname = tok.split("=", 1)[1].strip()
+            return cname if cname and not cname.startswith("-") else None
+        j += 1
+    return None
+
+
+def _sample_docker_containers_cpu_pct(
+    container_names: Sequence[str],
+    *,
+    timeout: float = 2.5,
+) -> tuple[float, float]:
+    """Poll ``docker stats --no-stream`` for container CPU % and return ``(max_cpu_pct, helper_cpu_sec)``."""
+    names = [c for c in dict.fromkeys(container_names) if c]
+    if not names:
+        return 0.0, 0.0
+    rc, stdout, helper_cpu = _run_cmd_exact_rusage(
+        ["docker", "stats", "--no-stream", "--format", "{{.CPUPerc}}", *names],
+        timeout=timeout,
+    )
+    if rc != 0 or not stdout:
+        return 0.0, helper_cpu
+    max_pct = 0.0
+    for line in stdout.splitlines():
+        tok = line.strip().rstrip("%").strip()
+        if not tok:
+            continue
+        try:
+            val = float(tok)
+        except ValueError:
+            continue
+        if math.isfinite(val) and val > max_pct:
+            max_pct = val
+    return max_pct, helper_cpu
+
+
+def _reap_docker_containers(
+    container_names: Sequence[str],
+    *,
+    timeout: float = 5.0,
+) -> None:
+    """Force-remove orphaned Docker containers cleanly (``docker rm -f``)."""
+    for cname in dict.fromkeys(container_names):
+        if not cname:
+            continue
+        with contextlib.suppress(Exception):
+            _run_cmd_exact_rusage(["docker", "rm", "-f", cname], timeout=timeout)
+
+
+def _sample_process_tree_ps(
+    root_pid: int,
+    *,
+    include_root: bool = False,
+    exclude_pids: set[int] | None = None,
+) -> tuple[float, list[tuple[int, int]], list[str], float]:
+    """Query ``ps -eo pid=,ppid=,pgid=,time=,args=`` for ``root_pid`` and descendants.
+
+    Excludes ``exclude_pids`` from BOTH ``desc_cpu`` and ``selected`` (and skips their
+    pre-existing subtrees). Also detects ``docker run --name <cname>`` descendants and
+    measures exact ``ps`` child CPU via ``os.wait4``.
+
+    Returns ``(cumulative_cpu_sec, [(pid, pgid), ...], docker_containers, ps_cpu_overhead_sec)``.
+    """
+    rc, stdout, ps_cpu = _run_cmd_exact_rusage(
+        ["ps", "-eo", "pid=,ppid=,pgid=,time=,args="],
+        timeout=2.0,
+    )
+    if rc != 0 or not stdout:
+        return 0.0, [], [], ps_cpu
+
+    excluded = exclude_pids or set()
+    children_by_ppid: dict[int, list[int]] = {}
+    info_by_pid: dict[int, tuple[int, float, str]] = {}
+    for line in stdout.splitlines():
+        tokens = line.split(None, 4)
+        if len(tokens) < 4:
+            continue
+        try:
+            pid = int(tokens[0])
+            ppid = int(tokens[1])
+            pgid = int(tokens[2])
+            cpu_s = _parse_ps_time_to_sec(tokens[3])
+        except ValueError:
+            continue
+        args_s = tokens[4].strip() if len(tokens) >= 5 else ""
+        info_by_pid[pid] = (pgid, cpu_s, args_s)
+        children_by_ppid.setdefault(ppid, []).append(pid)
+
+    visited: set[int] = set()
+    queue: deque[int] = deque([root_pid])
+    visited.add(root_pid)
+    selected: list[tuple[int, int]] = []
+    docker_containers: list[str] = []
+    seen_cnames: set[str] = set()
+    total_cpu = 0.0
+
+    def _record_pid(pid_val: int) -> None:
+        nonlocal total_cpu
+        if pid_val not in info_by_pid:
+            return
+        pgid_v, cpu_v, args_v = info_by_pid[pid_val]
+        selected.append((pid_val, pgid_v))
+        total_cpu += cpu_v
+        cname = _extract_docker_container_name(args_v)
+        if cname and cname not in seen_cnames:
+            seen_cnames.add(cname)
+            docker_containers.append(cname)
+
+    if include_root and root_pid not in excluded:
+        _record_pid(root_pid)
+
+    while queue:
+        curr = queue.popleft()
+        for child_pid in children_by_ppid.get(curr, ()):
+            if child_pid in visited or child_pid in excluded:
+                continue
+            visited.add(child_pid)
+            queue.append(child_pid)
+            _record_pid(child_pid)
+
+    return total_cpu, selected, docker_containers, ps_cpu
+
+
+def _sample_cumulative_cpu_and_descendants(
+    root_pid: int,
+    baseline_pids: set[int],
+    *,
+    watchdog_thread_cpu: float = 0.0,
+    helper_child_overhead_acc: float = 0.0,
+) -> tuple[float, list[tuple[int, int]], list[str], float, float]:
+    """Return ``(net_solver_cpu_sec, new_descendants, docker_containers, docker_cpu_pct, helper_cpu_delta)``.
+
+    Subtracts BOTH the watchdog thread's own CPU time (``time.thread_time()``) AND the
+    exact ``os.wait4``-measured CPU time of watchdog helper calls (``ps``, ``docker stats``),
+    and excludes ``baseline_pids`` from ``desc_cpu`` as well as ``new_descendants``.
+    """
+    ru_self = resource.getrusage(resource.RUSAGE_SELF)
+    ru_child = resource.getrusage(resource.RUSAGE_CHILDREN)
+    self_cpu = float(ru_self.ru_utime + ru_self.ru_stime) - float(watchdog_thread_cpu)
+    reaped_child_cpu = float(ru_child.ru_utime + ru_child.ru_stime) - float(helper_child_overhead_acc)
+    desc_cpu, new_desc, docker_containers, ps_cpu = _sample_process_tree_ps(
+        root_pid,
+        include_root=False,
+        exclude_pids=baseline_pids,
+    )
+    docker_cpu_pct, docker_stats_cpu = _sample_docker_containers_cpu_pct(docker_containers)
+    helper_cpu_delta = ps_cpu + docker_stats_cpu
+    net_cpu = max(0.0, self_cpu) + max(0.0, reaped_child_cpu) + desc_cpu
+    return net_cpu, new_desc, docker_containers, docker_cpu_pct, helper_cpu_delta
+
+
+def _terminate_process_tree(
+    descendants: list[tuple[int, int]],
+    own_pgid: int,
+    *,
+    docker_containers: Sequence[str] = (),
+    grace_sec: float = 0.5,
+) -> None:
+    """Cleanly SIGTERM then SIGKILL descendant process groups/PIDs and force-remove Docker containers."""
+    if docker_containers:
+        _reap_docker_containers(docker_containers)
+    if not descendants:
+        return
+    foreign_pgids: set[int] = set()
+    same_group_pids: set[int] = set()
+    for pid, pgid in descendants:
+        if pid <= 0 or pid == os.getpid():
+            continue
+        if pgid > 0 and pgid != own_pgid:
+            foreign_pgids.add(pgid)
+        else:
+            same_group_pids.add(pid)
+
+    sent_any = False
+    for pgid in sorted(foreign_pgids):
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+            sent_any = True
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    for pid in sorted(same_group_pids, reverse=True):
+        try:
+            os.kill(pid, signal.SIGTERM)
+            sent_any = True
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+    if sent_any and grace_sec > 0.0:
+        time.sleep(min(float(grace_sec), 2.0))
+
+    for pgid in sorted(foreign_pgids):
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(pgid, signal.SIGKILL)
+    for pid in sorted(same_group_pids, reverse=True):
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.kill(pid, signal.SIGKILL)
+
+
+def _inject_async_exception(thread_id: int, exc_type: type[BaseException]) -> bool:
+    """Raise ``exc_type`` asynchronously in Python thread ``thread_id`` (stdlib ctypes)."""
+    try:
+        res = ctypes.pythonapi.PyThreadState_SetAsyncExc(
+            ctypes.c_ulong(thread_id),
+            ctypes.py_object(exc_type),
+        )
+        if res > 1:
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), None)
+            return False
+        return res == 1
+    except Exception:
+        return False
+
+
+def run_monitored_subprocess(
+    cmd: Sequence[str] | str,
+    *,
+    timeout_sec: float | None = None,
+    stall_timeout_sec: float | None = None,
+    poll_interval_sec: float = DEFAULT_WATCHDOG_POLL_SEC,
+    cwd: str | Path | None = None,
+    env: dict[str, str] | None = None,
+    input: str | bytes | None = None,
+    capture_output: bool = True,
+    text: bool = True,
+    check: bool = False,
+    **popen_kwargs: Any,
+) -> subprocess.CompletedProcess[Any]:
+    """Run an external command in its own session with Q2 CPU-progress liveness monitoring.
+
+    Inherits ``EVALPIPE_SOLVER_TIMEOUT_SEC`` and ``EVALPIPE_STALL_TIMEOUT_SEC`` from
+    ``os.environ`` when ``timeout_sec`` / ``stall_timeout_sec`` are ``None``. Kills the
+    entire process group cleanly on stall or compute ceiling with zero orphaned trees.
+    """
+    if timeout_sec is None:
+        env_t = os.environ.get("EVALPIPE_SOLVER_TIMEOUT_SEC")
+        timeout_sec = float(env_t) if env_t is not None else DEFAULT_TIMEOUT_SEC
+    if stall_timeout_sec is None:
+        env_s = os.environ.get("EVALPIPE_STALL_TIMEOUT_SEC")
+        stall_timeout_sec = float(env_s) if env_s is not None else DEFAULT_STALL_TIMEOUT_SEC
+
+    if capture_output:
+        popen_kwargs.setdefault("stdout", subprocess.PIPE)
+        popen_kwargs.setdefault("stderr", subprocess.PIPE)
+    if input is not None:
+        popen_kwargs.setdefault("stdin", subprocess.PIPE)
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd) if cwd is not None else None,
+        env=env,
+        text=text,
+        start_new_session=True,
+        **popen_kwargs,
+    )
+    active_limits = [
+        v for v in (timeout_sec, stall_timeout_sec) if v is not None and v > 0.0 and math.isfinite(v)
+    ]
+    step = (
+        min(float(poll_interval_sec), max(0.05, min(active_limits) / 4.0))
+        if active_limits
+        else float(poll_interval_sec)
+    )
+    start_t = time.perf_counter()
+    last_progress_t = start_t
+    max_cpu = 0.0
+    first_comm = True
+    stdout_val: Any = None
+    stderr_val: Any = None
+    seen_docker_containers: set[str] = set()
+    cmd_str = cmd if isinstance(cmd, str) else " ".join(str(x) for x in cmd)
+    root_cname = _extract_docker_container_name(cmd_str)
+    if root_cname:
+        seen_docker_containers.add(root_cname)
+
+    def _kill_pg() -> None:
+        if seen_docker_containers:
+            _reap_docker_containers(sorted(seen_docker_containers))
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=2.0)
+
+    try:
+        while True:
+            try:
+                if first_comm:
+                    first_comm = False
+                    stdout_val, stderr_val = proc.communicate(input=input, timeout=step)
+                else:
+                    stdout_val, stderr_val = proc.communicate(timeout=step)
+                break
+            except subprocess.TimeoutExpired:
+                now = time.perf_counter()
+                cpu_s, _, docker_cnames, _ = _sample_process_tree_ps(proc.pid, include_root=True)
+                seen_docker_containers.update(docker_cnames)
+                docker_cpu_pct, _ = _sample_docker_containers_cpu_pct(sorted(seen_docker_containers))
+                if cpu_s - max_cpu >= 0.005:
+                    max_cpu = cpu_s
+                    last_progress_t = now
+                elif docker_cpu_pct >= 0.5:
+                    last_progress_t = now
+                if (
+                    timeout_sec > 0.0
+                    and math.isfinite(timeout_sec)
+                    and (now - start_t) >= float(timeout_sec)
+                ):
+                    _kill_pg()
+                    raise SolverComputeCeilingError(
+                        f"Subprocess exceeded compute ceiling timeout_sec={timeout_sec:.1f}s "
+                        f"(elapsed={now - start_t:.2f}s, cpu={max_cpu:.2f}s)"
+                    ) from None
+                if (
+                    stall_timeout_sec > 0.0
+                    and math.isfinite(stall_timeout_sec)
+                    and (now - last_progress_t) >= float(stall_timeout_sec)
+                ):
+                    _kill_pg()
+                    raise SolverStallError(
+                        f"Subprocess stalled with zero CPU progress for {now - last_progress_t:.2f}s "
+                        f"(stall_timeout_sec={stall_timeout_sec:.1f}s, cpu={max_cpu:.2f}s)"
+                    ) from None
+    except BaseException:
+        if proc.poll() is None:
+            _kill_pg()
+        raise
+
+    completed = subprocess.CompletedProcess(cmd, int(proc.returncode), stdout_val, stderr_val)
+    if check and completed.returncode != 0:
+        raise subprocess.CalledProcessError(
+            completed.returncode, cmd, output=stdout_val, stderr=stderr_val
+        )
+    return completed
+
+
+def _run_solver_with_watchdog(
+    solver: AllostericSolver,
+    structure: CleanedStructure,
+    graph: GraphBundle,
+    ortho_keys: list[str],
+    *,
+    seed: int,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
+    poll_interval_sec: float = DEFAULT_WATCHDOG_POLL_SEC,
+) -> SolverOutput:
+    """Invoke ``solver.solve(...)`` under Q2 CPU-Progress Liveness Watchdog (Protocol v3.4).
+
+    - Propagates ``EVALPIPE_SOLVER_TIMEOUT_SEC`` and ``EVALPIPE_STALL_TIMEOUT_SEC`` in
+      ``os.environ`` for all child wrappers.
+    - Works identically on the main thread AND off the main thread.
+    - Kills only on zero cumulative process+descendant CPU progress for ``stall_timeout_sec``
+      (``SolverStallError``) OR exceeding the compute ceiling ``timeout_sec``
+      (``SolverComputeCeilingError``), reaping all spawned descendant process trees cleanly.
+    """
+    prev_env_timeout = os.environ.get("EVALPIPE_SOLVER_TIMEOUT_SEC")
+    prev_env_stall = os.environ.get("EVALPIPE_STALL_TIMEOUT_SEC")
+    os.environ["EVALPIPE_SOLVER_TIMEOUT_SEC"] = str(float(timeout_sec))
+    os.environ["EVALPIPE_STALL_TIMEOUT_SEC"] = str(float(stall_timeout_sec))
+
+    monitor_ceiling = timeout_sec > 0.0 and math.isfinite(timeout_sec)
+    monitor_stall = stall_timeout_sec > 0.0 and math.isfinite(stall_timeout_sec)
+    if not monitor_ceiling and not monitor_stall:
+        try:
+            return solver.solve(structure, graph, ortho_keys, seed=seed)
+        finally:
+            if prev_env_timeout is None:
+                os.environ.pop("EVALPIPE_SOLVER_TIMEOUT_SEC", None)
+            else:
+                os.environ["EVALPIPE_SOLVER_TIMEOUT_SEC"] = prev_env_timeout
+            if prev_env_stall is None:
+                os.environ.pop("EVALPIPE_STALL_TIMEOUT_SEC", None)
+            else:
+                os.environ["EVALPIPE_STALL_TIMEOUT_SEC"] = prev_env_stall
+
+    own_pid = os.getpid()
+    own_pgid = os.getpgrp()
+    worker_tid = threading.get_ident()
+    is_main = threading.current_thread() is threading.main_thread()
+    use_sigalrm = is_main and hasattr(signal, "SIGALRM")
+
+    _, baseline_desc, _, _ = _sample_process_tree_ps(own_pid, include_root=False)
+    baseline_pids = {pid for pid, _ in baseline_desc}
+    ru_s_init = resource.getrusage(resource.RUSAGE_SELF)
+    ru_c_init = resource.getrusage(resource.RUSAGE_CHILDREN)
+    initial_cpu = float(
+        ru_s_init.ru_utime + ru_s_init.ru_stime + ru_c_init.ru_utime + ru_c_init.ru_stime
+    )
+
+    done_event = threading.Event()
+    abort_reason: list[str | None] = [None]
+    abort_msg: list[str] = [""]
+
+    prev_handler: Any = None
+    if use_sigalrm:
+
+        def _watchdog_alarm_handler(_signum: int, _frame: Any) -> None:
+            if abort_reason[0] == "stall":
+                raise SolverStallError(abort_msg[0])
+            raise SolverComputeCeilingError(
+                abort_msg[0] or f"Solver exceeded compute ceiling timeout_sec={timeout_sec:.1f}s"
+            )
+
+        prev_handler = signal.signal(signal.SIGALRM, _watchdog_alarm_handler)
+
+    active_limits = [
+        v
+        for v, enabled in ((timeout_sec, monitor_ceiling), (stall_timeout_sec, monitor_stall))
+        if enabled
+    ]
+    eff_poll = min(float(poll_interval_sec), max(0.05, min(active_limits) / 4.0))
+    start_t = time.perf_counter()
+
+    def _watchdog_loop() -> None:
+        max_cpu = initial_cpu
+        last_progress_t = start_t
+        helper_ovh_acc = 0.0
+        seen_docker_containers: set[str] = set()
+        wt_t0 = time.thread_time()
+        min_cpu_delta = 0.01
+        while not done_event.wait(eff_poll):
+            now = time.perf_counter()
+            wt_cpu = max(0.0, time.thread_time() - wt_t0)
+            cpu_now, new_desc, docker_cnames, docker_cpu_pct, helper_delta = (
+                _sample_cumulative_cpu_and_descendants(
+                    own_pid,
+                    baseline_pids,
+                    watchdog_thread_cpu=wt_cpu,
+                    helper_child_overhead_acc=helper_ovh_acc,
+                )
+            )
+            helper_ovh_acc += helper_delta
+            seen_docker_containers.update(docker_cnames)
+            if cpu_now - max_cpu >= min_cpu_delta:
+                max_cpu = cpu_now
+                last_progress_t = now
+            elif docker_cpu_pct >= 0.5:
+                last_progress_t = now
+
+            reason: str | None = None
+            msg = ""
+            if monitor_ceiling and (now - start_t) >= float(timeout_sec):
+                reason = "ceiling"
+                msg = (
+                    f"Solver exceeded compute ceiling timeout_sec={timeout_sec:.1f}s "
+                    f"(elapsed={now - start_t:.2f}s, cpu_delta={max_cpu - initial_cpu:.2f}s)"
+                )
+            elif monitor_stall and (now - last_progress_t) >= float(stall_timeout_sec):
+                reason = "stall"
+                msg = (
+                    f"Solver stalled with zero CPU progress for {now - last_progress_t:.2f}s "
+                    f"(stall_timeout_sec={stall_timeout_sec:.1f}s, cpu_delta={max_cpu - initial_cpu:.2f}s)"
+                )
+
+            if reason is not None:
+                abort_reason[0] = reason
+                abort_msg[0] = msg
+                exc_cls = SolverStallError if reason == "stall" else SolverComputeCeilingError
+                _terminate_process_tree(
+                    new_desc,
+                    own_pgid,
+                    docker_containers=sorted(seen_docker_containers),
+                    grace_sec=0.3,
+                )
+                for _attempt in range(20):
+                    if done_event.is_set():
+                        break
+                    if use_sigalrm:
+                        with contextlib.suppress(OSError):
+                            os.kill(own_pid, signal.SIGALRM)
+                    else:
+                        _inject_async_exception(worker_tid, exc_cls)
+                    if done_event.wait(0.1):
+                        break
+                    _, rem_new, rem_cnames, _ = _sample_process_tree_ps(
+                        own_pid,
+                        include_root=False,
+                        exclude_pids=baseline_pids,
+                    )
+                    seen_docker_containers.update(rem_cnames)
+                    if rem_new or rem_cnames:
+                        _terminate_process_tree(
+                            rem_new,
+                            own_pgid,
+                            docker_containers=sorted(rem_cnames),
+                            grace_sec=0.1,
+                        )
+                return
+
+    watcher = threading.Thread(target=_watchdog_loop, name="evalpipe-cpu-watchdog", daemon=True)
+    watcher.start()
+    try:
+        result = solver.solve(structure, graph, ortho_keys, seed=seed)
+        if abort_reason[0] == "stall":
+            raise SolverStallError(abort_msg[0])
+        if abort_reason[0] == "ceiling":
+            raise SolverComputeCeilingError(abort_msg[0])
+        return result
+    except BaseException:
+        if abort_reason[0] == "stall":
+            raise SolverStallError(abort_msg[0]) from None
+        if abort_reason[0] == "ceiling":
+            raise SolverComputeCeilingError(abort_msg[0]) from None
+        raise
+    finally:
+        done_event.set()
+        watcher.join(timeout=2.0)
+        if use_sigalrm and prev_handler is not None:
+            signal.signal(signal.SIGALRM, prev_handler)
+        if prev_env_timeout is None:
+            os.environ.pop("EVALPIPE_SOLVER_TIMEOUT_SEC", None)
+        else:
+            os.environ["EVALPIPE_SOLVER_TIMEOUT_SEC"] = prev_env_timeout
+        if prev_env_stall is None:
+            os.environ.pop("EVALPIPE_STALL_TIMEOUT_SEC", None)
+        else:
+            os.environ["EVALPIPE_STALL_TIMEOUT_SEC"] = prev_env_stall
+
+
 def _run_solver_with_timeout(
     solver: AllostericSolver,
     structure: CleanedStructure,
@@ -289,28 +1000,21 @@ def _run_solver_with_timeout(
     ortho_keys: list[str],
     *,
     seed: int,
-    timeout_sec: float = 900.0,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
+    poll_interval_sec: float = DEFAULT_WATCHDOG_POLL_SEC,
 ) -> SolverOutput:
-    """Invoke ``solver.solve(...)`` under a uniform SIGALRM wall-clock timeout (H-03)."""
-    use_alarm = (
-        timeout_sec > 0.0
-        and math.isfinite(timeout_sec)
-        and hasattr(signal, "SIGALRM")
-        and threading.current_thread() is threading.main_thread()
+    """Backward-compatible entry point delegating to the Q2 CPU-progress liveness watchdog."""
+    return _run_solver_with_watchdog(
+        solver,
+        structure,
+        graph,
+        ortho_keys,
+        seed=seed,
+        timeout_sec=timeout_sec,
+        stall_timeout_sec=stall_timeout_sec,
+        poll_interval_sec=poll_interval_sec,
     )
-    if not use_alarm:
-        return solver.solve(structure, graph, ortho_keys, seed=seed)
-
-    def _alarm_handler(_signum: int, _frame: Any) -> None:
-        raise TimeoutError(f"Solver exceeded harness timeout_sec={timeout_sec:.1f}s")
-
-    prev_handler = signal.signal(signal.SIGALRM, _alarm_handler)
-    signal.setitimer(signal.ITIMER_REAL, float(timeout_sec))
-    try:
-        return solver.solve(structure, graph, ortho_keys, seed=seed)
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0.0)
-        signal.signal(signal.SIGALRM, prev_handler)
 
 
 def _summarize_control2a(raw: dict[str, Any]) -> dict[str, Any]:
@@ -339,6 +1043,9 @@ def _summarize_control2a(raw: dict[str, Any]) -> dict[str, Any]:
         "n_perm_pool_residues",
         "patch_size",
         "site_sizes",
+        "n_allosteric_sites",
+        "patch_null_strategy",
+        "n_secondary_excluded",
         "target_dist_A",
         "bank_mean_dist_A",
         "mean_dist_gap_A",
@@ -379,17 +1086,30 @@ def _run_full_mode_nulls(
     solver: AllostericSolver | None,
     *,
     seed: int,
-    n_replicates: int = 5,
-    timeout_sec: float = 900.0,
+    n_replicates: int | None = None,
+    n_replicates_graph: int = 25,
+    n_replicates_seed: int = 10,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
 ) -> dict[str, Any]:
-    """Run Nulls N1, N2, and (if orthosteric-seeded) N4 diagnostics in full mode (H-03, H-10, H-15)."""
+    """Run Nulls N1, N2, and (if orthosteric-seeded) N4 diagnostics in full mode (Protocol v3.4).
+
+    Default replicate budgets: ``n_replicates_graph = 25`` for fast canonical-graph nulls
+    (N1/N2) and ``n_replicates_seed = 10`` for N4 random-seed patches. Passing an explicit
+    ``n_replicates`` overrides both budgets identically.
+    """
+    eff_graph_reps = int(n_replicates) if n_replicates is not None else int(n_replicates_graph)
+    eff_seed_reps = int(n_replicates) if n_replicates is not None else int(n_replicates_seed)
     nulls_out: dict[str, Any] = {}
     allo_set = set(entry.allosteric_residues_distal or entry.allosteric_residues)
     secondary_set = set(entry.known_secondary_allosteric_residues) - allo_set
+    secondary_keys = sorted(secondary_set)
     secondary_mask = np.asarray(
         [r.key in secondary_set for r in structure.residues], dtype=bool
     )
     labels_all = np.asarray([1 if r.key in allo_set else 0 for r in structure.residues], dtype=int)
+    uses_seed = solver.metadata.uses_orthosteric_seed if solver is not None else False
+    effective_ortho_default = list(entry.orthosteric_residues) if uses_seed else []
 
     def _score_null_pr_auc(
         g_mod: GraphBundle, ortho_override: list[str]
@@ -397,19 +1117,25 @@ def _run_full_mode_nulls(
         if solver is None:
             return None, False
         try:
-            out = _run_solver_with_timeout(
+            out = _run_solver_with_watchdog(
                 solver,
                 structure,
                 g_mod,
                 list(ortho_override),
                 seed=seed,
                 timeout_sec=timeout_sec,
+                stall_timeout_sec=stall_timeout_sec,
             )
             out_valid = SolverOutput.model_validate(out)
             sc, _ = _align_solver_output(structure, out_valid)
-            # Protocol v3.3 (F-RT-09, H-10): Always mask the TRUE orthosteric site AND
-            # known secondary allosteric residues so nulls share the exact distal denominator.
-            proj = project_cleaned_structure(structure, sc, ortho_keys=entry.orthosteric_residues)
+            # Protocol v3.4: Always mask the TRUE orthosteric site AND known secondary
+            # allosteric residues so nulls share the exact distal denominator.
+            proj = project_cleaned_structure(
+                structure,
+                sc,
+                ortho_keys=entry.orthosteric_residues,
+                exclude_keys=secondary_keys,
+            )
             dmask = np.asarray(proj.distal_mask, dtype=bool) & (~secondary_mask)
             d_scores = np.asarray(proj.per_residue_scores, dtype=float)[dmask]
             d_labels = labels_all[dmask]
@@ -417,7 +1143,7 @@ def _run_full_mode_nulls(
         except Exception:
             return None, True
 
-    # Protocol v3.3 (F-H2): Run canonical GraphBundle nulls N1/N2 ONLY for live solvers
+    # Protocol v3.4/v3.4 (F-H2): Run canonical GraphBundle nulls N1/N2 ONLY for live solvers
     # that actually consume GraphBundle (not custom-graph Track B or sanity controls).
     run_graph_nulls = (
         solver is not None
@@ -438,7 +1164,7 @@ def _run_full_mode_nulls(
         n1_mats = null_n1_maslov_sneppen(
             graph.weight_matrix,
             graph.backbone_mask,
-            n_replicates=n_replicates,
+            n_replicates=eff_graph_reps,
             swaps_per_edge=2,
             seed=seed,
         )
@@ -446,7 +1172,7 @@ def _run_full_mode_nulls(
         n1_failed = 0
         for w_rep in n1_mats:
             g_rep = dataclasses.replace(graph, weight_matrix=w_rep)
-            val, failed = _score_null_pr_auc(g_rep, entry.orthosteric_residues)
+            val, failed = _score_null_pr_auc(g_rep, effective_ortho_default)
             if failed:
                 n1_failed += 1
             elif val is not None:
@@ -465,14 +1191,14 @@ def _run_full_mode_nulls(
             structure.ca_dmat,
             graph.backbone_mask,
             shell_width=1.0,
-            n_replicates=n_replicates,
+            n_replicates=eff_graph_reps,
             seed=seed + 100,
         )
         n2_pr_aucs: list[float] = []
         n2_failed = 0
         for w_rep in n2_mats:
             g_rep = dataclasses.replace(graph, weight_matrix=w_rep)
-            val, failed = _score_null_pr_auc(g_rep, entry.orthosteric_residues)
+            val, failed = _score_null_pr_auc(g_rep, effective_ortho_default)
             if failed:
                 n2_failed += 1
             elif val is not None:
@@ -486,7 +1212,6 @@ def _run_full_mode_nulls(
         }
 
     # N4: Random-seed patches (only when orthosteric-seeded)
-    uses_seed = solver.metadata.uses_orthosteric_seed if solver is not None else False
     if uses_seed and ortho_idx:
         surf_indices = [i for i, flag in enumerate(surface_mask) if flag]
         n4_res = null_n4_random_seed_patches(
@@ -495,7 +1220,7 @@ def _run_full_mode_nulls(
             structure.ca_neighbors_10a_array,
             ortho_idx,
             allo_idx,
-            n_replicates=n_replicates,
+            n_replicates=eff_seed_reps,
             seed=seed + 200,
         )
         n4_pr_aucs: list[float] = []
@@ -740,17 +1465,20 @@ def _evaluate_single_target(
     output: SolverOutput | None,
     *,
     error_message: str | None,
-    failure_status: Literal["failed", "timeout"] = "failed",
+    failure_status: TargetFailureStatus = "failed_crash",
+    elapsed_runtime_sec: float | None = None,
     mode: Literal["fast", "full"],
     seed: int,
     base_dir: Path,
     solver: AllostericSolver | None = None,
-    timeout_sec: float = 900.0,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
 ) -> TargetEvalRecord:
-    """Run the canonical downstream evaluation pipeline for one target.
+    """Run the canonical downstream evaluation pipeline for one target (Protocol v3.4).
 
     Shared by BOTH ``evaluate_solver`` and ``evaluate_predictions_file`` to guarantee
-    bit-for-bit parity.
+    bit-for-bit parity, full ``secondary_mask`` chaining across all 4 downstream stages,
+    and true elapsed ``runtime_sec`` accounting on every failure status.
     """
     is_blind = entry.stratum in ("blind", "rigid_negative") or len(entry.allosteric_residues) == 0
     allo_keys = entry.allosteric_residues_distal or entry.allosteric_residues
@@ -770,23 +1498,32 @@ def _evaluate_single_target(
     )
 
     # Pre-compute distal mask & prevalence so even failed targets keep denominator metadata.
-    # Protocol v3.3 (F-H6, H-10): unpack distal_mask_arr and exclude known secondary
-    # allosteric residues from negative evaluation while logging n_secondary_masked.
-    distal_mask_arr, _, eligible_mask_arr = build_surface_and_distal_mask(
+    # Protocol v3.4: Chain known_secondary_allosteric_residues uniformly across ALL 4 stages:
+    # (1) residue metrics/Control 1, (2) projection, (3) Control 2A, and (4) specificity.
+    allo_set = set(allo_keys)
+    secondary_set = set(entry.known_secondary_allosteric_residues) - allo_set
+    secondary_keys = sorted(secondary_set)
+    secondary_mask = np.asarray(
+        [r.key in secondary_set for r in structure.residues], dtype=bool
+    )
+    secondary_idx = [i for i, flag in enumerate(secondary_mask) if flag]
+
+    ortho_only_distal_mask, _, _ = build_surface_and_distal_mask(
         structure.ca_coords,
         structure.heavy_atoms_by_idx,
         structure.rsasa_array,
         structure.ca_neighbors_10a_array,
         ortho_idx,
     )
-    allo_set = set(allo_keys)
-    secondary_set = set(entry.known_secondary_allosteric_residues) - allo_set
-    secondary_mask = np.asarray(
-        [r.key in secondary_set for r in structure.residues], dtype=bool
+    eval_distal_mask, _, eligible_mask_arr = build_surface_and_distal_mask(
+        structure.ca_coords,
+        structure.heavy_atoms_by_idx,
+        structure.rsasa_array,
+        structure.ca_neighbors_10a_array,
+        ortho_idx,
+        exclude_indices=secondary_idx,
     )
-    secondary_idx = [i for i, flag in enumerate(secondary_mask) if flag]
-    eval_distal_mask = distal_mask_arr & (~secondary_mask)
-    n_secondary_masked = int(np.sum(distal_mask_arr & secondary_mask))
+    n_secondary_masked = int(np.sum(ortho_only_distal_mask & secondary_mask))
 
     n_distal_eligible = int(np.sum(eval_distal_mask))
     covariates["n_surface_eligible"] = int(np.sum(eligible_mask_arr))
@@ -798,21 +1535,33 @@ def _evaluate_single_target(
         if (not is_blind and n_distal_eligible > 0)
         else None
     )
+    oracle_ceiling_max_ji: float | None = (
+        compute_oracle_ceiling_max_ji(
+            structure,
+            allo_keys,
+            ortho_keys=entry.orthosteric_residues,
+            exclude_keys=secondary_keys,
+            true_sites=entry.allosteric_sites,
+        )
+        if not is_blind
+        else None
+    )
 
     aligned_scores: np.ndarray | None = None
     aligned_cmat: np.ndarray | None = None
-    runtime_sec = 0.0
+    runtime_sec = max(0.0, float(elapsed_runtime_sec)) if elapsed_runtime_sec is not None else 0.0
     if output is not None and error_message is None:
         try:
             validated = SolverOutput.model_validate(output)
             aligned_scores, aligned_cmat = _align_solver_output(structure, validated)
-            runtime_sec = float(validated.runtime_sec)
+            if validated.runtime_sec > 0.0:
+                runtime_sec = float(validated.runtime_sec)
         except Exception as exc:
             error_message = f"SolverOutput validation/alignment failed: {exc}"
 
-    # Protocol v3.3 (F-RT-11, H-04): Enforce non-degeneracy strictly on the distal
-    # evaluation pool (eval_distal_mask), closing the ortho-only non-zero loophole.
-    resolved_fail_status: Literal["failed", "timeout", "failed_degenerate"] = failure_status
+    # Protocol v3.4: Enforce non-degeneracy strictly on the distal evaluation pool
+    # (eval_distal_mask excluding ortho AND secondary allosteric residues).
+    resolved_fail_status: TargetFailureStatus = failure_status
     if error_message is None and aligned_scores is not None and not is_blind:
         distal_gate_scores = aligned_scores[eval_distal_mask]
         if (
@@ -853,6 +1602,11 @@ def _evaluate_single_target(
             top1_any_overlap=None if is_blind else False,
             top3_any_overlap=None if is_blind else False,
             top5_any_overlap=None if is_blind else False,
+            oracle_ceiling_max_ji=oracle_ceiling_max_ji,
+            symmetry_collapsed_max_ji_top5=None if is_blind else 0.0,
+            symmetry_collapsed_top5_hit=None if is_blind else False,
+            native_pocket_max_ji_top5=None,
+            native_pocket_top5_hit=None,
             dca_hit_4a=False if has_holo_ligand else None,
             dcc_hit_10a=False if has_holo_ligand else None,
             pi_p=pi_p,
@@ -865,6 +1619,7 @@ def _evaluate_single_target(
         structure,
         aligned_scores,
         ortho_keys=entry.orthosteric_residues,
+        exclude_keys=secondary_keys,
     )
 
     # Connectivity matrix validation: run for blind targets whenever emitted, and in full mode.
@@ -920,6 +1675,43 @@ def _evaluate_single_target(
         ca_coords_by_key=ca_coords_by_key,
     )
 
+    # Protocol v3.4 co-reported projection diagnostics (Blind Spots #2 & #3):
+    # 1. Symmetry-collapsed Top-5 (collapsing homo-oligomer equivalent pocket copies).
+    #    On single-chain monomers, clusters are already disjoint so symmetry-collapsed == raw Top-5.
+    if len(structure.chains) <= 1:
+        sym_hits = hits
+    else:
+        sym_sites = project_symmetry_collapsed_top5_sites(
+            structure,
+            aligned_scores,
+            ortho_keys=entry.orthosteric_residues,
+            exclude_keys=secondary_keys,
+        )
+        sym_hits = evaluate_top5_hits(
+            sym_sites,
+            allo_keys,
+            true_sites=entry.allosteric_sites,
+            ca_coords_by_key=ca_coords_by_key,
+        )
+    # 2. Native discrete pocket level-set diagnostic (for discrete pocket solvers <= 50 tiers)
+    native_sites = extract_native_discrete_pocket_sites(
+        structure,
+        aligned_scores,
+        ortho_keys=entry.orthosteric_residues,
+        exclude_keys=secondary_keys,
+    )
+    native_max_ji: float | None = None
+    native_top5_hit: bool | None = None
+    if native_sites is not None:
+        native_hits = evaluate_top5_hits(
+            native_sites,
+            allo_keys,
+            true_sites=entry.allosteric_sites,
+            ca_coords_by_key=ca_coords_by_key,
+        )
+        native_max_ji = float(native_hits["max_ji_top5"])
+        native_top5_hit = bool(native_hits["top5_hit"])
+
     n_draws = 200 if mode == "fast" else 10000
     c1 = negative_control_1_random_background(
         proj.per_residue_scores,
@@ -949,6 +1741,7 @@ def _evaluate_single_target(
         heavy_atoms_by_idx=structure.heavy_atoms_by_idx,
         residue_keys=[r.key for r in structure.residues],
         allo_sites_indices=allo_sites_idx,
+        exclude_indices=secondary_idx if secondary_idx else None,
         n_draws=n_draws,
         seed=seed,
     )
@@ -966,6 +1759,7 @@ def _evaluate_single_target(
             solver,
             seed=seed,
             timeout_sec=timeout_sec,
+            stall_timeout_sec=stall_timeout_sec,
         )
 
     return TargetEvalRecord(
@@ -990,6 +1784,11 @@ def _evaluate_single_target(
         top1_any_overlap=bool(hits["top1_any_overlap"]),
         top3_any_overlap=bool(hits["top3_any_overlap"]),
         top5_any_overlap=bool(hits["top5_any_overlap"]),
+        oracle_ceiling_max_ji=oracle_ceiling_max_ji,
+        symmetry_collapsed_max_ji_top5=float(sym_hits["max_ji_top5"]),
+        symmetry_collapsed_top5_hit=bool(sym_hits["top5_hit"]),
+        native_pocket_max_ji_top5=native_max_ji,
+        native_pocket_top5_hit=native_top5_hit,
         dca_min=hits["dca_min"],
         dcc_min=hits["dcc_min"],
         dca_hit_4a=hits["dca_hit_4a"],
@@ -1015,10 +1814,14 @@ def _run_se3_permutation_invariance_check(
     *,
     seed: int,
     n_rotations: int = 2,
-    timeout_sec: float = 900.0,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
 ) -> dict[str, Any]:
     """Check SE(3) rigid-body rotation+translation and residue-order permutation invariance."""
     n = len(structure.residues)
+    effective_ortho = (
+        list(entry.orthosteric_residues) if solver.metadata.uses_orthosteric_seed else []
+    )
     max_drift = 0.0
     for rot_idx in range(max(1, int(n_rotations))):
         rng = np.random.default_rng(seed + 9999 + rot_idx * 101)
@@ -1088,13 +1891,14 @@ def _run_se3_permutation_invariance_check(
         )
 
         try:
-            out = _run_solver_with_timeout(
+            out = _run_solver_with_watchdog(
                 solver,
                 new_struct,
                 new_graph,
-                list(entry.orthosteric_residues),
+                list(effective_ortho),
                 seed=seed,
                 timeout_sec=timeout_sec,
+                stall_timeout_sec=stall_timeout_sec,
             )
             validated = SolverOutput.model_validate(out)
             xform_scores_in_new_order, _ = _align_solver_output(new_struct, validated)
@@ -1135,12 +1939,26 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
 
     def _agg(subset: list[TargetEvalRecord]) -> dict[str, Any]:
         scored = [r for r in subset if r.pr_auc is not None and r.auroc is not None]
+        n_stall = sum(1 for r in subset if r.status == "failed_stall")
+        n_ceiling = sum(1 for r in subset if r.status == "failed_compute_ceiling")
+        n_crash = sum(1 for r in subset if r.status in ("failed_crash", "failed", "failed_error"))
+        n_degen = sum(1 for r in subset if r.status == "failed_degenerate")
+        n_timeout_compat = sum(
+            1
+            for r in subset
+            if r.status in ("timeout", "failed_timeout", "failed_stall", "failed_compute_ceiling")
+        )
         if not scored:
             return {
                 "n": 0,
+                "n_ok": 0,
+                "completion_rate": 0.0,
                 "n_failed": sum(1 for r in subset if r.status not in ("ok", "blind_predicted")),
-                "n_timeout": sum(1 for r in subset if r.status == "timeout"),
-                "n_failed_degenerate": sum(1 for r in subset if r.status == "failed_degenerate"),
+                "n_timeout": n_timeout_compat,
+                "n_failed_stall": n_stall,
+                "n_failed_compute_ceiling": n_ceiling,
+                "n_failed_crash": n_crash,
+                "n_failed_degenerate": n_degen,
                 "mean_pr_auc": None,
                 "median_pr_auc": None,
                 "mean_auroc": None,
@@ -1153,18 +1971,63 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
                 "top1_any_overlap_rate": None,
                 "top3_any_overlap_rate": None,
                 "top5_any_overlap_rate": None,
+                "mean_oracle_ceiling_max_ji": None,
+                "mean_symmetry_collapsed_max_ji_top5": None,
+                "symmetry_collapsed_top5_hit_rate": None,
+                "mean_native_pocket_max_ji_top5": None,
+                "native_pocket_top5_hit_rate": None,
+                "n_native_pocket_evaluated": 0,
                 "dca_hit_4a_rate": None,
                 "dcc_hit_10a_rate": None,
                 "n_holo_evaluated": 0,
+                "median_runtime_sec": float(np.median([r.runtime_sec for r in subset])) if subset else 0.0,
                 "mean_runtime_sec": float(np.mean([r.runtime_sec for r in subset])) if subset else 0.0,
             }
         pr_vals = [float(r.pr_auc) for r in scored]
         dca_vals = [1.0 if r.dca_hit_4a else 0.0 for r in scored if r.dca_hit_4a is not None]
         dcc_vals = [1.0 if r.dcc_hit_10a else 0.0 for r in scored if r.dcc_hit_10a is not None]
+        oracle_vals = [
+            float(r.oracle_ceiling_max_ji)
+            for r in scored
+            if r.oracle_ceiling_max_ji is not None
+        ]
+        sym_ji_vals = [
+            float(r.symmetry_collapsed_max_ji_top5)
+            for r in scored
+            if r.symmetry_collapsed_max_ji_top5 is not None
+        ]
+        sym_hit_vals = [
+            1.0 if r.symmetry_collapsed_top5_hit else 0.0
+            for r in scored
+            if r.symmetry_collapsed_top5_hit is not None
+        ]
+        nat_ji_vals = [
+            float(r.native_pocket_max_ji_top5)
+            for r in scored
+            if r.native_pocket_max_ji_top5 is not None
+        ]
+        nat_hit_vals = [
+            1.0 if r.native_pocket_top5_hit else 0.0
+            for r in scored
+            if r.native_pocket_top5_hit is not None
+        ]
+        n_ok = sum(1 for r in scored if r.status == "ok")
+        runtimes = [float(r.runtime_sec) for r in scored]
         return {
             "n": len(scored),
+            "n_ok": n_ok,
+            "completion_rate": float(n_ok / len(scored)),
             "n_failed": sum(1 for r in scored if r.status not in ("ok", "blind_predicted")),
-            "n_timeout": sum(1 for r in scored if r.status == "timeout"),
+            "n_timeout": sum(
+                1
+                for r in scored
+                if r.status in ("timeout", "failed_timeout", "failed_stall", "failed_compute_ceiling")
+            ),
+            "n_failed_stall": sum(1 for r in scored if r.status == "failed_stall"),
+            "n_failed_compute_ceiling": sum(1 for r in scored if r.status == "failed_compute_ceiling"),
+            "n_failed_crash": sum(
+                1 for r in scored if r.status in ("failed_crash", "failed", "failed_error")
+            ),
             "n_failed_degenerate": sum(1 for r in scored if r.status == "failed_degenerate"),
             "mean_pr_auc": float(np.mean(pr_vals)),
             "median_pr_auc": float(np.median(pr_vals)),
@@ -1184,14 +2047,25 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
             "top5_any_overlap_rate": float(
                 np.mean([1.0 if r.top5_any_overlap else 0.0 for r in scored])
             ),
+            "mean_oracle_ceiling_max_ji": float(np.mean(oracle_vals)) if oracle_vals else None,
+            "mean_symmetry_collapsed_max_ji_top5": (
+                float(np.mean(sym_ji_vals)) if sym_ji_vals else None
+            ),
+            "symmetry_collapsed_top5_hit_rate": (
+                float(np.mean(sym_hit_vals)) if sym_hit_vals else None
+            ),
+            "mean_native_pocket_max_ji_top5": float(np.mean(nat_ji_vals)) if nat_ji_vals else None,
+            "native_pocket_top5_hit_rate": float(np.mean(nat_hit_vals)) if nat_hit_vals else None,
+            "n_native_pocket_evaluated": len(nat_ji_vals),
             "dca_hit_4a_rate": float(np.mean(dca_vals)) if dca_vals else None,
             "dcc_hit_10a_rate": float(np.mean(dcc_vals)) if dcc_vals else None,
             "n_holo_evaluated": len(dca_vals),
-            "mean_runtime_sec": float(np.mean([r.runtime_sec for r in scored])),
+            "median_runtime_sec": float(np.median(runtimes)),
+            "mean_runtime_sec": float(np.mean(runtimes)),
         }
 
     def _agg_cluster_collapsed(subset: list[TargetEvalRecord]) -> dict[str, Any]:
-        """Protocol v3.3 (F-H4 / F-RT-03): Stratum-pure family-cluster-collapsed equal-weight aggregate."""
+        """Protocol v3.4 (F-H4 / F-RT-03): Stratum-pure family-cluster-collapsed equal-weight aggregate."""
         scored = [r for r in subset if r.pr_auc is not None and r.auroc is not None]
         if not scored:
             return {
@@ -1213,7 +2087,7 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
         clusters: dict[str, list[TargetEvalRecord]] = {}
         for r in scored:
             base_cid = str(r.covariates.get("homolog_cluster") or r.target_id)
-            # Protocol v3.3 (F-RT-03): Collapse by (homolog_cluster, stratum) to guarantee
+            # Protocol v3.4 (F-RT-03): Collapse by (homolog_cluster, stratum) to guarantee
             # strict stratum purity and order-invariance on mixed-stratum clusters.
             cid = f"{base_cid}::{r.stratum}"
             clusters.setdefault(cid, []).append(r)
@@ -1253,19 +2127,34 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
         for rt in sorted({r.resolution_tier for r in non_blind})
     }
 
+    n_failed_stall_total = sum(1 for r in records if r.status == "failed_stall")
+    n_failed_ceiling_total = sum(1 for r in records if r.status == "failed_compute_ceiling")
+    n_failed_crash_total = sum(
+        1 for r in records if r.status in ("failed_crash", "failed", "failed_error")
+    )
     n_failed_degenerate_total = sum(1 for r in records if r.status == "failed_degenerate")
+    ok_non_blind = [r for r in non_blind if r.status == "ok"]
     aggregate = {
         "overall": _agg(non_blind),
+        "completed_subset_diagnostic": _agg(ok_non_blind),
         "cluster_collapsed": _agg_cluster_collapsed(non_blind),
         "preformed": _agg(preformed),
         "cryptic": _agg(cryptic),
         "by_archetype": by_archetype,
         "by_resolution_tier": by_resolution_tier,
         "n_failed": sum(1 for r in records if r.status not in ("ok", "blind_predicted")),
-        "n_timeout": sum(1 for r in records if r.status == "timeout"),
+        "n_timeout": sum(
+            1
+            for r in records
+            if r.status in ("timeout", "failed_timeout", "failed_stall", "failed_compute_ceiling")
+        ),
+        "n_failed_stall": n_failed_stall_total,
+        "n_failed_compute_ceiling": n_failed_ceiling_total,
+        "n_failed_crash": n_failed_crash_total,
         "n_failed_degenerate": n_failed_degenerate_total,
         "n_degenerate": n_failed_degenerate_total,
         "n_blind": sum(1 for r in records if r.stratum in ("blind", "rigid_negative")),
+        "median_runtime_sec": float(np.median([r.runtime_sec for r in records])) if records else 0.0,
         "mean_runtime_sec": float(np.mean([r.runtime_sec for r in records])) if records else 0.0,
     }
 
@@ -1311,7 +2200,8 @@ def evaluate_solver(
     mode: Literal["fast", "full"] = "fast",
     beta: float = 0.5,
     seed: int = 42,
-    timeout_sec: float = 900.0,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
     verify_invariance: bool = False,
     confirm_one_shot_holdout: bool = False,
     unlock_tier3: bool = False,
@@ -1320,7 +2210,7 @@ def evaluate_solver(
     solver_sha256: str = "",
     output_path: str | Path | None = None,
 ) -> EvaluationRunReport:
-    """Evaluate an ``AllostericSolver`` blindly on a locked benchmark tier."""
+    """Evaluate an ``AllostericSolver`` blindly on a locked benchmark tier (Protocol v3.4)."""
     if mode not in ("fast", "full"):
         raise ValueError(f"Invalid mode '{mode}'. Expected 'fast' or 'full'.")
 
@@ -1356,31 +2246,41 @@ def evaluate_solver(
         )
         graph = build_structural_graph(structure, beta=beta)
 
-        # ZERO GROUND-TRUTH LEAKAGE: pass ONLY cleaned apo structure, graph, orthosteric_keys, seed.
+        # ZERO GROUND-TRUTH LEAKAGE & RUNTIME SEED STRIPPING (Protocol v3.4):
+        # Blind unseeded solvers physically CANNOT see orthosteric_residues.
+        effective_ortho = (
+            list(entry.orthosteric_residues) if metadata.uses_orthosteric_seed else []
+        )
         solver_out: SolverOutput | None = None
         err_msg: str | None = None
-        fail_status: Literal["failed", "timeout"] = "failed"
+        fail_status: TargetFailureStatus = "failed_crash"
         t0 = time.perf_counter()
         try:
-            raw_out = _run_solver_with_timeout(
+            raw_out = _run_solver_with_watchdog(
                 solver,
                 structure,
                 graph,
-                list(entry.orthosteric_residues),
+                effective_ortho,
                 seed=seed,
                 timeout_sec=timeout_sec,
+                stall_timeout_sec=stall_timeout_sec,
             )
+            elapsed_sec = max(0.0, time.perf_counter() - t0)
             solver_out = SolverOutput.model_validate(raw_out)
             if solver_out.runtime_sec == 0.0:
-                solver_out = solver_out.model_copy(
-                    update={"runtime_sec": max(0.0, time.perf_counter() - t0)}
-                )
-        except (TimeoutError, subprocess.TimeoutExpired) as exc:
-            err_msg = f"Timeout ({timeout_sec:.1f}s): {exc}"
-            fail_status = "timeout"
+                solver_out = solver_out.model_copy(update={"runtime_sec": elapsed_sec})
+        except SolverStallError as exc:
+            elapsed_sec = max(0.0, time.perf_counter() - t0)
+            err_msg = f"Stall ({stall_timeout_sec:.1f}s): {exc}"
+            fail_status = "failed_stall"
+        except (SolverComputeCeilingError, TimeoutError, subprocess.TimeoutExpired) as exc:
+            elapsed_sec = max(0.0, time.perf_counter() - t0)
+            err_msg = f"Compute ceiling ({timeout_sec:.1f}s): {exc}"
+            fail_status = "failed_compute_ceiling"
         except Exception as exc:
+            elapsed_sec = max(0.0, time.perf_counter() - t0)
             err_msg = f"{type(exc).__name__}: {exc}"
-            fail_status = "failed"
+            fail_status = "failed_crash"
 
         rec = _evaluate_single_target(
             entry,
@@ -1389,15 +2289,17 @@ def evaluate_solver(
             solver_out,
             error_message=err_msg,
             failure_status=fail_status,
+            elapsed_runtime_sec=elapsed_sec,
             mode=mode,
             seed=seed,
             base_dir=root,
             solver=solver,
             timeout_sec=timeout_sec,
+            stall_timeout_sec=stall_timeout_sec,
         )
         records.append(rec)
 
-        # Protocol v3.3 (F-RT-04, H-14): Verify SE(3)+permutation invariance on a monomer,
+        # Protocol v3.4/v3.4 (F-RT-04, H-14): Verify SE(3)+permutation invariance on a monomer,
         # standard multi-chain oligomer, AND multi-char biological assembly (_asm1.cif) when present.
         if (
             verify_invariance
@@ -1425,6 +2327,7 @@ def evaluate_solver(
                     seed=seed,
                     n_rotations=2,
                     timeout_sec=timeout_sec,
+                    stall_timeout_sec=stall_timeout_sec,
                 )
                 invariance_checks.append(chk)
                 if is_assembly:
@@ -1463,6 +2366,7 @@ def evaluate_solver(
         beta=float(beta),
         seed=int(seed),
         timeout_sec=float(timeout_sec),
+        stall_timeout_sec=float(stall_timeout_sec),
         manifest_sha256=manifest_sha,
         manifest_hashes=manifest_hashes,
         solver_spec=solver_spec,
@@ -1493,13 +2397,16 @@ def export_tier_inputs(
     output_dir: str | Path = Path("outputs/exported_inputs"),
     beta: float = 0.5,
     *,
+    include_orthosteric_keys: bool = True,
     confirm_one_shot_holdout: bool = False,
     unlock_tier3: bool = False,
     base_dir: str | Path | None = None,
 ) -> Path:
-    """Export ground-truth-FREE JSON input bundles for cross-environment/non-Python solvers.
+    """Export ground-truth-FREE JSON input bundles for cross-environment/non-Python solvers (Protocol v3.4).
 
-    ZERO ``allosteric_residues`` or holo ground truth are exported.
+    ZERO ``allosteric_residues`` or holo ground truth are exported. When
+    ``include_orthosteric_keys=False`` (CLI ``--unseeded``), ``orthosteric_keys``
+    are stripped to ``[]`` to enforce blind parity with native ``evaluate_solver``.
     """
     _enforce_holdout_guard(
         tier,
@@ -1514,6 +2421,7 @@ def export_tier_inputs(
         out_base = root / out_base
     tier_dir = out_base / tier
     tier_dir.mkdir(parents=True, exist_ok=True)
+    seed_regime = "seeded" if include_orthosteric_keys else "unseeded"
 
     index_targets: list[dict[str, Any]] = []
     for entry in manifest.entries:
@@ -1540,6 +2448,8 @@ def export_tier_inputs(
             "tier": tier,
             "manifest_sha256": manifest_sha,
             "beta": float(beta),
+            "include_orthosteric_keys": bool(include_orthosteric_keys),
+            "seed_regime": seed_regime,
             "target_id": entry.target_id,
             "stratum": entry.stratum,
             "archetype": entry.archetype,
@@ -1551,7 +2461,7 @@ def export_tier_inputs(
             "ca_coords": structure.ca_coords.tolist(),
             "rsasa": structure.rsasa_array.tolist(),
             "z_b": structure.z_b_array.tolist(),
-            "orthosteric_keys": list(entry.orthosteric_residues),
+            "orthosteric_keys": list(entry.orthosteric_residues) if include_orthosteric_keys else [],
             "graph_edges": graph_edges,
         }
         target_file = tier_dir / f"{entry.target_id}.json"
@@ -1570,6 +2480,8 @@ def export_tier_inputs(
         "tier": tier,
         "manifest_sha256": manifest_sha,
         "beta": float(beta),
+        "include_orthosteric_keys": bool(include_orthosteric_keys),
+        "seed_regime": seed_regime,
         "n_targets": len(index_targets),
         "targets": index_targets,
     }
@@ -1580,6 +2492,70 @@ def export_tier_inputs(
     return tier_dir
 
 
+def _validate_external_predictions_provenance(
+    raw_doc: dict[str, Any],
+    metadata: SolverMetadata,
+    *,
+    require_invariance: bool = False,
+) -> dict[str, Any] | None:
+    """Validate seed-regime consistency and optional SE(3) invariance metadata on external predictions."""
+    raw_regime = raw_doc.get("seed_regime")
+    if raw_regime is not None:
+        regime_str = str(raw_regime).strip().lower()
+        if regime_str not in ("seeded", "unseeded"):
+            raise ValueError(
+                f"Invalid seed_regime '{raw_regime}' in predictions JSON (expected 'seeded' or 'unseeded')."
+            )
+        if regime_str == "seeded" and not metadata.uses_orthosteric_seed:
+            raise ValueError(
+                "Seed-regime inconsistency: solver declares uses_orthosteric_seed=False "
+                "but predictions file declares seed_regime='seeded'."
+            )
+        if regime_str == "unseeded" and metadata.uses_orthosteric_seed:
+            raise ValueError(
+                "Seed-regime inconsistency: solver declares uses_orthosteric_seed=True "
+                "but predictions file declares seed_regime='unseeded'."
+            )
+
+    for bool_key in ("used_orthosteric_keys", "include_orthosteric_keys"):
+        if bool_key in raw_doc and raw_doc[bool_key] is not None:
+            flag = bool(raw_doc[bool_key])
+            if flag != bool(metadata.uses_orthosteric_seed):
+                raise ValueError(
+                    f"Seed-regime inconsistency: solver declares uses_orthosteric_seed={metadata.uses_orthosteric_seed} "
+                    f"but predictions file declares {bool_key}={flag}."
+                )
+
+    raw_inv = raw_doc.get("invariance_check")
+    if raw_inv is None:
+        if require_invariance:
+            raise ValueError(
+                "Predictions JSON is missing required 'invariance_check' metadata (require_invariance=True)."
+            )
+        return None
+
+    if not isinstance(raw_inv, dict):
+        raise ValueError("'invariance_check' in predictions JSON must be a JSON object.")
+    if "passed" not in raw_inv or not isinstance(raw_inv["passed"], bool):
+        raise ValueError("'invariance_check' in predictions JSON must include boolean 'passed'.")
+    passed = bool(raw_inv["passed"])
+    drift = raw_inv.get("max_abs_score_drift")
+    if passed:
+        if drift is None or not isinstance(drift, (int, float)) or not math.isfinite(float(drift)):
+            raise ValueError(
+                "'invariance_check' declares passed=True but lacks a finite 'max_abs_score_drift'."
+            )
+        if float(drift) > 1e-6:
+            raise ValueError(
+                f"'invariance_check' declares passed=True but max_abs_score_drift={float(drift):.3e} > 1e-6."
+            )
+    elif require_invariance:
+        raise ValueError(
+            "'invariance_check' in predictions JSON has passed=False (require_invariance=True)."
+        )
+    return dict(raw_inv)
+
+
 def evaluate_predictions_file(
     predictions_path: str | Path,
     *,
@@ -1587,12 +2563,13 @@ def evaluate_predictions_file(
     mode: Literal["fast", "full"] = "fast",
     beta: float = 0.5,
     seed: int = 42,
+    require_invariance: bool = False,
     confirm_one_shot_holdout: bool = False,
     unlock_tier3: bool = False,
     base_dir: str | Path | None = None,
     output_path: str | Path | None = None,
 ) -> EvaluationRunReport:
-    """Evaluate a standardized predictions JSON file with exact parity to ``evaluate_solver``."""
+    """Evaluate a standardized predictions JSON file with exact parity to ``evaluate_solver`` (Protocol v3.4)."""
     if mode not in ("fast", "full"):
         raise ValueError(f"Invalid mode '{mode}'. Expected 'fast' or 'full'.")
 
@@ -1616,6 +2593,9 @@ def evaluate_predictions_file(
         )
 
     metadata = SolverMetadata.model_validate(raw_doc["metadata"])
+    validated_invariance = _validate_external_predictions_provenance(
+        raw_doc, metadata, require_invariance=require_invariance
+    )
     pred_list = raw_doc["predictions"]
     if not isinstance(pred_list, list):
         raise ValueError("'predictions' must be a JSON list of per-target prediction objects.")
@@ -1644,9 +2624,11 @@ def evaluate_predictions_file(
         item = preds_by_target.get(entry.target_id)
         solver_out: SolverOutput | None = None
         err_msg: str | None = None
+        item_rt: float | None = None
         if item is None:
             err_msg = f"Missing prediction for target_id '{entry.target_id}' (fixed full denominator)."
         else:
+            item_rt = float(item.get("runtime_sec", 0.0))
             try:
                 solver_out = SolverOutput(
                     target_id=str(item["target_id"]),
@@ -1654,7 +2636,7 @@ def evaluate_predictions_file(
                     residue_scores=item["residue_scores"],
                     connectivity_matrix=item.get("connectivity_matrix"),
                     metadata=metadata,
-                    runtime_sec=float(item.get("runtime_sec", 0.0)),
+                    runtime_sec=item_rt,
                 )
             except Exception as exc:
                 err_msg = f"Invalid prediction payload for '{entry.target_id}': {exc}"
@@ -1665,6 +2647,8 @@ def evaluate_predictions_file(
             graph,
             solver_out,
             error_message=err_msg,
+            failure_status="failed_crash",
+            elapsed_runtime_sec=item_rt,
             mode=mode,
             seed=seed,
             base_dir=root,
@@ -1691,7 +2675,7 @@ def evaluate_predictions_file(
         n_evaluated=sum(1 for r in records if r.status == "ok"),
         n_blind=sum(1 for r in records if r.status == "blind_predicted"),
         n_failed=sum(1 for r in records if r.status not in ("ok", "blind_predicted")),
-        invariance_check=None,
+        invariance_check=validated_invariance,
         aggregate_summary=aggregate_summary,
         covariate_breakdowns=covariate_breakdowns,
         records=records,
@@ -1761,18 +2745,24 @@ def _compute_within_protein_spatial_null_z(
     aligned_scores: np.ndarray,
     ortho_keys: list[str],
     *,
+    exclude_keys: Sequence[str] | set[str] = (),
     seed: int,
     target_id: str,
     n_permutations: int = 50,
 ) -> tuple[float, float, float, float, int, list[Any]]:
-    """Compute observed Top-1 site score and Within-Protein Spatial Null-Z (H-02).
+    """Compute observed Top-1 site score and Within-Protein Spatial Null-Z (Protocol v3.4, H-02).
 
-    Permutes ``aligned_scores`` across distal residues ``R = n_permutations`` times
-    deterministically (seeded by ``(seed, target_id)``), projects each permutation
-    through ``project_cleaned_structure`` on the identical protein structure, and
-    returns ``(top1_obs, z_spatial, perm_mean, perm_sd, n_surf_eligible, obs_sites)``.
+    Permutes ``aligned_scores`` across distal (non-orthosteric, non-secondary) residues
+    ``R = n_permutations`` times deterministically (seeded by ``(seed, target_id)``),
+    projects each permutation through ``project_cleaned_structure`` on the identical
+    protein structure, and returns ``(top1_obs, z_spatial, perm_mean, perm_sd, n_surf_eligible, obs_sites)``.
     """
-    proj_obs = project_cleaned_structure(structure, aligned_scores, ortho_keys=ortho_keys)
+    proj_obs = project_cleaned_structure(
+        structure,
+        aligned_scores,
+        ortho_keys=ortho_keys,
+        exclude_keys=exclude_keys,
+    )
     top1_obs = float(proj_obs.sites[0].score) if proj_obs.sites else 0.0
     if not math.isfinite(top1_obs):
         top1_obs = 0.0
@@ -1793,7 +2783,12 @@ def _compute_within_protein_spatial_null_z(
     for r in range(n_perm):
         s_perm = aligned_scores.copy()
         s_perm[distal_idx] = rng.permutation(base_distal)
-        proj_r = project_cleaned_structure(structure, s_perm, ortho_keys=ortho_keys)
+        proj_r = project_cleaned_structure(
+            structure,
+            s_perm,
+            ortho_keys=ortho_keys,
+            exclude_keys=exclude_keys,
+        )
         s_top1 = float(proj_r.sites[0].score) if proj_r.sites else 0.0
         perm_top1[r] = s_top1 if math.isfinite(s_top1) else 0.0
 
@@ -1818,18 +2813,30 @@ def _compute_specificity_summary(
     pos_records: list[SpecificityTargetRecord],
     neg_records: list[SpecificityTargetRecord],
 ) -> dict[str, Any]:
-    """Compute uniform fixed-denominator specificity metrics across positive and negative cohorts (H-02)."""
+    """Compute uniform fixed-denominator specificity metrics with size-residualized Z_spatial (Protocol v3.4).
+
+    Regresses ``Z_spatial ~ 1 + log(N_surf)`` across all positives + negatives to populate
+    per-record ``z_spatial_size_residualized`` and promotes ``size_residualized_sep_auroc``
+    (computed on ``z_spatial_size_residualized``) as co-primary alongside raw
+    ``z_spatial_sep_auroc``.
+    """
     if not pos_records or not neg_records:
         return {
             "z_spatial_sep_auroc": None,
             "size_residualized_sep_auroc": None,
+            "raw_top1_size_residualized_sep_auroc": None,
             "raw_top1_sep_auroc_confounded_diagnostic": None,
             "adaptive_z_threshold": None,
             "adaptive_threshold_source": None,
             "adaptive_far": None,
             "n_false_alarms": None,
+            "adaptive_z_resid_threshold": None,
+            "adaptive_far_size_residualized": None,
+            "n_false_alarms_size_residualized": None,
             "size_ols_slope_log_nsurf": None,
             "size_ols_r_squared": None,
+            "z_spatial_size_ols_slope_log_nsurf": None,
+            "z_spatial_size_ols_r_squared": None,
         }
 
     all_recs = pos_records + neg_records
@@ -1843,16 +2850,29 @@ def _compute_specificity_summary(
     z_sep_auroc = compute_auroc(z_all, labels)
     raw_sep_auroc = compute_auroc(raw_all, labels)
 
-    # log(N_surf)-residualized SepAUROC via OLS: Top1_score ~ 1 + log(N_surf)
+    # Co-primary (Protocol v3.4): log(N_surf)-residualized Z_spatial via OLS:
+    # Z_spatial ~ 1 + log(N_surf) across positives + negatives.
     x_mat = np.column_stack([np.ones(len(all_recs), dtype=np.float64), log_nsurf])
-    beta_ols, _, _, _ = np.linalg.lstsq(x_mat, raw_all, rcond=None)
-    slope = float(beta_ols[1]) if math.isfinite(float(beta_ols[1])) else 0.0
-    y_hat = x_mat @ beta_ols
-    residuals = raw_all - y_hat
-    rss = float(np.sum(residuals**2))
-    tss = float(np.sum((raw_all - float(np.mean(raw_all))) ** 2))
-    r_squared = float(np.clip(1.0 - rss / tss, 0.0, 1.0)) if tss > 1e-15 else 0.0
-    size_resid_auroc = compute_auroc(residuals, labels)
+    beta_z, _, _, _ = np.linalg.lstsq(x_mat, z_all, rcond=None)
+    z_slope = float(beta_z[1]) if math.isfinite(float(beta_z[1])) else 0.0
+    z_residuals = z_all - (x_mat @ beta_z)
+    z_rss = float(np.sum(z_residuals**2))
+    z_tss = float(np.sum((z_all - float(np.mean(z_all))) ** 2))
+    z_r_squared = float(np.clip(1.0 - z_rss / z_tss, 0.0, 1.0)) if z_tss > 1e-15 else 0.0
+    z_size_resid_auroc = compute_auroc(z_residuals, labels)
+
+    # Attach size-residualized Z_spatial directly onto every per-target record.
+    for rec, z_res in zip(all_recs, z_residuals.tolist(), strict=True):
+        rec.z_spatial_size_residualized = float(z_res) if math.isfinite(float(z_res)) else 0.0
+
+    # Diagnostic: log(N_surf)-residualized raw Top1_score via OLS: Top1_score ~ 1 + log(N_surf)
+    beta_raw, _, _, _ = np.linalg.lstsq(x_mat, raw_all, rcond=None)
+    raw_slope = float(beta_raw[1]) if math.isfinite(float(beta_raw[1])) else 0.0
+    raw_residuals = raw_all - (x_mat @ beta_raw)
+    raw_rss = float(np.sum(raw_residuals**2))
+    raw_tss = float(np.sum((raw_all - float(np.mean(raw_all))) ** 2))
+    raw_r_squared = float(np.clip(1.0 - raw_rss / raw_tss, 0.0, 1.0)) if raw_tss > 1e-15 else 0.0
+    raw_size_resid_auroc = compute_auroc(raw_residuals, labels)
 
     # Uniform adaptive FAR calibrated on Z_spatial using consistent top5_hit (JI >= 0.25).
     pos_hit_z = [float(r.z_spatial) for r in pos_records if r.top5_hit is True]
@@ -1866,16 +2886,37 @@ def _compute_specificity_summary(
     n_false_alarms = sum(1 for r in neg_records if float(r.z_spatial) > adaptive_thr)
     adaptive_far = float(n_false_alarms) / float(len(neg_records))
 
+    # Co-primary adaptive FAR on size-residualized Z_spatial.
+    pos_hit_z_res = [
+        float(r.z_spatial_size_residualized or 0.0) for r in pos_records if r.top5_hit is True
+    ]
+    if pos_hit_z_res:
+        adaptive_z_res_thr = float(np.median(pos_hit_z_res))
+    else:
+        adaptive_z_res_thr = float(
+            np.median([float(r.z_spatial_size_residualized or 0.0) for r in pos_records])
+        )
+    n_false_alarms_z_res = sum(
+        1 for r in neg_records if float(r.z_spatial_size_residualized or 0.0) > adaptive_z_res_thr
+    )
+    adaptive_far_z_res = float(n_false_alarms_z_res) / float(len(neg_records))
+
     return {
         "z_spatial_sep_auroc": float(z_sep_auroc),
-        "size_residualized_sep_auroc": float(size_resid_auroc),
+        "size_residualized_sep_auroc": float(z_size_resid_auroc),
+        "raw_top1_size_residualized_sep_auroc": float(raw_size_resid_auroc),
         "raw_top1_sep_auroc_confounded_diagnostic": float(raw_sep_auroc),
         "adaptive_z_threshold": adaptive_thr,
         "adaptive_threshold_source": thr_source,
         "adaptive_far": adaptive_far,
         "n_false_alarms": int(n_false_alarms),
-        "size_ols_slope_log_nsurf": slope,
-        "size_ols_r_squared": r_squared,
+        "adaptive_z_resid_threshold": adaptive_z_res_thr,
+        "adaptive_far_size_residualized": adaptive_far_z_res,
+        "n_false_alarms_size_residualized": int(n_false_alarms_z_res),
+        "size_ols_slope_log_nsurf": raw_slope,
+        "size_ols_r_squared": raw_r_squared,
+        "z_spatial_size_ols_slope_log_nsurf": z_slope,
+        "z_spatial_size_ols_r_squared": z_r_squared,
     }
 
 
@@ -1886,7 +2927,8 @@ def evaluate_specificity(
     negative_tier: BenchmarkTier = "aux_rigid_negatives",
     beta: float = 0.5,
     seed: int = 42,
-    timeout_sec: float = 900.0,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
     n_spatial_permutations: int = 50,
     pseudo_patch_size: int = 12,
     confirm_one_shot_holdout: bool = False,
@@ -1896,12 +2938,13 @@ def evaluate_specificity(
     solver_sha256: str = "",
     output_path: str | Path | None = None,
 ) -> SpecificityReport:
-    """Evaluate size-invariant, seed-honest specificity on ``tier1_dev`` + ``aux_rigid_negatives`` (Protocol v3.3, H-02).
+    """Evaluate size-invariant, seed-honest specificity on ``tier1_dev`` + ``aux_rigid_negatives`` (Protocol v3.4, H-02).
 
     - **Unseeded solvers (``uses_orthosteric_seed=False``):** Evaluates all targets under
-      uniform fixed denominators, computing Within-Protein Spatial Null-Z (``Z_spatial``
-      over ``R=50`` deterministic spatial score permutations), ``log(N_surf)``-residualized
-      SepAUROC, and uniform adaptive FAR.
+      uniform fixed denominators with blind runtime seed stripping (``orthosteric_keys=[]``),
+      full ``secondary_mask`` chaining on positives, Within-Protein Spatial Null-Z
+      (``Z_spatial`` over ``R=50`` deterministic spatial score permutations), co-primary
+      ``size_residualized_sep_auroc`` on ``z_spatial_size_residualized``, and adaptive FAR.
     - **Seeded solvers (``uses_orthosteric_seed=True``):** NEVER invokes ``solver.solve``
       with empty ``orthosteric_keys = []``! Main specificity status is
       ``"not_applicable_seed_required"`` (N/A), alongside a clearly separated secondary
@@ -1942,34 +2985,55 @@ def evaluate_specificity(
             fallback_resolution_A=entry.apo_resolution_A,
         )
         graph = build_structural_graph(structure, beta=beta)
-        ortho_keys = (
+        eval_ortho_keys = (
             list(ortho_override)
             if ortho_override is not None
             else list(entry.orthosteric_residues)
         )
-        ortho_idx = [structure.key_to_idx[k] for k in ortho_keys if k in structure.key_to_idx]
+        solver_ortho_keys = (
+            list(eval_ortho_keys) if metadata.uses_orthosteric_seed else []
+        )
+        allo_keys = entry.allosteric_residues_distal or entry.allosteric_residues
+        secondary_set = (
+            (set(entry.known_secondary_allosteric_residues) - set(allo_keys))
+            if cohort == "positive"
+            else set()
+        )
+        secondary_keys = sorted(secondary_set)
+        secondary_idx = [
+            structure.key_to_idx[k] for k in secondary_keys if k in structure.key_to_idx
+        ]
+        ortho_idx = [
+            structure.key_to_idx[k] for k in eval_ortho_keys if k in structure.key_to_idx
+        ]
         distal_mask_arr, _, eligible_mask_arr = build_surface_and_distal_mask(
             structure.ca_coords,
             structure.heavy_atoms_by_idx,
             structure.rsasa_array,
             structure.ca_neighbors_10a_array,
             ortho_idx,
+            exclude_indices=secondary_idx,
         )
         n_surf_default = int(np.sum(eligible_mask_arr))
 
         err_msg: str | None = None
-        fail_status: Literal["failed", "timeout", "failed_degenerate"] = "failed"
+        fail_status: TargetFailureStatus = "failed_crash"
         aligned_scores: np.ndarray | None = None
+        t0 = time.perf_counter()
         try:
-            raw_out = _run_solver_with_timeout(
+            raw_out = _run_solver_with_watchdog(
                 solver,
                 structure,
                 graph,
-                ortho_keys,
+                solver_ortho_keys,
                 seed=seed,
                 timeout_sec=timeout_sec,
+                stall_timeout_sec=stall_timeout_sec,
             )
+            elapsed_sec = max(0.0, time.perf_counter() - t0)
             validated = SolverOutput.model_validate(raw_out)
+            if validated.runtime_sec > 0.0:
+                elapsed_sec = float(validated.runtime_sec)
             aligned_scores, _ = _align_solver_output(structure, validated)
             d_scores = aligned_scores[distal_mask_arr]
             if (
@@ -1979,12 +3043,18 @@ def evaluate_specificity(
             ):
                 err_msg = "Degenerate distal score vector (non-finite or distal ptp <= 1e-12)."
                 fail_status = "failed_degenerate"
-        except (TimeoutError, subprocess.TimeoutExpired) as exc:
-            err_msg = f"Timeout ({timeout_sec:.1f}s): {exc}"
-            fail_status = "timeout"
+        except SolverStallError as exc:
+            elapsed_sec = max(0.0, time.perf_counter() - t0)
+            err_msg = f"Stall ({stall_timeout_sec:.1f}s): {exc}"
+            fail_status = "failed_stall"
+        except (SolverComputeCeilingError, TimeoutError, subprocess.TimeoutExpired) as exc:
+            elapsed_sec = max(0.0, time.perf_counter() - t0)
+            err_msg = f"Compute ceiling ({timeout_sec:.1f}s): {exc}"
+            fail_status = "failed_compute_ceiling"
         except Exception as exc:
+            elapsed_sec = max(0.0, time.perf_counter() - t0)
             err_msg = f"{type(exc).__name__}: {exc}"
-            fail_status = "failed"
+            fail_status = "failed_crash"
 
         if err_msg is not None or aligned_scores is None:
             return SpecificityTargetRecord(
@@ -1995,6 +3065,7 @@ def evaluate_specificity(
                 n_surface_eligible=n_surf_default,
                 status=fail_status,
                 error_message=err_msg,
+                runtime_sec=elapsed_sec,
                 top1_score=0.0,
                 z_spatial=0.0,
                 perm_mean=0.0,
@@ -2008,7 +3079,8 @@ def evaluate_specificity(
             _compute_within_protein_spatial_null_z(
                 structure,
                 aligned_scores,
-                ortho_keys,
+                eval_ortho_keys,
+                exclude_keys=secondary_keys,
                 seed=seed,
                 target_id=entry.target_id,
                 n_permutations=n_spatial_permutations,
@@ -2016,7 +3088,6 @@ def evaluate_specificity(
         )
         top5_hit_val: bool | None = None
         if cohort == "positive":
-            allo_keys = entry.allosteric_residues_distal or entry.allosteric_residues
             ca_by_key = {r.key: structure.ca_coords[i] for i, r in enumerate(structure.residues)}
             hits = evaluate_top5_hits(
                 obs_sites,
@@ -2033,6 +3104,7 @@ def evaluate_specificity(
             n_residues=len(structure.residues),
             n_surface_eligible=n_surf,
             status="ok",
+            runtime_sec=elapsed_sec,
             top1_score=top1_obs,
             z_spatial=z_sp,
             perm_mean=perm_mean,
@@ -2091,6 +3163,8 @@ def evaluate_specificity(
             negative_manifest_sha256=neg_sha,
             beta=float(beta),
             seed=int(seed),
+            timeout_sec=float(timeout_sec),
+            stall_timeout_sec=float(stall_timeout_sec),
             n_spatial_permutations=int(n_spatial_permutations),
             solver_spec=solver_spec,
             solver_sha256=solver_sha256,
@@ -2124,6 +3198,8 @@ def evaluate_specificity(
             negative_manifest_sha256=neg_sha,
             beta=float(beta),
             seed=int(seed),
+            timeout_sec=float(timeout_sec),
+            stall_timeout_sec=float(stall_timeout_sec),
             n_spatial_permutations=int(n_spatial_permutations),
             solver_spec=solver_spec,
             solver_sha256=solver_sha256,

@@ -38,6 +38,7 @@ from allostery.classical._shared import (
     isotonic_distance_detrend_scores,
     proflex_home_path,
     resolve_orthosteric_indices,
+    resolve_solver_timeout_sec,
     resolve_tool,
     write_cleaned_pdb,
 )
@@ -261,7 +262,7 @@ class OhmSolver:
         corr_rounds: int = 200,
         ohm_contacts_bin: Path | None = None,
         ohm_diffuse_bin: Path | None = None,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self._distance_cutoff = float(distance_cutoff)
         self._alpha = float(alpha)
@@ -270,7 +271,7 @@ class OhmSolver:
         self._corr_rounds = int(corr_rounds)
         self._ohm_contacts_bin = ohm_contacts_bin
         self._ohm_diffuse_bin = ohm_diffuse_bin
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="ohm",
             family="percolation_modes",
@@ -341,6 +342,7 @@ class OhmSolver:
 
             residue_map = write_cleaned_pdb(canon, pdb_path)
 
+            effective_timeout = resolve_solver_timeout_sec(self._timeout_sec)
             proc_c = subprocess.run(
                 [
                     str(contacts_exe),
@@ -355,7 +357,8 @@ class OhmSolver:
                 cwd=str(tmp),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=effective_timeout,
+                start_new_session=True,
                 check=False,
             )
             if proc_c.returncode != 0 or not mat_path.exists():
@@ -394,7 +397,8 @@ class OhmSolver:
                 cwd=str(tmp),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=effective_timeout,
+                start_new_session=True,
                 check=False,
             )
             if proc_aci.returncode != 0 or not nodes_path.exists():
@@ -439,7 +443,8 @@ class OhmSolver:
                 cwd=str(tmp),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=effective_timeout,
+                start_new_session=True,
                 check=False,
             )
             corr = np.zeros((n, n), dtype=np.float64)
@@ -570,6 +575,11 @@ with torch.no_grad():
 '''
 
 
+_FRUSTRATOMETER_PDB_CHAIN_IDS: str = (
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+)
+
+
 def parse_frustratometer_5adens_file(
     dens_path: Path,
     residue_map: list[dict[str, Any]],
@@ -588,6 +598,14 @@ def parse_frustratometer_5adens_file(
     Handles PDB insertion codes via exact ``(chain, resseq, icode)`` lookup
     with ordered PDB-sequence fallback when ``pytorch-frustratometer`` omits
     insertion codes in integer residue numbers.
+
+    Upstream ``pytorch_frustratometer/base.py:199-210`` omits ``chain_id_map`` in
+    ``write_5adens(...)`` while ``structure/protein.py:171-173`` assigns integer
+    ``chain_index`` from lexicographically sorted ``np.unique(chain_str)``; hence
+    ``io.py:1739`` emits ``PDB_CHAIN_IDS[k]`` for the ``k``-th sorted unique PDB
+    chain. This parser inverts that exact bijection when sequential placeholder
+    chain labels are emitted, while remaining compatible if authentic PDB chain
+    labels are present.
     """
     scores = np.zeros(n_residues, dtype=np.float64)
     if not dens_path.exists():
@@ -599,6 +617,17 @@ def parse_frustratometer_5adens_file(
     for entry in residue_map:
         by_chain_resseq[(str(entry["pdb_chain"]), int(entry["resseq"]))].append(int(entry["idx"]))
 
+    sorted_pdb_chains = sorted({str(entry["pdb_chain"]) for entry in residue_map})
+    pdb_chain_set = set(sorted_pdb_chains)
+    emitted_to_pdb_chain: dict[str, str] = {
+        _FRUSTRATOMETER_PDB_CHAIN_IDS[k]: pdb_ch
+        for k, pdb_ch in enumerate(sorted_pdb_chains)
+        if k < len(_FRUSTRATOMETER_PDB_CHAIN_IDS)
+    }
+    expected_placeholder_chains = set(emitted_to_pdb_chain.keys())
+
+    parsed_rows: list[tuple[int, str, str, float]] = []
+    observed_chains: set[str] = set()
     for line in dens_path.read_text(encoding="utf-8", errors="ignore").splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("Res"):
@@ -618,7 +647,17 @@ def parse_frustratometer_5adens_file(
             continue
         if not math.isfinite(val):
             continue
+        observed_chains.add(chain)
+        parsed_rows.append((resseq, icode, chain, val))
 
+    # Invert upstream write_5adens placeholder chain IDs (PDB_CHAIN_IDS[k] -> sorted_pdb_chains[k])
+    # unless the file already carries authentic non-placeholder PDB chain IDs.
+    use_chain_remap = not (
+        observed_chains <= pdb_chain_set and not (observed_chains <= expected_placeholder_chains)
+    )
+
+    for resseq, icode, raw_chain, val in parsed_rows:
+        chain = emitted_to_pdb_chain.get(raw_chain, raw_chain) if use_chain_remap else raw_chain
         orig_idx: int | None = None
         if icode:
             orig_idx = lookup.get((chain, resseq, icode))
@@ -718,14 +757,14 @@ class FrustratometerSolver:
         ndecoys: int = 100000,
         density_metric: str = "n_highly_frustrated",
         python_bin: Path | None = None,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         if density_metric not in ("n_highly_frustrated", "rel_highly_frustrated"):
             raise ValueError(f"Unsupported density_metric: {density_metric!r}")
         self._ndecoys = int(ndecoys)
         self._density_metric = density_metric
         self._python_bin = python_bin
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="frustratometer_awsem",
             family="percolation_modes",
@@ -794,7 +833,8 @@ class FrustratometerSolver:
                 cwd=str(tmp),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=resolve_solver_timeout_sec(self._timeout_sec),
+                start_new_session=True,
                 check=False,
             )
             if proc.returncode != 0:
@@ -894,12 +934,12 @@ class ProFlexRigiditySolver:
         proflex_bin: Path | None = None,
         reduce_bin: Path | None = None,
         proflex_home: Path | None = None,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self._proflex_bin = proflex_bin
         self._reduce_bin = reduce_bin
         self._proflex_home = proflex_home
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="proflex_rigidity",
             family="rigidity_percolation",
@@ -953,12 +993,14 @@ class ProFlexRigiditySolver:
             residue_map = write_cleaned_pdb(canon, pdb_path)
 
             # Protonate via reduce (-NOFLIP preserves exact heavy-atom SE(3) coords)
+            effective_timeout = resolve_solver_timeout_sec(self._timeout_sec)
             p_red = subprocess.run(
                 [str(red_exe), "-NOFLIP", "-Quiet", pdb_path.name],
                 cwd=str(tmp),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=effective_timeout,
+                start_new_session=True,
                 check=False,
             )
             if not p_red.stdout or "ATOM  " not in p_red.stdout:
@@ -976,7 +1018,8 @@ class ProFlexRigiditySolver:
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=effective_timeout,
+                start_new_session=True,
                 check=False,
             )
             flex_files = sorted(tmp.glob("*_flex_*.pdb"))

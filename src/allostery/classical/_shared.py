@@ -22,6 +22,8 @@ Provides:
 from __future__ import annotations
 
 import hashlib
+import math
+import os
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
@@ -39,9 +41,36 @@ from evalpipe.hygiene import (
 )
 
 REPO_ROOT: Path = Path(__file__).resolve().parents[3]
+DEFAULT_SOLVER_TIMEOUT_SEC: float = 7200.0
 
 _PDB_CHAIN_POOL: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz"
 _BACKBONE_ATOM_ORDER: dict[str, int] = {"N": 0, "CA": 1, "C": 2, "O": 3, "OXT": 4}
+
+
+def resolve_solver_timeout_sec(explicit_timeout: float | None = None) -> float:
+    """Resolve effective subprocess compute-ceiling timeout in seconds.
+
+    Precedence:
+    1. ``explicit_timeout`` when explicitly supplied by the caller (positive finite float).
+    2. ``EVALPIPE_SOLVER_TIMEOUT_SEC`` environment variable propagated by ``evalpipe``.
+    3. ``DEFAULT_SOLVER_TIMEOUT_SEC`` (``7200.0`` s compute ceiling; never hardcoded ``900.0``).
+    """
+    if explicit_timeout is not None:
+        val = float(explicit_timeout)
+        if not math.isfinite(val) or val <= 0.0:
+            raise ValueError(
+                f"explicit_timeout must be a positive finite float, got {explicit_timeout!r}"
+            )
+        return val
+    raw_env = os.environ.get("EVALPIPE_SOLVER_TIMEOUT_SEC")
+    if raw_env is not None and raw_env.strip():
+        try:
+            env_val = float(raw_env.strip())
+            if math.isfinite(env_val) and env_val > 0.0:
+                return env_val
+        except ValueError:
+            pass
+    return DEFAULT_SOLVER_TIMEOUT_SEC
 
 
 def biophys_python_path() -> Path:
@@ -788,6 +817,7 @@ def degrade_structure_to_r3(
 
 
 __all__ = [
+    "DEFAULT_SOLVER_TIMEOUT_SEC",
     "REPO_ROOT",
     "adfr_tool_path",
     "biophys_python_path",
@@ -804,6 +834,7 @@ __all__ = [
     "proflex_home_path",
     "r_bio3d_rscript_path",
     "resolve_orthosteric_indices",
+    "resolve_solver_timeout_sec",
     "resolve_tool",
     "structure_coord_hash",
     "write_cleaned_pdb",

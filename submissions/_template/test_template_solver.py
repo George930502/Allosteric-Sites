@@ -1,4 +1,4 @@
-"""Structure-free CI unit tests for submissions/_template/solver.py (evalpipe 0.4.0 / Protocol v3.3).
+"""Structure-free CI unit tests for submissions/_template/solver.py (evalpipe 0.5.0 / Protocol v3.4).
 
 Runs on every PR without requiring fetched local mmCIF files.
 """

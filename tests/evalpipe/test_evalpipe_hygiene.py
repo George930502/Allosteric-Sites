@@ -449,7 +449,7 @@ def test_f17_nw_iy_ix_symmetry() -> None:
 
 
 def test_preprocessing_covariates_and_synthetic_r1_to_r3(tmp_path: Path) -> None:
-    """Pure unit test for Protocol v3.3 compute_preprocessing_covariates and downgrade_structure_to_r3_synthetic."""
+    """Pure unit test for Protocol v3.4 compute_preprocessing_covariates and downgrade_structure_to_r3_synthetic."""
     cif_content = """data_SYNTH
 _entry.id SYNTH
 _exptl.method 'X-RAY DIFFRACTION'
@@ -635,7 +635,7 @@ HETATM C CE . MSE A 2 ? 6.8 4.0 0.0 1.00 32.0 1
 
 
 # ---------------------------------------------------------------------------
-# Protocol v3.3 Regression Tests (H-01, H-13, H-21)
+# Protocol v3.4 Regression Tests (H-01, H-13, H-21)
 # ---------------------------------------------------------------------------
 
 
@@ -805,6 +805,131 @@ def test_h21_synthetic_r3_downgrade_strips_cif_path() -> None:
     assert r3_s.cif_path == "<in-memory-r3>"
     assert r3_s.resolution_tier == ResolutionTier.R3
     assert r3_g.heavy_atom_edge_count == 0
+
+
+def test_v050_degrade_structure_to_r2_strips_sidechains_beyond_cb() -> None:
+    """Protocol v3.4 (Blind Spot #5): degrade_structure_to_r2 retains backbone+Cbeta, strips beyond Cbeta, and exercises R2 graph."""
+    from evalpipe.hygiene import (
+        build_structural_graph,
+        degrade_structure_to_r2,
+        downgrade_structure_to_r2_synthetic,
+    )
+
+    coords = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [3.8, 0.0, 0.0],
+            [7.6, 0.0, 0.0],
+            [5.0, 4.5, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    cb_pts = [
+        coords[0] + np.array([0.0, 1.5, 0.0]),  # LYS CB
+        coords[1].copy(),                        # GLY (no CB)
+        coords[2] + np.array([0.0, 1.5, 0.0]),  # ASP CB
+        coords[3] + np.array([0.0, -1.5, 0.0]), # ARG CB
+    ]
+    comps = ["LYS", "GLY", "ASP", "ARG"]
+    heavy_atoms = [
+        [
+            ("N", "N", coords[0] + np.array([-1.2, 0.0, 0.0])),
+            ("CA", "C", coords[0]),
+            ("C", "C", coords[0] + np.array([1.2, 0.0, 0.0])),
+            ("O", "O", coords[0] + np.array([1.2, -1.0, 0.0])),
+            ("CB", "C", cb_pts[0]),
+            ("CG", "C", cb_pts[0] + np.array([0.0, 1.5, 0.0])),
+            ("NZ", "N", cb_pts[0] + np.array([0.0, 4.5, 0.0])),
+        ],
+        [
+            ("N", "N", coords[1] + np.array([-1.2, 0.0, 0.0])),
+            ("CA", "C", coords[1]),
+            ("C", "C", coords[1] + np.array([1.2, 0.0, 0.0])),
+            ("O", "O", coords[1] + np.array([1.2, -1.0, 0.0])),
+        ],
+        [
+            ("N", "N", coords[2] + np.array([-1.2, 0.0, 0.0])),
+            ("CA", "C", coords[2]),
+            ("C", "C", coords[2] + np.array([1.2, 0.0, 0.0])),
+            ("O", "O", coords[2] + np.array([1.2, -1.0, 0.0])),
+            ("CB", "C", cb_pts[2]),
+            ("CG", "C", cb_pts[2] + np.array([0.0, 1.5, 0.0])),
+            ("OD1", "O", cb_pts[2] + np.array([0.5, 2.5, 0.0])),
+            ("OD2", "O", cb_pts[2] + np.array([-0.5, 2.5, 0.0])),
+        ],
+        [
+            ("N", "N", coords[3] + np.array([-1.2, 0.0, 0.0])),
+            ("CA", "C", coords[3]),
+            ("C", "C", coords[3] + np.array([1.2, 0.0, 0.0])),
+            ("O", "O", coords[3] + np.array([1.2, -1.0, 0.0])),
+            ("CB", "C", cb_pts[3]),
+            ("CZ", "C", cb_pts[3] + np.array([0.0, -3.5, 0.0])),
+        ],
+    ]
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    residues = [
+        ResidueInfo(
+            key=f"A:{i + 1}",
+            chain="A",
+            auth_seq_id=i + 1,
+            comp=comps[i],
+            ca_xyz=tuple(coords[i].tolist()),
+            cb_or_centroid_xyz=tuple(cb_pts[i].tolist()),
+            ca_b=25.0 + i,
+            z_b=float(i - 1.5),
+            rsasa=0.7,
+            ca_neighbors_10a=3,
+        )
+        for i in range(4)
+    ]
+    s_r1 = CleanedStructure(
+        pdb_id="SYNR2",
+        cif_path="/path/to/r1.cif",
+        chains=["A"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=1.8,
+        title="R1 test",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="ok",
+        stripped_het_counts={},
+        residues=residues,
+        ca_coords=coords,
+        cb_coords=np.asarray(cb_pts, dtype=np.float64),
+        rsasa_array=np.full(4, 0.7),
+        ca_neighbors_10a_array=np.full(4, 3, dtype=np.int64),
+        z_b_array=np.array([-1.5, -0.5, 0.5, 1.5]),
+        ca_dmat=dmat,
+        key_to_idx={r.key: i for i, r in enumerate(residues)},
+        heavy_atoms_by_idx=heavy_atoms,
+    )
+
+    r2 = degrade_structure_to_r2(s_r1)
+    assert r2.resolution_tier == ResolutionTier.R2
+    assert r2.cif_path == "<in-memory-r2>"
+    assert r2.b_factor_valid is False
+    assert np.all(r2.z_b_array == 0.0)
+    assert np.all(np.isfinite(r2.rsasa_array))
+    assert np.any(r2.rsasa_array > 0.0)
+
+    # Sidechains beyond CB (CG, NZ, OD1, OD2, CZ) must be stripped; backbone + CB retained
+    kept_names = [{a[0] for a in atoms} for atoms in r2.heavy_atoms_by_idx]
+    assert kept_names[0] == {"N", "CA", "C", "O", "CB"}
+    assert kept_names[1] == {"N", "CA", "C", "O"}  # GLY has no CB
+    assert kept_names[2] == {"N", "CA", "C", "O", "CB"}
+    assert kept_names[3] == {"N", "CA", "C", "O", "CB"}
+    assert np.allclose(r2.cb_coords[0], cb_pts[0])
+    assert np.allclose(r2.cb_coords[1], coords[1])  # GLY uses CA
+
+    # Verify R2 Cbeta graph branch executes cleanly
+    r2_graph = build_structural_graph(r2, beta=0.5)
+    assert r2_graph.resolution_tier == ResolutionTier.R2
+    assert r2_graph.heavy_atom_edge_count == 0
+    assert r2_graph.edge_class_counts.get("cg_cbeta", 0) > 0
+
+    r2_s2, r2_g2 = downgrade_structure_to_r2_synthetic(s_r1, beta=0.5)
+    assert r2_s2.resolution_tier == ResolutionTier.R2
+    assert np.allclose(r2_g2.weight_matrix, r2_graph.weight_matrix)
 
 
 @pytest.mark.requires_structures

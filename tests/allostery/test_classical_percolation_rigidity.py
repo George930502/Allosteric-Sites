@@ -277,6 +277,102 @@ def test_ohm_solver_mocked_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert np.allclose(np.diag(mat), 0.0)
 
 
+def test_frustratometer_5adens_non_alphabetical_multichain_remap(tmp_path: Path) -> None:
+    """Regression test for upstream pytorch_frustratometer write_5adens omitting chain_id_map.
+
+    Verifies exact inversion of sorted-unique PDB_CHAIN_IDS[k] mapping across:
+    - F,G,H,I (9HWK-like): upstream emits A,B,C,D -> remapped back to F,G,H,I
+    - B,J (6S9I-like): upstream emits A,B -> remapped back to B,J (no drop/shift)
+    - A,C,B,D in non-alphabetical PDB order (2HIG/3PFP/7BSK-like): upstream np.unique sorts
+      to A,B,C,D and emits A,C,B,D -> identity mapping with zero B<->C swap
+    - Z,C,M in non-alphabetical order: upstream np.unique sorts to C,M,Z and emits C,A,B
+      -> remapped back to Z,C,M
+    - Authentic PDB chain IDs (F,G,H,I) already present -> preserved verbatim
+    """
+    from allostery.classical.percolation_rigidity import parse_frustratometer_5adens_file
+
+    header = (
+        "Res ChainRes Total nHighlyFrst nNeutrallyFrst nMinimallyFrst "
+        "relHighlyFrustrated relNeutralFrustrated relMinimallyFrustrated\n"
+    )
+
+    # 1. F, G, H, I (upstream emits A, B, C, D)
+    rmap_fghi = [
+        {"pdb_chain": ch, "resseq": 10, "icode": "", "idx": i}
+        for i, ch in enumerate(["F", "G", "H", "I"])
+    ]
+    p_fghi = tmp_path / "fghi_5adens"
+    p_fghi.write_text(
+        header
+        + "10 A 10 2 5 3 0.200 0.500 0.300\n"
+        + "10 B 10 5 3 2 0.500 0.300 0.200\n"
+        + "10 C 10 7 2 1 0.700 0.200 0.100\n"
+        + "10 D 10 9 1 0 0.900 0.100 0.000\n",
+        encoding="utf-8",
+    )
+    scores_fghi = parse_frustratometer_5adens_file(p_fghi, rmap_fghi, 4)
+    assert scores_fghi.tolist() == pytest.approx([2.0, 5.0, 7.0, 9.0])
+
+    # 2. B, J (upstream emits A, B)
+    rmap_bj = [
+        {"pdb_chain": "B", "resseq": 10, "icode": "", "idx": 0},
+        {"pdb_chain": "J", "resseq": 10, "icode": "", "idx": 1},
+    ]
+    p_bj = tmp_path / "bj_5adens"
+    p_bj.write_text(
+        header + "10 A 10 3 4 3 0.300 0.400 0.300\n10 B 10 8 1 1 0.800 0.100 0.100\n",
+        encoding="utf-8",
+    )
+    scores_bj = parse_frustratometer_5adens_file(p_bj, rmap_bj, 2)
+    assert scores_bj.tolist() == pytest.approx([3.0, 8.0])
+
+    # 3. A, C, B, D in non-alphabetical PDB appearance order (zero B<->C swap!)
+    rmap_acbd = [
+        {"pdb_chain": ch, "resseq": 10, "icode": "", "idx": i}
+        for i, ch in enumerate(["A", "C", "B", "D"])
+    ]
+    p_acbd = tmp_path / "acbd_5adens"
+    p_acbd.write_text(
+        header
+        + "10 A 10 1 5 4 0.100 0.500 0.400\n"
+        + "10 C 10 6 2 2 0.600 0.200 0.200\n"
+        + "10 B 10 4 3 3 0.400 0.300 0.300\n"
+        + "10 D 10 8 1 1 0.800 0.100 0.100\n",
+        encoding="utf-8",
+    )
+    scores_acbd = parse_frustratometer_5adens_file(p_acbd, rmap_acbd, 4)
+    assert scores_acbd.tolist() == pytest.approx([1.0, 6.0, 4.0, 8.0])
+
+    # 4. Z, C, M in non-alphabetical order (np.unique -> C, M, Z => C->A, M->B, Z->C)
+    rmap_zcm = [
+        {"pdb_chain": ch, "resseq": 10, "icode": "", "idx": i}
+        for i, ch in enumerate(["Z", "C", "M"])
+    ]
+    p_zcm = tmp_path / "zcm_5adens"
+    p_zcm.write_text(
+        header
+        + "10 C 10 9 1 0 0.900 0.100 0.000\n"
+        + "10 A 10 2 5 3 0.200 0.500 0.300\n"
+        + "10 B 10 5 3 2 0.500 0.300 0.200\n",
+        encoding="utf-8",
+    )
+    scores_zcm = parse_frustratometer_5adens_file(p_zcm, rmap_zcm, 3)
+    assert scores_zcm.tolist() == pytest.approx([9.0, 2.0, 5.0])
+
+    # 5. Authentic PDB chain IDs (F, G, H, I) preserved verbatim if already mapped
+    p_fghi_real = tmp_path / "fghi_real_5adens"
+    p_fghi_real.write_text(
+        header
+        + "10 F 10 2 5 3 0.200 0.500 0.300\n"
+        + "10 G 10 5 3 2 0.500 0.300 0.200\n"
+        + "10 H 10 7 2 1 0.700 0.200 0.100\n"
+        + "10 I 10 9 1 0 0.900 0.100 0.000\n",
+        encoding="utf-8",
+    )
+    scores_fghi_real = parse_frustratometer_5adens_file(p_fghi_real, rmap_fghi, 4)
+    assert scores_fghi_real.tolist() == pytest.approx([2.0, 5.0, 7.0, 9.0])
+
+
 def test_frustratometer_solver_mocked_subprocess_and_polarity(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

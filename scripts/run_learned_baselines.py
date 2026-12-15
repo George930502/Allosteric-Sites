@@ -1,9 +1,9 @@
-"""Pure Traditional ML & Pure Deep Learning Allosteric Baselines benchmark runner on v1.1 tier1_dev (n=25).
+"""Pure Traditional ML & Pure Deep Learning Allosteric Baselines benchmark runner on tier1_dev (n=25).
 
 Executes all 16 pure learned solvers (3 Pure Traditional ML + 13 Pure Deep Learning incl. ``af2bind``)
-strictly sequentially (with ``gc.collect()`` between solvers) on locked ``v1.1`` ``tier1_dev`` with
-certified ``evalpipe 0.4.0`` / Protocol v3.3 (``seed=42``, ``beta=0.5``, ``mode="full"``,
-``timeout_sec=900.0``, ``verify_invariance=True``).
+strictly sequentially (with ``gc.collect()`` between solvers) on locked ``tier1_dev`` with
+certified ``evalpipe`` (``seed=42``, ``beta=0.5``, ``mode="full"``,
+``timeout_sec=7200.0``, ``stall_timeout_sec=300.0``, ``verify_invariance=True``).
 
 Formal Hybrid solvers (``H-CC``/``H-CM``/``H-CD``/``H-MD``) are evaluated separately by
 ``scripts/run_hybrid_baselines.py``.
@@ -12,7 +12,7 @@ Also runs:
 - Pre-registered ``evalpipe compare`` families with BOTH within-paradigm ``holm_family_size``
   (``m_paradigm=3`` for Traditional ML, ``m_paradigm=13`` for Pure Deep Learning) AND
   ``global_holm_family_size=50`` (``m_global``):
-  * Full ``v1.1`` ``tier1_dev`` (n=25) vs ``fpocket_volume``, Track B Pure Classical #1, & ``p2rank``
+  * Full ``v1.2`` ``tier1_dev`` (n=25) vs ``fpocket_volume``, Track B Pure Classical #1, & ``p2rank``
   * Per-model Zero-Leakage ``L2/L3``-clean (``get_leakage_clean_targets``)
   * Per-model strict homology-clean ``Strict-L0`` (``get_strict_l0_clean_targets``, excluding ``L1_HOMOLOG``)
   * Pure Champions Head-to-Head (``m=3``): Classical #1 vs Traditional ML #1 vs Deep Learning #1
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import inspect
 import json
 import math
 import subprocess
@@ -63,7 +64,8 @@ LOCKED_TIER = "tier1_dev"
 RIGID_NEG_TIER = "aux_rigid_negatives"
 DEFAULT_SEED = 42
 DEFAULT_BETA = 0.5
-DEFAULT_TIMEOUT_SEC = 900.0
+DEFAULT_TIMEOUT_SEC = 7200.0
+DEFAULT_STALL_TIMEOUT_SEC = 300.0
 DEFAULT_OUT_DIR = REPO_ROOT / "outputs" / "benchmarks" / "ml"
 DEFAULT_CLASSICAL_RUNS_DIR = REPO_ROOT / "outputs" / "benchmarks" / "classical" / "runs"
 DEFAULT_CLASSICAL_RIGID_NEG = (
@@ -72,11 +74,11 @@ DEFAULT_CLASSICAL_RIGID_NEG = (
 EXPERIMENTS_RESULTS_DIR = REPO_ROOT / "experiments" / "results"
 MAX_EXPERIMENT_JSON_BYTES = 250_000
 
-# Pre-registered multiplicity family sizes (Protocol v3.3, H-07):
-# 26 Pure Classical + 3 Traditional ML + 13 Pure Deep Learning + 8 Hybrid = 50 active solvers
+# Pre-registered multiplicity family sizes (H-07):
+# 25 Pure Classical + 3 Traditional ML + 13 Pure Deep Learning + 7 Hybrid = 48 active non-control baselines (+ 2 Controls = 50 total)
 TRAD_ML_HOLM_FAMILY_SIZE = len(TRADITIONAL_ML_SOLVERS)  # m_paradigm = 3
 DL_HOLM_FAMILY_SIZE = len(DEEP_LEARNING_SOLVERS)  # m_paradigm = 13
-GLOBAL_HOLM_FAMILY_SIZE = 50  # m_global = 50
+GLOBAL_HOLM_FAMILY_SIZE = 48  # m_global = 48
 
 ALL_SOLVER_ORDER: tuple[str, ...] = (
     *TRADITIONAL_ML_SOLVERS,
@@ -205,6 +207,12 @@ def _detect_classical_leader(
     return best_name
 
 
+def _stall_kwargs(fn: Any, stall_timeout_sec: float) -> dict[str, Any]:
+    if "stall_timeout_sec" in inspect.signature(fn).parameters:
+        return {"stall_timeout_sec": stall_timeout_sec}
+    return {}
+
+
 def _evaluate_one_solver(
     solver_name: str,
     *,
@@ -213,10 +221,11 @@ def _evaluate_one_solver(
     seed: int = DEFAULT_SEED,
     beta: float = DEFAULT_BETA,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
     verify_invariance: bool = True,
     skip_existing: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate a single pure ML/DL solver on v1.1 tier1_dev strictly sequentially."""
+    """Evaluate a single pure ML/DL solver on v1.2 tier1_dev strictly sequentially."""
     out_path = _report_path(out_dir, solver_name, mode)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -256,6 +265,7 @@ def _evaluate_one_solver(
         solver_spec=spec,
         solver_sha256=solver_sha,
         output_path=out_path,
+        **_stall_kwargs(evaluate_solver, stall_timeout_sec),
     )
     wall_sec = time.perf_counter() - t0
 
@@ -756,7 +766,7 @@ def run_r1_to_r3_ablation(
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     solvers: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Protocol §3.6 synthetic R1 -> R3 dev ablation on v1.1 tier1_dev across pure ML/DL solvers."""
+    """Protocol §3.6 synthetic R1 -> R3 dev ablation on v1.2 tier1_dev across pure ML/DL solvers."""
     manifest, manifest_sha, _ = _load_and_verify_tier_manifest(REPO_ROOT, LOCKED_TIER)
     solver_list = list(solvers) if solvers else list(ALL_SOLVER_ORDER)
 
@@ -909,11 +919,12 @@ def run_specificity(
     seed: int = DEFAULT_SEED,
     beta: float = DEFAULT_BETA,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
     n_spatial_permutations: int = 50,
     solvers: list[str] | None = None,
     skip_existing: bool = False,
 ) -> dict[str, Any]:
-    """Run native evalpipe 0.4.0 evaluate_specificity (Within-Protein Z_spatial on aux_rigid_negatives)."""
+    """Run native evalpipe 0.5.0 evaluate_specificity (Within-Protein Z_spatial on aux_rigid_negatives)."""
     solver_list = list(solvers) if solvers else list(ALL_SOLVER_ORDER)
     _, manifest_sha, _ = _load_and_verify_tier_manifest(REPO_ROOT, RIGID_NEG_TIER)
 
@@ -940,6 +951,7 @@ def run_specificity(
                 solver_spec=spec,
                 solver_sha256=solver_sha,
                 output_path=sp_path,
+                **_stall_kwargs(evaluate_specificity, stall_timeout_sec),
             )
             del solver_obj
             gc.collect()
@@ -1304,7 +1316,7 @@ def distill_results(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run all 16 Pure Traditional ML & Pure Deep Learning Baselines on v1.1 tier1_dev."
+        description="Run all 16 Pure Traditional ML & Pure Deep Learning Baselines on v1.2 tier1_dev."
     )
     parser.add_argument(
         "--solvers",
@@ -1317,6 +1329,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--beta", type=float, default=DEFAULT_BETA)
     parser.add_argument("--timeout-sec", type=float, default=DEFAULT_TIMEOUT_SEC)
+    parser.add_argument("--stall-timeout-sec", type=float, default=DEFAULT_STALL_TIMEOUT_SEC)
     parser.add_argument(
         "--verify-invariance",
         action=argparse.BooleanOptionalAction,
@@ -1370,7 +1383,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     if not only_post:
         print(
-            f"=== Pure ML/DL Baselines v1.1 tier1_dev (n=25, seed={args.seed}, "
+            f"=== Pure ML/DL Baselines v1.2 tier1_dev (n=25, seed={args.seed}, "
             f"beta={args.beta}, mode={args.mode}, timeout={args.timeout_sec}s, "
             f"verify_invariance={args.verify_invariance}) ===",
             flush=True,
@@ -1385,6 +1398,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed,
                 beta=args.beta,
                 timeout_sec=args.timeout_sec,
+                stall_timeout_sec=args.stall_timeout_sec,
                 verify_invariance=args.verify_invariance,
                 skip_existing=args.skip_existing,
             )
@@ -1432,6 +1446,7 @@ def main(argv: list[str] | None = None) -> int:
             seed=args.seed,
             beta=args.beta,
             timeout_sec=args.timeout_sec,
+            stall_timeout_sec=args.stall_timeout_sec,
             solvers=solvers_to_run,
             skip_existing=args.skip_existing,
         )

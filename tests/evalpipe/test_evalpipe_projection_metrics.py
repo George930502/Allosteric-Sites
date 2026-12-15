@@ -171,7 +171,7 @@ def test_project_raw_scores_pocket_overlapping() -> None:
 
 
 def test_compute_k_cand_scaling() -> None:
-    """Protocol v3.3 (H-06): Compact proteins retain >= 60 slots (5x12-res pockets), large proteins follow 1.3*n^(2/3)."""
+    """Protocol v3.4 (H-06): Compact proteins retain >= 60 slots (5x12-res pockets), large proteins follow 1.3*n^(2/3)."""
     assert compute_k_cand(0) == 0
     assert compute_k_cand(10) == 10
     assert compute_k_cand(14) == 14
@@ -561,7 +561,7 @@ def test_regression_f05_planted_signal_recovery_and_zero_percolation() -> None:
     and zero percolation on 5TBY (775 aa)."""
     rng = np.random.default_rng(42)
 
-    # 1) 4OBE Switch-II planted signal (Protocol v3.3 H-06: score_cohesion_sigma=1.4 locked)
+    # 1) 4OBE Switch-II planted signal (Protocol v3.4 H-06: score_cohesion_sigma=1.4 locked)
     s4 = load_and_clean_structure(STRUCT_DIR / "pdb_00004obe.cif", chains=["B"])
     sw2_idx = [s4.key_to_idx[k] for k in OBE_SWITCH2_DISTAL_14]
     sc4 = rng.uniform(0.0, 0.1, size=len(s4.residues))
@@ -866,7 +866,7 @@ def test_fh5_exact_tie_averaged_pr_auc() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Protocol v3.3 Regression Tests (H-06, H-09, H-18)
+# Protocol v3.4 Regression Tests (H-06, H-09, H-18)
 # ---------------------------------------------------------------------------
 
 
@@ -1025,4 +1025,166 @@ def test_h18_multi_ligand_per_instance_dcc_no_oligomer_center_collapse() -> None
     )
     assert res_single["dcc_min"] == pytest.approx(1.5, abs=1e-9)
     assert res_single["dcc_hit_10a"] is True
+
+
+def test_v050_ortho_buffer_default_zero_and_secondary_mask_exclusion() -> None:
+    """Protocol v3.4: explicit ortho_buffer_A=0.0 default and exclude_indices masking in projection."""
+    import inspect
+
+    assert inspect.signature(build_surface_and_distal_mask).parameters["ortho_buffer_A"].default == 0.0
+    assert inspect.signature(project_to_top5_sites).parameters["ortho_buffer_A"].default == 0.0
+
+    # With ortho_buffer_A=0.0 default, a residue 3.0 A from ortho_partner_coords is NOT buffered out
+    ca = np.array([[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [15.0, 0.0, 0.0], [30.0, 0.0, 0.0]])
+    partner = np.array([[0.5, 0.0, 0.0]])
+    rsasa = np.ones(4)
+    neigh = np.zeros(4)
+    dmask_default, _, _ = build_surface_and_distal_mask(
+        ca, None, rsasa, neigh, ortho_indices=[0], ortho_partner_coords=partner
+    )
+    assert dmask_default.tolist() == [False, True, True, True]
+
+    # Secondary mask (exclude_indices) removes secondary allosteric site from distal_mask & Top-5 sites
+    coords = []
+    keys = []
+    scores = []
+    # 5 secondary site residues with huge score=10.0 at x=0
+    for i in range(5):
+        coords.append(np.array([i * 1.5, 0.0, 0.0]))
+        keys.append(f"A:{i + 1}")
+        scores.append(10.0)
+    # 5 primary site residues with score=5.0 at x=40
+    for i in range(5):
+        coords.append(np.array([40.0 + i * 1.5, 0.0, 0.0]))
+        keys.append(f"A:{100 + i}")
+        scores.append(5.0)
+    # 50 background residues at x=80..180
+    for i in range(50):
+        coords.append(np.array([80.0 + i * 2.0, 10.0, 0.0]))
+        keys.append(f"A:{200 + i}")
+        scores.append(0.0)
+
+    proj = project_to_top5_sites(
+        np.asarray(scores),
+        np.vstack(coords),
+        keys,
+        ortho_indices=(),
+        exclude_indices=[0, 1, 2, 3, 4],
+    )
+    assert not any(proj.distal_mask[i] for i in range(5))
+    emitted_keys = {k for s in proj.sites for k in s.residue_keys}
+    assert not any(f"A:{i + 1}" in emitted_keys for i in range(5))
+    assert proj.sites and set(proj.sites[0].residue_keys) == {f"A:{100 + i}" for i in range(5)}
+
+
+def test_v050_oracle_ceiling_symmetry_collapsed_and_native_pocket_diagnostics() -> None:
+    """Protocol v3.4 (Blind Spots #2 & #3): oracle ceiling, symmetry-collapsed Top-5, and native discrete pockets."""
+    from evalpipe.hygiene import CleanedStructure
+    from evalpipe.models import ResidueInfo, ResolutionTier
+    from evalpipe.projection import (
+        compute_oracle_ceiling_max_ji,
+        extract_native_discrete_pocket_sites,
+        project_cleaned_structure,
+        project_symmetry_collapsed_top5_sites,
+    )
+
+    def _build_struct(coords_list: list[np.ndarray], chain_seq: list[tuple[str, int]]) -> CleanedStructure:
+        coords = np.vstack(coords_list).astype(np.float64)
+        n = coords.shape[0]
+        dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+        residues = [
+            ResidueInfo(
+                key=f"{ch}:{seq}",
+                chain=ch,
+                auth_seq_id=seq,
+                comp="ALA",
+                ca_xyz=tuple(coords[i].tolist()),
+                cb_or_centroid_xyz=tuple(coords[i].tolist()),
+                rsasa=0.7,
+                ca_neighbors_10a=4,
+            )
+            for i, (ch, seq) in enumerate(chain_seq)
+        ]
+        return CleanedStructure(
+            pdb_id="DIAG",
+            cif_path="diag.cif",
+            chains=sorted({ch for ch, _ in chain_seq}),
+            method="X-RAY DIFFRACTION",
+            resolution_A=2.0,
+            title="Diagnostics test",
+            resolution_tier=ResolutionTier.R1,
+            b_factor_valid=True,
+            b_factor_reason="ok",
+            stripped_het_counts={},
+            residues=residues,
+            ca_coords=coords,
+            cb_coords=coords.copy(),
+            rsasa_array=np.full(n, 0.7),
+            ca_neighbors_10a_array=np.full(n, 4, dtype=np.int64),
+            z_b_array=np.zeros(n),
+            ca_dmat=dmat,
+            key_to_idx={r.key: i for i, r in enumerate(residues)},
+            heavy_atoms_by_idx=[[("CA", "C", coords[i])] for i in range(n)],
+        )
+
+    # 1. Elongated 33 A ground-truth site -> Oracle ceiling < 1.0 under 24 A cap,
+    #    while native discrete pocket level set recovers exact JI = 1.0!
+    elong_coords = [np.array([i * 3.0, 0.0, 0.0]) for i in range(12)]  # span = 33.0 A
+    elong_cs = [("A", i + 1) for i in range(12)]
+    for i in range(60):
+        elong_coords.append(np.array([i * 2.0, 50.0, 0.0]))
+        elong_cs.append(("A", 100 + i))
+    st_elong = _build_struct(elong_coords, elong_cs)
+    allo_elong = [f"A:{i + 1}" for i in range(12)]
+    ceil_ji = compute_oracle_ceiling_max_ji(st_elong, allo_elong, ortho_keys=())
+    assert 0.5 < ceil_ji < 1.0  # chopped by max_diameter_A = 24.0 A
+
+    # Discrete pocket solver (2 tiers: 1.0 on elongated pocket, 0.0 floor) -> native recovers JI=1.0
+    disc_scores = np.array([1.0] * 12 + [0.0] * 60, dtype=np.float64)
+    nat_sites = extract_native_discrete_pocket_sites(st_elong, disc_scores)
+    assert nat_sites is not None
+    nat_hits = evaluate_top5_hits(nat_sites, allo_elong)
+    assert nat_hits["max_ji_top5"] == pytest.approx(1.0)
+    assert nat_hits["top5_hit"] is True
+
+    # Continuous dense solver (> 50 distinct above-floor levels) -> returns None
+    cont_scores = np.linspace(0.01, 1.0, len(st_elong.residues))
+    assert extract_native_discrete_pocket_sites(st_elong, cont_scores) is None
+
+    # 2. Symmetric 6-chain homo-hexamer: non-allosteric Pocket #1 (score 10.0) repeats on all 6 chains,
+    #    exhausting all 5 raw Top-5 slots; true allosteric Pocket #2 (score 5.0) is rescued by
+    #    symmetry-collapsed Top-5!
+    hex_coords: list[np.ndarray] = []
+    hex_cs: list[tuple[str, int]] = []
+    hex_scores: list[float] = []
+    chains = ["A", "B", "C", "D", "E", "F"]
+    for c_idx, ch in enumerate(chains):
+        base_x = c_idx * 40.0
+        # Pocket #1 (decoy): res 1..5, score=10.0
+        for r in range(5):
+            hex_coords.append(np.array([base_x + r * 1.5, 0.0, 0.0]))
+            hex_cs.append((ch, r + 1))
+            hex_scores.append(10.0)
+        # Pocket #2 (true allo): res 20..24, score=5.0
+        for r in range(5):
+            hex_coords.append(np.array([base_x + r * 1.5, 25.0, 0.0]))
+            hex_cs.append((ch, 20 + r))
+            hex_scores.append(5.0)
+        # 20 background residues per chain
+        for r in range(20):
+            hex_coords.append(np.array([base_x + r * 1.5, 60.0, 0.0]))
+            hex_cs.append((ch, 100 + r))
+            hex_scores.append(0.0)
+
+    st_hex = _build_struct(hex_coords, hex_cs)
+    true_sites_hex = [[f"{ch}:{20 + r}" for r in range(5)] for ch in chains]
+    true_union_hex = [k for s in true_sites_hex for k in s]
+    raw_proj = project_cleaned_structure(st_hex, hex_scores)
+    raw_hits = evaluate_top5_hits(raw_proj.sites, true_union_hex, true_sites=true_sites_hex)
+    assert raw_hits["top5_hit"] is False  # all 5 raw slots exhausted by Pocket #1 copies!
+
+    sym_sites = project_symmetry_collapsed_top5_sites(st_hex, hex_scores)
+    sym_hits = evaluate_top5_hits(sym_sites, true_union_hex, true_sites=true_sites_hex)
+    assert sym_hits["top5_hit"] is True
+    assert sym_hits["max_ji_top5"] == pytest.approx(1.0)
 

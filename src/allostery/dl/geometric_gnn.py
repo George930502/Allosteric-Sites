@@ -50,6 +50,7 @@ from allostery._learned_shared import (
     ml_cache_env,
     ml_env_python,
     ml_tool_path,
+    resolve_solver_timeout_sec,
     write_cleaned_pdb,
 )
 from allostery.interface import AllostericSolver, SolverMetadata, SolverOutput
@@ -371,7 +372,7 @@ def _run_subprocess_script(
     tmpdir: Path,
     *,
     env: Mapping[str, str],
-    timeout: float,
+    timeout: float | None = None,
     label: str,
 ) -> subprocess.CompletedProcess[str]:
     """Write ``script_source`` inside ``tmpdir`` and run it with ``cwd=tmpdir``."""
@@ -388,7 +389,8 @@ def _run_subprocess_script(
         env=dict(env),
         capture_output=True,
         text=True,
-        timeout=timeout,
+        timeout=resolve_solver_timeout_sec(timeout),
+        start_new_session=True,
         check=False,
     )
     if proc.returncode != 0:
@@ -908,12 +910,16 @@ with torch.no_grad():
         edge_index_atom_global,
         edge_index_global_atom,
     )
-    seg_probs = torch.sigmoid(seg_logits.squeeze(-1)).cpu().numpy().astype(np.float64)
+    # Emit raw DiceLoss segmentation logits matching official BindingSitesWrapper.forward()
+    # (src/wrappers/bindingsites.py:154) instead of float32 torch.sigmoid(), which underflows
+    # to exact 0.0 for logits < -88.72 and collapses 88-99.9% of residue rankings.
+    seg_scores = seg_logits.squeeze(-1).cpu().numpy().astype(np.float64)
     vn_conf = torch.sigmoid(conf_logits.squeeze(-1)).cpu().numpy().astype(np.float64)
 
 np.savez(
     "vnegnn_out.npz",
-    seg_probs=seg_probs,
+    seg_logits=seg_scores,
+    seg_probs=seg_scores,
     vn_conf=vn_conf,
 )
 """
@@ -931,10 +937,10 @@ class PocketMinerSolver(AllostericSolver):
         self,
         *,
         canonicalize_se3: bool = True,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self.canonicalize_se3 = bool(canonicalize_se3)
-        self.timeout_sec = float(timeout_sec)
+        self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="pocketminer",
             family="gvp_cryptic_pocket",
@@ -1049,10 +1055,10 @@ class PeSToSolver(AllostericSolver):
         self,
         *,
         canonicalize_se3: bool = True,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self.canonicalize_se3 = bool(canonicalize_se3)
-        self.timeout_sec = float(timeout_sec)
+        self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="pesto",
             family="geometric_transformer_interface",
@@ -1062,7 +1068,7 @@ class PeSToSolver(AllostericSolver):
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
-            training_source="Crystal_Holo_PDBbind_Coach",
+            training_source="BioLiP_PDB_114k",
             leakage_clean_targets=get_leakage_clean_targets("pesto"),
             r3_policy="unsupported",
             uses_se3_canonicalization=self.canonicalize_se3,
@@ -1177,10 +1183,10 @@ class GrASPSolver(AllostericSolver):
         self,
         *,
         canonicalize_se3: bool = True,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self.canonicalize_se3 = bool(canonicalize_se3)
-        self.timeout_sec = float(timeout_sec)
+        self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="grasp",
             family="gatv2_surface_graph",
@@ -1190,7 +1196,7 @@ class GrASPSolver(AllostericSolver):
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
-            training_source="Crystal_Holo_PDBbind_Coach",
+            training_source="Crystal_Holo_scPDB2017",
             leakage_clean_targets=get_leakage_clean_targets("grasp"),
             r3_policy="unsupported",
             uses_se3_canonicalization=self.canonicalize_se3,
@@ -1304,10 +1310,10 @@ class VNEGNNSolver(AllostericSolver):
         self,
         *,
         canonicalize_se3: bool = True,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self.canonicalize_se3 = bool(canonicalize_se3)
-        self.timeout_sec = float(timeout_sec)
+        self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="vn_egnn",
             family="virtual_node_egnn",
@@ -1317,7 +1323,7 @@ class VNEGNNSolver(AllostericSolver):
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
-            training_source="Crystal_Holo_PDBbind_Coach",
+            training_source="Crystal_Holo_scPDB2017",
             leakage_clean_targets=get_leakage_clean_targets("vnegnn"),
             r3_policy="native_ca",
             uses_se3_canonicalization=self.canonicalize_se3,
@@ -1393,16 +1399,17 @@ class VNEGNNSolver(AllostericSolver):
                 label="vnegnn",
             )
             out = np.load(tmpdir / "vnegnn_out.npz")
-            seg_probs = out["seg_probs"].astype(np.float64).ravel()
+            raw_seg = out["seg_logits"] if "seg_logits" in out.files else out["seg_probs"]
+            seg_scores = raw_seg.astype(np.float64).ravel()
 
-        if seg_probs.shape[0] != n:
+        if seg_scores.shape[0] != n:
             raise RuntimeError(
-                f"VN-EGNN output length {seg_probs.shape[0]} != n_residues {n}."
+                f"VN-EGNN output length {seg_scores.shape[0]} != n_residues {n}."
             )
 
         scores = np.zeros(n, dtype=np.float64)
         for pos, orig_idx in enumerate(order):
-            scores[orig_idx] = float(seg_probs[pos])
+            scores[orig_idx] = float(seg_scores[pos])
 
         return SolverOutput(
             target_id=structure.pdb_id,
@@ -1592,11 +1599,11 @@ class UniSite3DSolver(AllostericSolver):
         self,
         *,
         canonicalize_se3: bool = True,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
         raw_native_se3_drift: float = 0.0,
     ) -> None:
         self.canonicalize_se3 = bool(canonicalize_se3)
-        self.timeout_sec = float(timeout_sec)
+        self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="unisite_3d",
             family="set_prediction_gnn",
@@ -1618,6 +1625,7 @@ class UniSite3DSolver(AllostericSolver):
                 "num_queries": 32,
                 "residue_aggregation": "max_query_cls_prob_times_mask_prob",
                 "canonicalize_se3": self.canonicalize_se3,
+                "checkpoint_sha256": get_model_checkpoint_sha256("unisite_3d"),
                 "R3_ca_compatible": False,
             },
             version="0.1.0",

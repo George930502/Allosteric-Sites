@@ -117,7 +117,9 @@ def test_hcc_solvers_metadata_and_contract() -> None:
         assert meta.r3_policy == "unsupported"
         assert meta.uses_se3_canonicalization is True
         assert meta.hyperparameters["uses_fpocket_ml_score"] is False
-        assert solver._timeout_sec == pytest.approx(900.0)
+        assert solver._timeout_sec is None
+    assert "Kumar, Kaynak, Dorman, Doruker & Jernigan (2023)" in apop.metadata.hyperparameters["citation"]
+    assert "10.1093/bioinformatics/btad275" in apop.metadata.hyperparameters["citation"]
 
     # Verify M1-D3 upstream bug disclosure on APOP
     disclosures = apop.metadata.hyperparameters["m1_d3_upstream_disclosures"]

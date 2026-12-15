@@ -35,7 +35,7 @@ def compute_pr_auc(
     """Compute exact tie-averaged (expected-tie) Area Under Precision-Recall Curve.
 
     Computes the closed-form expected Average Precision under uniform random
-    tie-breaking within each unique descending score block (Protocol v3.3, F-H5).
+    tie-breaking within each unique descending score block (Protocol v3.4, F-H5).
     Matches ``sklearn.metrics.average_precision_score`` identically when scores
     have no ties, has 0.0 permutation drift, and eliminates pessimistic step-function
     bias on heavy zero-tied pocket solvers. Always returns a finite float in ``[0, 1]``.
@@ -332,7 +332,7 @@ def evaluate_top5_hits(
 ) -> dict[str, Any]:
     """Evaluate Top-5 projected sites against canonical ground-truth residues & optional holo ligand.
 
-    Protocol v3.3 (F-H1, F-RT-10, H-09, H-18): Primary hit indicators ``top1_hit``,
+    Protocol v3.4 (F-H1, F-RT-10, H-09, H-18): Primary hit indicators ``top1_hit``,
     ``top3_hit``, ``top5_hit`` require ``JI >= hit_ji_threshold`` (default ``0.25``),
     while ``top1_any_overlap``, ``top3_any_overlap``, ``top5_any_overlap`` (``JI > 0``)
     are co-reported as explicit diagnostics. When ``true_sites`` (per-site residue lists

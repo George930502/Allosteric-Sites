@@ -105,7 +105,7 @@ def _collapse_pairs_by_cluster_stratum(
     np.ndarray,
     list[str],
 ]:
-    """Protocol v3.3 (F-RT-03): Collapse pairs by ``(homolog_cluster, stratum)`` for strict stratum purity."""
+    """Protocol v3.4 (F-RT-03): Collapse pairs by ``(homolog_cluster, stratum)`` for strict stratum purity."""
     clusters: dict[str, list[tuple[TargetEvalRecord, TargetEvalRecord]]] = {}
     for b, c in pairs:
         base_cid = str(b.covariates.get("homolog_cluster") or b.target_id)
@@ -175,7 +175,7 @@ def _cluster_collapsed_paired_comparison(
     p_holm_pr_auc: float | None = None,
     p_holm_auroc: float | None = None,
 ) -> dict[str, Any]:
-    """Protocol v3.3 (F-RT-01/F-RT-03): Stratum-pure family-cluster-collapsed paired comparison with Holm-Bonferroni."""
+    """Protocol v3.4 (F-RT-01/F-RT-03): Stratum-pure family-cluster-collapsed paired comparison with Holm-Bonferroni."""
     if not pairs:
         return {
             "n_clusters": 0,
@@ -263,19 +263,35 @@ def _format_track_label(
 
 
 def _records_subset_rates(recs: list[TargetEvalRecord]) -> dict[str, Any]:
-    """Compute summary metrics over a selected subset of non-blind records."""
+    """Compute full-N and completed-subset summary metrics + runtime stats over non-blind records."""
     if not recs:
         return {
+            "n_total": 0,
+            "n_ok": 0,
+            "completion_rate": 0.0,
             "mean_pr_auc": None,
             "mean_auroc": None,
             "mean_max_ji_top5": None,
             "top5_hit_rate": None,
             "top5_any_overlap_rate": None,
+            "completed_mean_pr_auc": None,
+            "completed_mean_auroc": None,
+            "completed_mean_max_ji_top5": None,
+            "median_runtime_sec": 0.0,
+            "mean_runtime_sec": 0.0,
             "n_failed": 0,
             "n_timeout": 0,
+            "n_failed_stall": 0,
+            "n_failed_compute_ceiling": 0,
+            "n_failed_crash": 0,
             "n_failed_degenerate": 0,
         }
+    ok_recs = [r for r in recs if r.status == "ok"]
+    runtimes = [float(r.runtime_sec) for r in recs]
     return {
+        "n_total": len(recs),
+        "n_ok": len(ok_recs),
+        "completion_rate": float(len(ok_recs) / len(recs)),
         "mean_pr_auc": float(np.mean([float(r.pr_auc or 0.0) for r in recs])),
         "mean_auroc": float(
             np.mean([float(r.auroc if r.auroc is not None else 0.5) for r in recs])
@@ -285,8 +301,28 @@ def _records_subset_rates(recs: list[TargetEvalRecord]) -> dict[str, Any]:
         "top5_any_overlap_rate": float(
             np.mean([1.0 if r.top5_any_overlap else 0.0 for r in recs])
         ),
+        "completed_mean_pr_auc": (
+            float(np.mean([float(r.pr_auc or 0.0) for r in ok_recs])) if ok_recs else None
+        ),
+        "completed_mean_auroc": (
+            float(np.mean([float(r.auroc if r.auroc is not None else 0.5) for r in ok_recs]))
+            if ok_recs
+            else None
+        ),
+        "completed_mean_max_ji_top5": (
+            float(np.mean([float(r.max_ji_top5 or 0.0) for r in ok_recs])) if ok_recs else None
+        ),
+        "median_runtime_sec": float(np.median(runtimes)),
+        "mean_runtime_sec": float(np.mean(runtimes)),
         "n_failed": sum(1 for r in recs if r.status not in ("ok", "blind_predicted")),
-        "n_timeout": sum(1 for r in recs if r.status == "timeout"),
+        "n_timeout": sum(
+            1
+            for r in recs
+            if r.status in ("timeout", "failed_timeout", "failed_stall", "failed_compute_ceiling")
+        ),
+        "n_failed_stall": sum(1 for r in recs if r.status == "failed_stall"),
+        "n_failed_compute_ceiling": sum(1 for r in recs if r.status == "failed_compute_ceiling"),
+        "n_failed_crash": sum(1 for r in recs if r.status in ("failed_crash", "failed", "failed_error")),
         "n_failed_degenerate": sum(1 for r in recs if r.status == "failed_degenerate"),
     }
 
@@ -307,7 +343,7 @@ def _track_parity(
     Literal["same_seed_regime", "seeded_vs_unseeded_warning"],
     Literal["same_ml_regime", "ml_vs_physics_cross_paradigm"],
 ]:
-    """Evaluate symmetric Track, Seed, and ML parity across all 4 formal paradigms (Protocol v3.3, H-11/H-21)."""
+    """Evaluate symmetric Track, Seed, and ML parity across all 4 formal paradigms (Protocol v3.4, H-11/H-21)."""
     seed_parity: Literal["same_seed_regime", "seeded_vs_unseeded_warning"] = (
         "same_seed_regime"
         if base_meta.uses_orthosteric_seed == cand_meta.uses_orthosteric_seed
@@ -355,22 +391,26 @@ def compare_runs(
     global_holm_family_size: int | None = None,
     out_md: str | Path | None = None,
     out_json: str | Path | None = None,
-    n_resamples: int = 2000,
+    n_resamples: int = 4000,
     seed: int = 42,
 ) -> ComparisonReport:
     """Compare one or more candidate ``EvaluationRunReport`` JSONs against a baseline.
 
-    Enforces (Protocol v3.3):
-    1. Hard fairness guard: ``tier``, ``manifest_sha256``, ``eval_mode``, and ``beta`` MUST match.
-    2. Symmetric Track, Seed, and ML parity guard across all 4 formal paradigms
-       (``classical``, ``traditional_ml``, ``deep_learning``, ``hybrid``): cross-track and
-       seeded-vs-unseeded comparisons block superiority; Track B physics vs. ML comparisons
-       remain comparable with an explicit ``ml_vs_physics_warning`` flag.
-    3. Two-pass Holm-Bonferroni multiplicity correction across all comparable candidates
-       in BOTH primary and family-cluster-collapsed comparisons (``F-RT-01``), plus optional
-       global ``m_global`` co-reporting (``H-07``).
-    4. Stratum-pure ``(homolog_cluster, stratum)`` collapsing (``F-RT-03``) and
-       order-invariant BCa bootstrap seeding (``F-RT-14``).
+    Enforces (Protocol v3.4):
+    1. Hard fairness guard: ``tier``, ``manifest_sha256``, ``eval_mode``, ``beta``,
+       ``harness_version``, ``seed``, and ``invariance_check.passed`` parity MUST match
+       (and no run with ``invariance_check.passed == False`` may be compared).
+    2. Symmetric Track, Seed, and ML parity guard across all 4 formal paradigms:
+       cross-track mismatches emit ``CROSS_TRACK_UNCOMPARABLE``; same-track seed-regime
+       mismatches emit distinct ``SEED_REGIME_UNCOMPARABLE``.
+    3. Two-pass one-sided superiority Holm-Bonferroni multiplicity correction
+       (``p_one_sided_greater``, clamped to ``1.0`` whenever ``mean_diff <= 0`` or
+       ``median_diff <= 0`` so inferior solvers can NEVER consume top Holm multipliers)
+       in BOTH primary and family-cluster-collapsed comparisons, plus optional global
+       ``m_global`` co-reporting.
+    4. Stratum-pure ``(homolog_cluster, stratum)`` collapsing, order-invariant BCa
+       bootstrap seeding (``n_resamples=4000``), and co-reported Full-N + Completed-Subset
+       + Median/Mean Runtime columns.
     """
     if not candidate_paths:
         raise ValueError("candidate_paths must contain at least one candidate run report.")
@@ -379,6 +419,14 @@ def compare_runs(
     cand_ps = [Path(p) for p in candidate_paths]
     baseline = _load_run_report(base_p)
     candidates = [_load_run_report(p) for p in cand_ps]
+
+    if baseline.invariance_check is not None and not bool(baseline.invariance_check.get("passed")):
+        raise ValueError(
+            f"Fairness guard: baseline '{baseline.solver_metadata.solver_name}' failed invariance_check ({base_p})."
+        )
+    base_inv_passed = bool(
+        baseline.invariance_check is not None and baseline.invariance_check.get("passed") is True
+    )
 
     # Hard fairness checks across all runs.
     for cand_p, cand in zip(cand_ps, candidates, strict=True):
@@ -399,6 +447,27 @@ def compare_runs(
         if abs(float(cand.beta) - float(baseline.beta)) > 1e-9:
             raise ValueError(
                 f"Fairness mismatch: baseline beta={baseline.beta} != candidate beta={cand.beta} ({cand_p})."
+            )
+        if cand.harness_version != baseline.harness_version:
+            raise ValueError(
+                f"Fairness mismatch: baseline harness_version='{baseline.harness_version}' != "
+                f"candidate harness_version='{cand.harness_version}' ({cand_p})."
+            )
+        if int(cand.seed) != int(baseline.seed):
+            raise ValueError(
+                f"Fairness mismatch: baseline seed={baseline.seed} != candidate seed={cand.seed} ({cand_p})."
+            )
+        if cand.invariance_check is not None and not bool(cand.invariance_check.get("passed")):
+            raise ValueError(
+                f"Fairness guard: candidate '{cand.solver_metadata.solver_name}' failed invariance_check ({cand_p})."
+            )
+        cand_inv_passed = bool(
+            cand.invariance_check is not None and cand.invariance_check.get("passed") is True
+        )
+        if cand_inv_passed != base_inv_passed:
+            raise ValueError(
+                f"Fairness mismatch: baseline invariance_check.passed={base_inv_passed} != "
+                f"candidate invariance_check.passed={cand_inv_passed} ({cand_p})."
             )
 
     # Optional Policy D2 taxonomy_group filtering
@@ -456,10 +525,11 @@ def compare_runs(
             "excluded_ids": excluded_ids,
         }
 
+    base_rates = _records_subset_rates(selected_base_records)
     base_overall = (
-        _records_subset_rates(selected_base_records)
+        base_rates
         if subset_active
-        else baseline.aggregate_summary.get("overall", {})
+        else baseline.aggregate_summary.get("overall", base_rates)
     )
     base_meta = baseline.solver_metadata
     leaderboard: list[dict[str, Any]] = [
@@ -474,24 +544,33 @@ def compare_runs(
             "track_label": _format_track_label(
                 base_meta.track, base_meta.uses_external_ml, base_meta.paradigm
             ),
+            "uses_orthosteric_seed": base_meta.uses_orthosteric_seed,
             "uses_external_ml": base_meta.uses_external_ml,
             "training_source": base_meta.training_source,
+            "n_total": base_rates["n_total"],
+            "n_ok": base_rates["n_ok"],
+            "completion_rate": base_rates["completion_rate"],
             "mean_pr_auc": base_overall.get("mean_pr_auc"),
             "mean_auroc": base_overall.get("mean_auroc"),
             "mean_max_ji_top5": base_overall.get("mean_max_ji_top5"),
+            "completed_mean_pr_auc": base_rates["completed_mean_pr_auc"],
+            "completed_mean_auroc": base_rates["completed_mean_auroc"],
+            "completed_mean_max_ji_top5": base_rates["completed_mean_max_ji_top5"],
             "top5_hit_rate": base_overall.get("top5_hit_rate"),
             "top5_any_overlap_rate": base_overall.get("top5_any_overlap_rate"),
             "delta_pr_auc": 0.0,
             "delta_auroc": 0.0,
             "delta_max_ji_top5": 0.0,
+            "median_runtime_sec": base_rates["median_runtime_sec"],
+            "mean_runtime_sec": base_rates["mean_runtime_sec"],
             "n_failed": (
-                base_overall["n_failed"] if subset_active else baseline.n_failed
+                base_rates["n_failed"] if subset_active else baseline.n_failed
             ),
             "parity_status": f"same_track_{base_meta.track}",
             "verdict": "BASELINE",
         }
     ]
-    # Pass 1 (Protocol v3.3 F-RT-01): Extract paired arrays, parity, and raw Wilcoxon
+    # Pass 1 (Protocol v3.4 F-RT-01): Extract paired arrays, parity, and raw Wilcoxon
     # p-values across ALL comparable candidates so true Holm-Bonferroni correction is
     # applied identically to both primary and cluster-collapsed comparisons.
     prepared: list[dict[str, Any]] = []
@@ -534,14 +613,21 @@ def compare_runs(
             baseline.solver_metadata,
             cand.solver_metadata,
         )
-        w_pr_raw = float(paired_wilcoxon_signed_rank(pr_cand, pr_base)["p_two_sided"])
-        w_au_raw = float(paired_wilcoxon_signed_rank(au_cand, au_base)["p_two_sided"])
+        # Protocol v3.4 (Blind Spot #1): Use one-sided superiority p-values
+        # (clamped to 1.0 whenever mean_diff <= 0 or median_diff <= 0) for step-down
+        # Holm-Bonferroni so inferior solvers can never consume top Holm multipliers.
+        w_pr_raw = float(paired_wilcoxon_signed_rank(pr_cand, pr_base)["p_one_sided_greater"])
+        w_au_raw = float(paired_wilcoxon_signed_rank(au_cand, au_base)["p_one_sided_greater"])
 
         cc_tuple = _collapse_pairs_by_cluster_stratum(pairs)
         cc_clusters = cc_tuple[0]
         if len(cc_clusters) >= 2:
-            cc_w_pr_raw = float(paired_wilcoxon_signed_rank(cc_tuple[2], cc_tuple[1])["p_two_sided"])
-            cc_w_au_raw = float(paired_wilcoxon_signed_rank(cc_tuple[4], cc_tuple[3])["p_two_sided"])
+            cc_w_pr_raw = float(
+                paired_wilcoxon_signed_rank(cc_tuple[2], cc_tuple[1])["p_one_sided_greater"]
+            )
+            cc_w_au_raw = float(
+                paired_wilcoxon_signed_rank(cc_tuple[4], cc_tuple[3])["p_one_sided_greater"]
+            )
         else:
             cc_w_pr_raw = 1.0
             cc_w_au_raw = 1.0
@@ -657,7 +743,7 @@ def compare_runs(
             g_cc_p_holm_pr = None
             g_cc_p_holm_au = None
 
-        # Protocol v3.3 (F-RT-14): Use fixed seed independent of CLI argument index.
+        # Protocol v3.4 (F-RT-14): Use fixed seed independent of CLI argument index.
         gate = evaluate_neutral_superiority_gate(
             pr_cand,
             pr_base,
@@ -676,8 +762,11 @@ def compare_runs(
             "SUPERIOR",
             "NOT_SUPERIOR",
             "CROSS_TRACK_UNCOMPARABLE",
+            "SEED_REGIME_UNCOMPARABLE",
         ]
-        if not parity_comparable:
+        if parity_status == "seed_mismatch_warning":
+            verdict = "SEED_REGIME_UNCOMPARABLE"
+        elif not parity_comparable:
             verdict = "CROSS_TRACK_UNCOMPARABLE"
         elif gate["passed"]:
             verdict = "SUPERIOR"
@@ -719,6 +808,8 @@ def compare_runs(
             candidate_name=cand.solver_metadata.solver_name,
             baseline_track=baseline.solver_metadata.track,
             candidate_track=cand.solver_metadata.track,
+            baseline_uses_orthosteric_seed=baseline.solver_metadata.uses_orthosteric_seed,
+            candidate_uses_orthosteric_seed=cand.solver_metadata.uses_orthosteric_seed,
             baseline_taxonomy_group=baseline.solver_metadata.taxonomy_group,
             candidate_taxonomy_group=cand.solver_metadata.taxonomy_group,
             baseline_hybrid_subtype=baseline.solver_metadata.hybrid_subtype,
@@ -752,10 +843,11 @@ def compare_runs(
         )
         comparisons.append(comp)
 
+        cand_rates = _records_subset_rates([c for _, c in pairs])
         cand_overall = (
-            _records_subset_rates([c for _, c in pairs])
+            cand_rates
             if subset_active
-            else cand.aggregate_summary.get("overall", {})
+            else cand.aggregate_summary.get("overall", cand_rates)
         )
         cand_meta = cand.solver_metadata
         row_entry = {
@@ -769,18 +861,27 @@ def compare_runs(
             "track_label": _format_track_label(
                 cand_meta.track, cand_meta.uses_external_ml, cand_meta.paradigm
             ),
+            "uses_orthosteric_seed": cand_meta.uses_orthosteric_seed,
             "uses_external_ml": cand_meta.uses_external_ml,
             "training_source": cand_meta.training_source,
+            "n_total": cand_rates["n_total"],
+            "n_ok": cand_rates["n_ok"],
+            "completion_rate": cand_rates["completion_rate"],
             "mean_pr_auc": comp.mean_pr_auc_candidate,
             "mean_auroc": comp.mean_auroc_candidate,
             "mean_max_ji_top5": comp.mean_max_ji_top5_candidate,
+            "completed_mean_pr_auc": cand_rates["completed_mean_pr_auc"],
+            "completed_mean_auroc": cand_rates["completed_mean_auroc"],
+            "completed_mean_max_ji_top5": cand_rates["completed_mean_max_ji_top5"],
             "top5_hit_rate": cand_overall.get("top5_hit_rate"),
             "top5_any_overlap_rate": cand_overall.get("top5_any_overlap_rate"),
             "delta_pr_auc": comp.delta_pr_auc,
             "delta_auroc": comp.delta_auroc,
             "delta_max_ji_top5": comp.delta_max_ji_top5,
+            "median_runtime_sec": cand_rates["median_runtime_sec"],
+            "mean_runtime_sec": cand_rates["mean_runtime_sec"],
             "n_failed": (
-                cand_overall["n_failed"] if subset_active else cand.n_failed
+                cand_rates["n_failed"] if subset_active else cand.n_failed
             ),
             "parity_status": comp.parity_status,
             "verdict": comp.verdict,
@@ -835,12 +936,15 @@ def render_comparison_rich_table(report: ComparisonReport) -> Table:
     )
     table.add_column("Solver", style="bold")
     table.add_column("Track")
+    table.add_column("Seeded", justify="center")
+    table.add_column("ok/N", justify="right")
     table.add_column("PR-AUC", justify="right")
+    table.add_column("PR-AUC (OK)", justify="right")
     table.add_column("ΔPR-AUC", justify="right")
     table.add_column("AUROC", justify="right")
     table.add_column("ΔAUROC", justify="right")
     table.add_column("max-JI@5", justify="right")
-    table.add_column("Failed", justify="right")
+    table.add_column("Med/Mean RT(s)", justify="right")
     table.add_column("Parity")
     table.add_column("Verdict")
 
@@ -848,8 +952,8 @@ def render_comparison_rich_table(report: ComparisonReport) -> Table:
         verdict = str(row["verdict"])
         if verdict == "SUPERIOR":
             v_str = "[green]SUPERIOR[/green]"
-        elif verdict == "CROSS_TRACK_UNCOMPARABLE":
-            v_str = "[yellow]CROSS_TRACK_UNCOMPARABLE[/yellow]"
+        elif verdict in ("CROSS_TRACK_UNCOMPARABLE", "SEED_REGIME_UNCOMPARABLE"):
+            v_str = f"[yellow]{verdict}[/yellow]"
         elif verdict == "BASELINE":
             v_str = "[cyan]BASELINE[/cyan]"
         else:
@@ -863,15 +967,29 @@ def render_comparison_rich_table(report: ComparisonReport) -> Table:
                 row.get("paradigm"),
             )
         )
+        seeded_str = "Yes" if row.get("uses_orthosteric_seed") else "No"
+        n_ok = row.get("n_ok")
+        n_tot = row.get("n_total")
+        ok_n_str = f"{n_ok}/{n_tot}" if (n_ok is not None and n_tot is not None) else f"-/{row['n_failed']}f"
+        med_rt = row.get("median_runtime_sec")
+        mean_rt = row.get("mean_runtime_sec")
+        rt_str = (
+            f"{med_rt:.2f}/{mean_rt:.2f}"
+            if (med_rt is not None and mean_rt is not None)
+            else "N/A"
+        )
         table.add_row(
             str(row["solver_name"]),
             track_display,
+            seeded_str,
+            ok_n_str,
             _fmt_float(row["mean_pr_auc"]),
+            _fmt_float(row.get("completed_mean_pr_auc")),
             _fmt_float(row["delta_pr_auc"], signed=True),
             _fmt_float(row["mean_auroc"]),
             _fmt_float(row["delta_auroc"], signed=True),
             _fmt_float(row["mean_max_ji_top5"]),
-            str(row["n_failed"]),
+            rt_str,
             str(row["parity_status"]),
             v_str,
         )
@@ -899,8 +1017,8 @@ def render_comparison_markdown(report: ComparisonReport) -> str:
             "",
             "## Leaderboard",
             "",
-            "| Solver | Track | PR-AUC | ΔPR-AUC | AUROC | ΔAUROC | max-JI@Top-5 | Δmax-JI@Top-5 | Failed | Parity | Verdict |",
-            "| --- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |",
+            "| Solver | Track | Seeded | ok/N | PR-AUC | PR-AUC (OK) | ΔPR-AUC | AUROC | ΔAUROC | max-JI@Top-5 | Δmax-JI@Top-5 | Med/Mean RT (s) | Failed | Parity | Verdict |",
+            "| --- | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |",
         ]
     )
     for row in report.leaderboard:
@@ -912,12 +1030,24 @@ def render_comparison_markdown(report: ComparisonReport) -> str:
                 row.get("paradigm"),
             )
         )
+        seeded_str = "Yes" if row.get("uses_orthosteric_seed") else "No"
+        n_ok = row.get("n_ok")
+        n_tot = row.get("n_total")
+        ok_n_str = f"{n_ok}/{n_tot}" if (n_ok is not None and n_tot is not None) else "N/A"
+        med_rt = row.get("median_runtime_sec")
+        mean_rt = row.get("mean_runtime_sec")
+        rt_str = (
+            f"{med_rt:.2f}/{mean_rt:.2f}"
+            if (med_rt is not None and mean_rt is not None)
+            else "N/A"
+        )
         lines.append(
-            f"| `{row['solver_name']}` | {track_display} | "
-            f"{_fmt_float(row['mean_pr_auc'])} | {_fmt_float(row['delta_pr_auc'], signed=True)} | "
+            f"| `{row['solver_name']}` | {track_display} | {seeded_str} | {ok_n_str} | "
+            f"{_fmt_float(row['mean_pr_auc'])} | {_fmt_float(row.get('completed_mean_pr_auc'))} | "
+            f"{_fmt_float(row['delta_pr_auc'], signed=True)} | "
             f"{_fmt_float(row['mean_auroc'])} | {_fmt_float(row['delta_auroc'], signed=True)} | "
             f"{_fmt_float(row['mean_max_ji_top5'])} | {_fmt_float(row['delta_max_ji_top5'], signed=True)} | "
-            f"{row['n_failed']} | `{row['parity_status']}` | **{row['verdict']}** |"
+            f"{rt_str} | {row['n_failed']} | `{row['parity_status']}` | **{row['verdict']}** |"
         )
 
     for comp in report.comparisons:
@@ -938,7 +1068,7 @@ def render_comparison_markdown(report: ComparisonReport) -> str:
                 + ")",
                 f"- **Neutral Superiority Gate:** PR-AUC Gate=`{crit.get('pass_pr_auc_gate')}`, "
                 f"AUROC Co-Gate=`{crit.get('pass_auroc_co_gate')}`, "
-                f"Prevalence OLS=`{crit.get('pass_prevalence_ols')}`",
+                f"Prevalence Neutrality=`{crit.get('pass_prevalence_neutrality', crit.get('pass_prevalence_ols'))}`",
                 "",
                 "### Per-Stratum Summary",
                 "",

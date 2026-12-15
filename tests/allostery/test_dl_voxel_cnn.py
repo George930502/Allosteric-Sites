@@ -91,6 +91,9 @@ def test_voxel_cnn_metadata_contracts() -> None:
         assert meta.r3_policy == "unsupported"
         assert meta.uses_se3_canonicalization is True
         assert meta.raw_native_se3_drift is not None and meta.raw_native_se3_drift > 0.0
+        assert "checkpoint_sha256" in meta.hyperparameters
+        assert isinstance(meta.hyperparameters["checkpoint_sha256"], dict)
+        assert len(meta.hyperparameters["checkpoint_sha256"]) >= 1
 
 
 def test_voxel_density_projection_maps_nearby_pocket_voxels() -> None:

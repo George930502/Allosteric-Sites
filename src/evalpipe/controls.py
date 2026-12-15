@@ -1,6 +1,6 @@
 """Negative controls (Control 1, Universal Control 2A, Control 2B) and 5-Null-Model Engine (N1-N5).
 
-Implements §6.2 and §6.2B of Evaluation Protocol v3.3:
+Implements §6.2 and §6.2B of Evaluation Protocol v3.4:
 - Negative Control 1: Random background (Mann-Whitney U + 10,000-draw permutation z-score)
 - Universal Negative Control 2A: Geometry-independent matched BFS surface patches
   (20 deterministic non-overlapping patches + 10,000-draw BFS permutation null,
@@ -80,13 +80,14 @@ def _compute_ortho_exclusion_mask(
     ortho_indices: Sequence[int],
     heavy_atoms_by_idx: list[list[tuple[str, str, np.ndarray]]] | None = None,
     ortho_partner_coords: np.ndarray | None = None,
-    ortho_buffer_A: float = 4.5,
+    ortho_buffer_A: float = 0.0,
 ) -> np.ndarray:
     """Boolean mask of orthosteric residues plus optional ``ortho_buffer_A`` around partner atoms.
 
-    Masks ``ortho_indices`` directly. Applies ``ortho_buffer_A`` strictly around
-    ``ortho_partner_coords`` (ligand/DNA heavy atoms) when supplied — never
-    double-buffering around ``ortho_indices`` residue atoms (Protocol v3.3 F-03).
+    Masks ``ortho_indices`` directly. Default ``ortho_buffer_A = 0.0`` (Protocol v3.4:
+    ``orthosteric_residues`` already uses 4.5 Å heavy-atom contact at manifest curation).
+    Applies ``ortho_buffer_A`` strictly around ``ortho_partner_coords`` (ligand/DNA heavy
+    atoms) only when both ``ortho_partner_coords`` and ``ortho_buffer_A > 0`` are supplied.
     """
     _ = ca_dmat
     mask = np.zeros(n, dtype=bool)
@@ -316,7 +317,8 @@ def negative_control_2a_matched_surface_patches(
     ortho_partner_coords: np.ndarray | None = None,
     residue_keys: Sequence[str] | None = None,
     allo_sites_indices: Sequence[Sequence[int]] | None = None,
-    ortho_buffer_A: float = 4.5,
+    exclude_indices: Sequence[int] | None = None,
+    ortho_buffer_A: float = 0.0,
     allo_buffer_A: float = 8.0,
     contact_cutoff_A: float = 8.0,
     burial_tol_frac: float = 0.15,
@@ -327,13 +329,13 @@ def negative_control_2a_matched_surface_patches(
     n_patch_draws: int | None = None,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Universal Negative Control 2A: Geometry-independent matched surface patches (§6.2, Protocol v3.3).
+    """Universal Negative Control 2A: Geometry-independent matched surface patches (§6.2, Protocol v3.4).
 
     Masks orthosteric residues directly (and ``ortho_buffer_A`` strictly around
     ``ortho_partner_coords`` when provided) plus an 8.0 Å Cα buffer around ``P_allo``
     for the 20-patch matched BFS bank.
 
-    Per Decision D1 (Protocol v3.3):
+    Per Decision D1 (Protocol v3.4):
     - Primary Mann-Whitney U p-value: calibrated residue-level ``mwu_p_greater`` /
       ``mwu_p_two_sided`` comparing ``P_allo`` against the 20-patch bank residue union.
       ``mwu_patch_p_greater`` / ``mwu_patch_p_two_sided`` are deprecated/diagnostic-only.
@@ -370,7 +372,7 @@ def negative_control_2a_matched_surface_patches(
     if allo_arr.size == 0:
         raise ValueError("allo_indices must be non-empty")
 
-    # Protocol v3.3 (H-20): Resolve per-site pocket sizes for multi-site targets so
+    # Protocol v3.4 (H-20): Resolve per-site pocket sizes for multi-site targets so
     # Control 2A never fuses symmetric subunit pockets into one giant super-patch, and
     # compute dist_to_ortho via minimum distance to any orthosteric residue rather than
     # collapsing onto the empty oligomer centroid.
@@ -408,27 +410,35 @@ def negative_control_2a_matched_surface_patches(
     allo_excl = min_dist_allo <= float(allo_buffer_A)
     allo_excl[allo_arr] = True
 
+    sec_excl = np.zeros(n, dtype=bool)
+    if exclude_indices is not None:
+        allo_set_idx = set(allo_arr.tolist())
+        for idx in exclude_indices:
+            ii = int(idx)
+            if 0 <= ii < n and ii not in allo_set_idx:
+                sec_excl[ii] = True
+
     if surface_mask is None:
         surf_mask = np.ones(n, dtype=bool)
     else:
         surf_mask = np.asarray(surface_mask, dtype=bool).ravel()
 
-    eligible_mask = surf_mask & (~ortho_excl) & (~allo_excl)
+    eligible_mask = surf_mask & (~ortho_excl) & (~allo_excl) & (~sec_excl)
     relaxation_log: list[str] = []
 
     if int(np.sum(eligible_mask)) < k:
         # Extreme geometry safeguard: drop surface filter first, keep exclusions.
         relaxation_log.append(
             f"eligible_surface={int(np.sum(eligible_mask))} < k={k}; "
-            "relaxed surface_mask while keeping ortho/allo buffers"
+            "relaxed surface_mask while keeping ortho/allo/secondary exclusions"
         )
-        eligible_mask = (~ortho_excl) & (~allo_excl)
+        eligible_mask = (~ortho_excl) & (~allo_excl) & (~sec_excl)
     if int(np.sum(eligible_mask)) < k:
         relaxation_log.append(
             f"eligible_after_buffers={int(np.sum(eligible_mask))} < k={k}; "
-            "relaxed buffers to direct exclusion of ortho and allo indices only"
+            "relaxed buffers to direct exclusion of ortho, allo, and secondary indices only"
         )
-        eligible_mask = np.ones(n, dtype=bool)
+        eligible_mask = (~sec_excl).copy()
         eligible_mask[ortho_arr] = False
         eligible_mask[allo_arr] = False
 
@@ -473,7 +483,7 @@ def negative_control_2a_matched_surface_patches(
         u = int(rng.integers(0, m_elig))
         _add_candidate(_grow_bfs_patch_random(u, effective_k, adj, sub_dmat, rng))
 
-    # Stepped tolerance relaxation schedule (Protocol v3.3 F-02):
+    # Stepped tolerance relaxation schedule (Protocol v3.4 F-02):
     # Preserve orthosteric-distance matching BEFORE relaxing burial or overlap.
     # Tuple: (level_name, burial_tol_frac, dist_tol_A, max_ji, min_bank_size).
     tol_schedule: list[tuple[str, float, float, float, int]] = [
@@ -610,7 +620,7 @@ def negative_control_2a_matched_surface_patches(
     mean_dist_gap_A = float(target_dist - bank_mean_dist_A)
     distance_matched_valid = bool(abs(mean_dist_gap_A) <= 3.0)
 
-    # Distance-Shell Residue Null (Protocol v3.3): exact zero-distance-bias residue-level Control 2A test.
+    # Distance-Shell Residue Null (Protocol v3.4): exact zero-distance-bias residue-level Control 2A test.
     # Compares P_allo directly against non-orthosteric eligible surface residues within target_dist +/- 3.0 A
     # (expanding to +/- 5.0 A only if < 20 residues, else all eligible surface).
     shell_3 = eligible_indices[np.abs(elig_dist - target_dist) <= 3.0]
@@ -655,8 +665,8 @@ def negative_control_2a_matched_surface_patches(
     )
 
     # 10,000-draw pool-inclusive surface score permutation null (Decision D1 = A, seed=seed+1000).
-    # Exchangeable pool = all non-orthosteric surface residues (including P_allo + eligible pool).
-    perm_pool_mask = (surf_mask & (~ortho_excl)) | eligible_mask
+    # Exchangeable pool = all non-orthosteric, non-secondary surface residues (including P_allo + eligible pool).
+    perm_pool_mask = ((surf_mask & (~ortho_excl)) | eligible_mask) & (~sec_excl)
     perm_pool_mask[allo_arr] = True
     perm_pool_indices = np.asarray(
         [i for i in canon_order if perm_pool_mask[i]],
@@ -684,39 +694,30 @@ def negative_control_2a_matched_surface_patches(
     z_score = float((obs_mean - null_mean) / null_sd) if null_sd > 1e-12 else 0.0
     p_emp = float((1 + int(np.sum(null_means >= obs_mean))) / (n_draws + 1))
 
-    # Contiguous surface-patch empirical permutation null (Protocol v3.3 F-H4 / F-RT-08 / H-20):
-    # On single-site targets, samples random contiguous BFS patches of size |P_allo|;
-    # on multi-site targets, grows one contiguous BFS patch of size len(site_m) per site
-    # seeded from the distance-matched shell (|d - target_dist| <= 5.0 A) rather than
-    # fusing symmetric sites into one giant super-patch.
+    # Contiguous surface-patch empirical permutation null (Protocol v3.4, Blind Spot #4):
+    # ALWAYS sample 1 contiguous BFS patch of representative single-site size per null draw,
+    # even on multi-site symmetric homo-oligomers (K >= 2). For symmetric SE(3)-invariant
+    # solvers, the K copies of the true site have correlation rho = 1.0, so obs_mean has the
+    # variance of 1 patch — NOT K independent patches (averaging K independent patches shrank
+    # patch_null_sd by sqrt(K), inflating patch_z_score up to 2.45x on hexamers).
     n_patch_null_draws = (
         max(1, min(int(n_draws), 2000)) if n_patch_draws is None else max(1, int(n_patch_draws))
     )
     pool_adj, pool_dmat = _build_surface_adjacency(perm_pool_indices, dmat, contact_cutoff_A)
     pool_dists = dist_to_ortho[perm_pool_indices]
-    max_single_site_k = min(max(site_sizes), m_pool)
+    single_site_k = min(k, m_pool)
     shell_seed_local = np.flatnonzero(np.abs(pool_dists - target_dist) <= 5.0)
-    if shell_seed_local.size < max(20, max_single_site_k):
+    if shell_seed_local.size < max(20, single_site_k):
         shell_seed_local = np.arange(m_pool, dtype=int)
     patch_rng = np.random.default_rng(seed + 2000)
     patch_null_means = np.empty(n_patch_null_draws, dtype=float)
-    if max_single_site_k >= m_pool:
+    if single_site_k >= m_pool:
         patch_null_means[:] = float(np.mean(pool_scores))
-    elif len(site_sizes) == 1:
-        single_k = min(site_sizes[0], m_pool)
+    else:
         for draw_idx in range(n_patch_null_draws):
             u_seed = int(shell_seed_local[int(patch_rng.integers(0, shell_seed_local.size))])
-            local_patch = _grow_bfs_patch_random(u_seed, single_k, pool_adj, pool_dmat, patch_rng)
+            local_patch = _grow_bfs_patch_random(u_seed, single_site_k, pool_adj, pool_dmat, patch_rng)
             patch_null_means[draw_idx] = float(np.mean(pool_scores[local_patch]))
-    else:
-        clamped_site_sizes = [min(s_m, m_pool) for s_m in site_sizes]
-        for draw_idx in range(n_patch_null_draws):
-            draw_scores: list[np.ndarray] = []
-            for s_m in clamped_site_sizes:
-                u_seed = int(shell_seed_local[int(patch_rng.integers(0, shell_seed_local.size))])
-                local_patch = _grow_bfs_patch_random(u_seed, s_m, pool_adj, pool_dmat, patch_rng)
-                draw_scores.append(pool_scores[local_patch])
-            patch_null_means[draw_idx] = float(np.mean(np.concatenate(draw_scores)))
 
     patch_null_mean = float(np.mean(patch_null_means))
     patch_null_sd = float(np.std(patch_null_means, ddof=1)) if n_patch_null_draws > 1 else 0.0
@@ -764,6 +765,9 @@ def negative_control_2a_matched_surface_patches(
         "n_perm_pool_residues": int(m_pool),
         "patch_size": int(effective_k),
         "site_sizes": list(site_sizes),
+        "n_allosteric_sites": len(site_sizes),
+        "patch_null_strategy": "single_patch_symmetry_preserving",
+        "n_secondary_excluded": int(np.sum(sec_excl)),
         "target_burial": target_burial,
         "target_dist_to_ortho_A": target_dist,
         "target_dist_A": target_dist,
@@ -1169,7 +1173,7 @@ def null_n3_chemical_label_permutation(
     *,
     return_metadata: bool = False,
 ) -> list[np.ndarray] | dict[str, Any]:
-    """Null N3: Chemical-label ε_ij permutation across non-covalent edges (§6.2B; optional_diagnostic in Protocol v3.3).
+    """Null N3: Chemical-label ε_ij permutation across non-covalent edges (§6.2B; optional_diagnostic in Protocol v3.4).
 
     Keeps the contact graph and covalent backbone fixed while permuting
     non-covalent interaction energies ``ε_ij`` across non-covalent edges.

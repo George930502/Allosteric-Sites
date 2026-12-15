@@ -32,6 +32,7 @@ from allostery.classical._shared import (
     biophys_python_path,
     build_pdb_residue_lookup,
     canonicalize_se3_structure,
+    resolve_solver_timeout_sec,
     resolve_tool,
     write_cleaned_pdb,
 )
@@ -115,7 +116,7 @@ def run_fpocket_on_pdb(
     n_residues: int,
     *,
     fpocket_bin: Path | None = None,
-    timeout_sec: float = 900.0,
+    timeout_sec: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """Run MIT ``fpocket`` with default parameters on ``pdb_path`` and parse residue scores."""
     exe = fpocket_bin if fpocket_bin is not None else resolve_tool("fpocket")
@@ -124,7 +125,8 @@ def run_fpocket_on_pdb(
         cwd=str(pdb_path.parent),
         capture_output=True,
         text=True,
-        timeout=timeout_sec,
+        timeout=resolve_solver_timeout_sec(timeout_sec),
+        start_new_session=True,
         check=False,
     )
     if proc.returncode != 0:
@@ -248,10 +250,10 @@ class FPocketVolumeSolver:
         self,
         *,
         fpocket_bin: Path | None = None,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self._fpocket_bin = fpocket_bin
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="fpocket_volume",
             family="geometry_pockets",
@@ -304,7 +306,8 @@ class FPocketVolumeSolver:
                 cwd=str(pdb_path.parent),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=resolve_solver_timeout_sec(self._timeout_sec),
+                start_new_session=True,
                 check=False,
             )
             if proc.returncode != 0:
@@ -333,10 +336,10 @@ class GHECOMSolver:
         self,
         *,
         ghecom_bin: Path | None = None,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self._ghecom_bin = ghecom_bin
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="ghecom",
             family="geometry_pockets",
@@ -394,7 +397,8 @@ class GHECOMSolver:
                 cwd=str(tmp),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=resolve_solver_timeout_sec(self._timeout_sec),
+                start_new_session=True,
                 check=False,
             )
             if not res_out.exists() or res_out.stat().st_size == 0:
@@ -607,10 +611,10 @@ class PyKVFinderSolver:
         self,
         *,
         biophys_python: Path | None = None,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self._biophys_python = biophys_python
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="pykvfinder",
             family="geometry_pockets",
@@ -672,7 +676,8 @@ class PyKVFinderSolver:
                 cwd=str(tmp),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=resolve_solver_timeout_sec(self._timeout_sec),
+                start_new_session=True,
                 check=False,
             )
             if proc.returncode != 0 or not out_json.exists():
@@ -708,12 +713,12 @@ class AutoSiteSolver:
         prepare_receptor_bin: Path | None = None,
         autosite_bin: Path | None = None,
         contact_cutoff_A: float = 4.5,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self._prepare_receptor_bin = prepare_receptor_bin
         self._autosite_bin = autosite_bin
         self._contact_cutoff_A = float(contact_cutoff_A)
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="autosite",
             family="affinity_grid_pockets",
@@ -771,12 +776,14 @@ class AutoSiteSolver:
             as_out.mkdir(parents=True, exist_ok=True)
             write_cleaned_pdb(canon, pdb_path)
 
+            effective_timeout = resolve_solver_timeout_sec(self._timeout_sec)
             p1 = subprocess.run(
                 [str(prep_exe), "-r", pdb_path.name, "-o", pdbqt_path.name, "-A", "hydrogens"],
                 cwd=str(tmp),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=effective_timeout,
+                start_new_session=True,
                 check=False,
             )
             if p1.returncode != 0 or not pdbqt_path.exists() or pdbqt_path.stat().st_size == 0:
@@ -790,7 +797,8 @@ class AutoSiteSolver:
                 cwd=str(tmp),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=effective_timeout,
+                start_new_session=True,
                 check=False,
             )
             if p2.returncode != 0:

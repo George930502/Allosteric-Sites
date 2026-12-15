@@ -1,6 +1,6 @@
 """Scientific-neutral evaluation and comparison harness for allosteric site discovery."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from evalpipe.contract import (
     AllostericSolver,
@@ -23,6 +23,8 @@ from evalpipe.hygiene import (
     classify_resolution_tier,
     compute_preprocessing_covariates,
     compute_rsasa,
+    degrade_structure_to_r2,
+    downgrade_structure_to_r2_synthetic,
     downgrade_structure_to_r3_synthetic,
     evaluate_b_factor_validity,
     extract_partner_contacts,
@@ -67,6 +69,8 @@ __all__ = [
     "classify_resolution_tier",
     "compute_preprocessing_covariates",
     "compute_rsasa",
+    "degrade_structure_to_r2",
+    "downgrade_structure_to_r2_synthetic",
     "downgrade_structure_to_r3_synthetic",
     "evaluate_b_factor_validity",
     "extract_partner_contacts",

@@ -202,6 +202,18 @@ class AllostericSolver(Protocol):
         ...
 
 
+TargetFailureStatus = Literal[
+    "failed_stall",
+    "failed_compute_ceiling",
+    "failed_crash",
+    "failed_degenerate",
+    "failed",
+    "timeout",
+    "failed_timeout",
+    "failed_error",
+]
+
+
 class TargetEvalRecord(BaseModel):
     """Per-target evaluation record under fixed-denominator accounting."""
 
@@ -213,7 +225,18 @@ class TargetEvalRecord(BaseModel):
     resolution_tier: str
     b_factor_valid: bool
     n_residues: int
-    status: Literal["ok", "failed", "timeout", "failed_degenerate", "blind_predicted"]
+    status: Literal[
+        "ok",
+        "failed_stall",
+        "failed_compute_ceiling",
+        "failed_crash",
+        "failed_degenerate",
+        "failed",
+        "timeout",
+        "failed_timeout",
+        "failed_error",
+        "blind_predicted",
+    ]
     error_message: str | None = None
     runtime_sec: float = 0.0
     pr_auc: float | None = None
@@ -227,6 +250,11 @@ class TargetEvalRecord(BaseModel):
     top1_any_overlap: bool | None = None
     top3_any_overlap: bool | None = None
     top5_any_overlap: bool | None = None
+    oracle_ceiling_max_ji: float | None = None
+    symmetry_collapsed_max_ji_top5: float | None = None
+    symmetry_collapsed_top5_hit: bool | None = None
+    native_pocket_max_ji_top5: float | None = None
+    native_pocket_top5_hit: bool | None = None
     dca_min: float | None = None
     dcc_min: float | None = None
     dca_hit_4a: bool | None = None
@@ -245,7 +273,7 @@ class TargetEvalRecord(BaseModel):
 class EvaluationRunReport(BaseModel):
     """Complete provenance-locked evaluation report for a single solver on a tier."""
 
-    harness_version: str = "0.4.0"
+    harness_version: str = "0.5.0"
     timestamp_utc: str
     git_commit_sha: str
     git_dirty: bool = False
@@ -253,7 +281,8 @@ class EvaluationRunReport(BaseModel):
     eval_mode: Literal["fast", "full"]
     beta: float = 0.5
     seed: int = 42
-    timeout_sec: float = 900.0
+    timeout_sec: float = 7200.0
+    stall_timeout_sec: float = 300.0
     manifest_sha256: str
     manifest_hashes: dict[str, str] = Field(default_factory=dict)
     solver_spec: str = ""
@@ -276,6 +305,8 @@ class PairwiseComparisonResult(BaseModel):
     candidate_name: str
     baseline_track: str
     candidate_track: str
+    baseline_uses_orthosteric_seed: bool = False
+    candidate_uses_orthosteric_seed: bool = False
     baseline_taxonomy_group: str = ""
     candidate_taxonomy_group: str = ""
     baseline_hybrid_subtype: HybridSubtype | None = None
@@ -313,6 +344,7 @@ class PairwiseComparisonResult(BaseModel):
         "SUPERIOR",
         "NOT_SUPERIOR",
         "CROSS_TRACK_UNCOMPARABLE",
+        "SEED_REGIME_UNCOMPARABLE",
     ]
     stratum_summary: dict[str, dict[str, Any]] = Field(default_factory=dict)
     covariate_summary: dict[str, dict[str, Any]] = Field(default_factory=dict)
@@ -322,7 +354,7 @@ class PairwiseComparisonResult(BaseModel):
 class ComparisonReport(BaseModel):
     """Multi-solver paired leaderboard and neutral superiority comparison report."""
 
-    harness_version: str = "0.4.0"
+    harness_version: str = "0.5.0"
     timestamp_utc: str
     tier: str
     eval_mode: str
@@ -343,10 +375,22 @@ class SpecificityTargetRecord(BaseModel):
     tier: str
     n_residues: int
     n_surface_eligible: int
-    status: Literal["ok", "failed", "timeout", "failed_degenerate"]
+    status: Literal[
+        "ok",
+        "failed_stall",
+        "failed_compute_ceiling",
+        "failed_crash",
+        "failed_degenerate",
+        "failed",
+        "timeout",
+        "failed_timeout",
+        "failed_error",
+    ]
     error_message: str | None = None
+    runtime_sec: float = 0.0
     top1_score: float = 0.0
     z_spatial: float = 0.0
+    z_spatial_size_residualized: float | None = None
     perm_mean: float = 0.0
     perm_sd: float = 0.0
     n_spatial_permutations: int = 50
@@ -355,9 +399,9 @@ class SpecificityTargetRecord(BaseModel):
 
 
 class SpecificityReport(BaseModel):
-    """Size-invariant, seed-honest specificity report on tier1_dev + aux_rigid_negatives (Protocol v3.3, H-02)."""
+    """Size-invariant, seed-honest specificity report on tier1_dev + aux_rigid_negatives (Protocol v3.4, H-02)."""
 
-    harness_version: str = "0.4.0"
+    harness_version: str = "0.5.0"
     timestamp_utc: str
     git_commit_sha: str
     git_dirty: bool = False
@@ -367,6 +411,8 @@ class SpecificityReport(BaseModel):
     negative_manifest_sha256: str
     beta: float = 0.5
     seed: int = 42
+    timeout_sec: float = 7200.0
+    stall_timeout_sec: float = 300.0
     n_spatial_permutations: int = 50
     solver_spec: str = ""
     solver_sha256: str = ""
@@ -379,13 +425,19 @@ class SpecificityReport(BaseModel):
     n_negative_failed: int = 0
     z_spatial_sep_auroc: float | None = None
     size_residualized_sep_auroc: float | None = None
+    raw_top1_size_residualized_sep_auroc: float | None = None
     raw_top1_sep_auroc_confounded_diagnostic: float | None = None
     adaptive_z_threshold: float | None = None
     adaptive_threshold_source: str | None = None
     adaptive_far: float | None = None
     n_false_alarms: int | None = None
+    adaptive_z_resid_threshold: float | None = None
+    adaptive_far_size_residualized: float | None = None
+    n_false_alarms_size_residualized: int | None = None
     size_ols_slope_log_nsurf: float | None = None
     size_ols_r_squared: float | None = None
+    z_spatial_size_ols_slope_log_nsurf: float | None = None
+    z_spatial_size_ols_r_squared: float | None = None
     positive_records: list[SpecificityTargetRecord] = Field(default_factory=list)
     negative_records: list[SpecificityTargetRecord] = Field(default_factory=list)
     pseudo_seed_diagnostic: dict[str, Any] | None = None

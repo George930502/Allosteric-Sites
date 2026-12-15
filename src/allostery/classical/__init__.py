@@ -1,12 +1,11 @@
 """Pure Classical Physics allosteric solvers and canonical registry.
 
-Exports 26 active pure-classical baselines (20 standard solvers + 6 distance-detrended
-companions; 11 Track A fixed-graph solvers + 15 Track B-Physics custom-representation
+Exports 25 active pure-classical baselines (19 standard solvers + 6 distance-detrended
+companions; 11 Track A fixed-graph solvers + 14 Track B-Physics custom-representation
 solvers) organized into 4 semantic physics modules:
 - ``graph_diffusion``: Kirchhoff, Markov, Bond-to-Bond, and RIN graph-theoretic solvers.
-- ``elastic_networks``: GNM/ANM PRS, ESSA, SBSMMA, EnCoM (NRGTEN), Analytical GNM
-  Transfer Entropy (Info-GNM-RST), and ``Bio3DNMACNASolver`` (reclassified to
-  ``hybrid`` ``H-CC`` under Policy D2 / M1-D5; registered in ``allostery.hybrid``).
+- ``elastic_networks``: GNM/ANM PRS, ESSA, SBSMMA, and Analytical GNM Transfer Entropy
+  (Info-GNM-RST).
 - ``percolation_rigidity``: Ohm percolation, AWSEM Frustratometer, and ProFlex pebble-game rigidity.
 - ``cavity_geometry``: FPocket Volume (pure zero-ML Voronoi convex hull), GHECOM, pyKVFinder,
   and AutoSite cavity/affinity-grid solvers.
@@ -21,8 +20,6 @@ from allostery.classical.cavity_geometry import (
     PyKVFinderSolver,
 )
 from allostery.classical.elastic_networks import (
-    Bio3DNMACNASolver,
-    EnCoMSolver,
     ENMPRSANMDetrendedSolver,
     ENMPRSANMSolver,
     ENMPRSTrackADetrendedSolver,
@@ -64,8 +61,7 @@ CLASSICAL_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
     "enm_prs_track_a_detrended": ENMPRSTrackADetrendedSolver,
     "essa_track_a": ESSATrackASolver,
     "rin_betweenness": RINBetweennessSolver,
-    # Track B-Physics (13 standard + 2 detrended; pure zero-ML classical only;
-    # bio3d_nma_cna moved to allostery.hybrid H-CC [M1-D5])
+    # Track B-Physics (12 standard + 2 detrended; pure published-formula classical only)
     "bond_to_bond_bagpype": BondToBondBagPypeSolver,
     "enm_prs_anm": ENMPRSANMSolver,
     "enm_prs_anm_detrended": ENMPRSANMDetrendedSolver,
@@ -76,7 +72,6 @@ CLASSICAL_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
     "frustratometer_awsem": FrustratometerSolver,
     "fpocket_volume": FPocketVolumeSolver,
     "ghecom": GHECOMSolver,
-    "encom_nrgten": EnCoMSolver,
     "pykvfinder": PyKVFinderSolver,
     "autosite": AutoSiteSolver,
     "proflex_rigidity": ProFlexRigiditySolver,
@@ -108,7 +103,6 @@ CLASSICAL_TRACK_B_SOLVERS: tuple[str, ...] = (
     "frustratometer_awsem",
     "fpocket_volume",
     "ghecom",
-    "encom_nrgten",
     "pykvfinder",
     "autosite",
     "proflex_rigidity",
@@ -124,7 +118,7 @@ CLASSICAL_STANDARD_SOLVERS: tuple[str, ...] = (
     "enm_prs_track_a",
     "essa_track_a",
     "rin_betweenness",
-    # Track B-Physics standard (13)
+    # Track B-Physics standard (12)
     "bond_to_bond_bagpype",
     "enm_prs_anm",
     "essa_prody",
@@ -133,7 +127,6 @@ CLASSICAL_STANDARD_SOLVERS: tuple[str, ...] = (
     "frustratometer_awsem",
     "fpocket_volume",
     "ghecom",
-    "encom_nrgten",
     "pykvfinder",
     "autosite",
     "proflex_rigidity",
@@ -156,7 +149,6 @@ __all__ = [
     "CLASSICAL_TRACK_A_SOLVERS",
     "CLASSICAL_TRACK_B_SOLVERS",
     "AutoSiteSolver",
-    "Bio3DNMACNASolver",
     "BondToBondBagPypeSolver",
     "BondToBondTrackADetrendedSolver",
     "BondToBondTrackASolver",
@@ -166,7 +158,6 @@ __all__ = [
     "ENMPRSTrackASolver",
     "ESSAProDySolver",
     "ESSATrackASolver",
-    "EnCoMSolver",
     "FPocketVolumeSolver",
     "FrustratometerSolver",
     "GHECOMSolver",

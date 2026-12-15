@@ -37,6 +37,7 @@ from allostery._learned_shared import (
     get_model_checkpoint_sha256,
     ml_cache_env,
     ml_tool_path,
+    resolve_solver_timeout_sec,
     resolve_tool,
     write_cleaned_pdb,
 )
@@ -54,15 +55,22 @@ def parse_fpocket_pocket_scores(
     residue_map: Sequence[dict[str, Any]],
     n_residues: int,
 ) -> tuple[np.ndarray, int]:
-    """Parse ``HEADER 0 - Pocket Score`` (Le Guilloux 2009 PLS) from fpocket 4.x output."""
-    scores = np.zeros(n_residues, dtype=np.float64)
+    """Parse ``HEADER 0 - Pocket Score`` (Le Guilloux 2009 PLS) from fpocket 4.x output.
+
+    Negative-PLS sentinel convention: FPocket 4.x ``HEADER 0`` linear PLS pocket scores
+    can be negative. When any detected pocket has ``p_score <= 0.0``, non-pocket
+    background residues are assigned ``min(pocket_scores) - 1.0`` (strictly below every
+    detected cavity, preserving the full monotone pocket ranking without clipping negative
+    pockets into the background); when all detected pockets are strictly positive,
+    non-pocket background remains ``0.0``.
+    """
     pockets_dir = out_dir / "pockets"
     if not pockets_dir.exists():
-        return scores, 0
+        return np.zeros(n_residues, dtype=np.float64), 0
 
     lookup = build_pdb_residue_lookup(residue_map)
     pocket_files = sorted(pockets_dir.glob("pocket*_atm.pdb"))
-    n_pockets = 0
+    parsed_pockets: list[tuple[float, set[int]]] = []
     for pfile in pocket_files:
         text = pfile.read_text(encoding="utf-8", errors="ignore")
         m = _FPOCKET_SCORE_RE.search(text)
@@ -71,7 +79,7 @@ def parse_fpocket_pocket_scores(
         p_score = float(m.group(1))
         if not math.isfinite(p_score):
             continue
-        n_pockets += 1
+        seen_indices: set[int] = set()
         for line in text.splitlines():
             if not line.startswith("ATOM  ") or len(line) < 27:
                 continue
@@ -85,8 +93,23 @@ def parse_fpocket_pocket_scores(
             orig_idx = lookup.get((ch, rn, ic))
             if orig_idx is None:
                 orig_idx = lookup.get((ch, rn, ""))
-            if orig_idx is not None and p_score > scores[orig_idx]:
+            if orig_idx is not None:
+                seen_indices.add(orig_idx)
+        parsed_pockets.append((p_score, seen_indices))
+
+    n_pockets = len(parsed_pockets)
+    if n_pockets == 0:
+        return np.zeros(n_residues, dtype=np.float64), 0
+
+    min_pocket_score = min(ps for ps, _ in parsed_pockets)
+    background_sentinel = (min_pocket_score - 1.0) if min_pocket_score <= 0.0 else 0.0
+    scores = np.full(n_residues, background_sentinel, dtype=np.float64)
+    has_pocket = np.zeros(n_residues, dtype=bool)
+    for p_score, seen_indices in parsed_pockets:
+        for orig_idx in seen_indices:
+            if not has_pocket[orig_idx] or p_score > scores[orig_idx]:
                 scores[orig_idx] = p_score
+                has_pocket[orig_idx] = True
     return scores, n_pockets
 
 
@@ -213,11 +236,11 @@ class FPocketPocketScoreSolver:
         self,
         *,
         fpocket_bin: Path | None = None,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
         canonicalize: bool = True,
     ) -> None:
         self._fpocket_bin = fpocket_bin
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self._canonicalize = bool(canonicalize)
         self.metadata = SolverMetadata(
             solver_name="fpocket",
@@ -237,7 +260,7 @@ class FPocketPocketScoreSolver:
                 "tool": "fpocket",
                 "score_field": "HEADER 0 - Pocket Score (Le Guilloux et al. 2009 supervised PLS)",
                 "score_aggregation": "max_pocket_score",
-                "leakage_audit_note": "UNDISCLOSED_SPLIT: uses transparent temporal post-2010 deposition proxy (14/25 v1.1 tier1_dev targets whose apo & holo PDBs were deposited > 2010-12-31).",
+                "leakage_audit_note": "UNDISCLOSED_SPLIT: uses transparent temporal post-2010 deposition proxy (11/25 v1.2 tier1_dev targets whose apo & holo PDBs were deposited > 2010-12-31).",
                 "canonicalized_for_se3": self._canonicalize,
                 "checkpoint_sha256": get_model_checkpoint_sha256("fpocket_drug_score"),
                 "r3_compatible": False,
@@ -274,7 +297,8 @@ class FPocketPocketScoreSolver:
                 env=ml_cache_env(),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=resolve_solver_timeout_sec(self._timeout_sec),
+                start_new_session=True,
                 check=False,
             )
             if proc.returncode != 0:
@@ -303,11 +327,11 @@ class FPocketDrugScoreSolver:
         self,
         *,
         fpocket_bin: Path | None = None,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
         canonicalize: bool = True,
     ) -> None:
         self._fpocket_bin = fpocket_bin
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self._canonicalize = bool(canonicalize)
         self.metadata = SolverMetadata(
             solver_name="fpocket_drug_score",
@@ -327,7 +351,7 @@ class FPocketDrugScoreSolver:
                 "tool": "fpocket",
                 "score_field": "HEADER 1 - Drug Score (Schmidtke & Barril 2010 GLM/logistic druggability)",
                 "score_aggregation": "max_druggability_score",
-                "leakage_audit_note": "UNDISCLOSED_SPLIT: uses transparent temporal post-2010 deposition proxy (14/25 v1.1 tier1_dev targets whose apo & holo PDBs were deposited > 2010-12-31).",
+                "leakage_audit_note": "UNDISCLOSED_SPLIT: uses transparent temporal post-2010 deposition proxy (11/25 v1.2 tier1_dev targets whose apo & holo PDBs were deposited > 2010-12-31).",
                 "canonicalized_for_se3": self._canonicalize,
                 "raw_native_se3_drift": {"1BTL": 0.1294, "3CHY": 0.0236},
                 "checkpoint_sha256": get_model_checkpoint_sha256("fpocket_drug_score"),
@@ -365,7 +389,8 @@ class FPocketDrugScoreSolver:
                 env=ml_cache_env(),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=resolve_solver_timeout_sec(self._timeout_sec),
+                start_new_session=True,
                 check=False,
             )
             if proc.returncode != 0:
@@ -395,12 +420,12 @@ class P2RankSolver:
         *,
         prank_bin: Path | None = None,
         java_home: Path | None = None,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
         canonicalize: bool = True,
     ) -> None:
         self._prank_bin = prank_bin
         self._java_home = java_home
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self._canonicalize = bool(canonicalize)
         self.metadata = SolverMetadata(
             solver_name="p2rank",
@@ -411,7 +436,7 @@ class P2RankSolver:
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
-            training_source="Crystal_Holo_PDBbind_Coach",
+            training_source="Crystal_Holo_CHEN11",
             leakage_clean_targets=get_leakage_clean_targets("p2rank"),
             r3_policy="unsupported",
             uses_se3_canonicalization=self._canonicalize,
@@ -484,7 +509,8 @@ class P2RankSolver:
                 env=base_env,
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=resolve_solver_timeout_sec(self._timeout_sec),
+                start_new_session=True,
                 check=False,
             )
             if proc.returncode != 0:

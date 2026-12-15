@@ -1,4 +1,4 @@
-"""Reference Template Solver for the Allosteric-Sites Plug-In Sandbox (evalpipe 0.4.0 / Protocol v3.3).
+"""Reference Template Solver for the Allosteric-Sites Plug-In Sandbox (evalpipe 0.5.0 / Protocol v3.4).
 
 Copy this template (or run ``uv run evalpipe init-solver <name> --track A|B``)
 into ``submissions/<your_method>/solver.py`` and implement ``solve()``.

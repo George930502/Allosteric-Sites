@@ -132,9 +132,9 @@ def test_deep_learning_registry_completeness() -> None:
     ("cls", "expected_name", "expected_source", "expected_r3", "expected_r3_policy"),
     [
         (PocketMinerSolver, "pocketminer", "MD_Trajectory_Labels", False, "unsupported"),
-        (PeSToSolver, "pesto", "Crystal_Holo_PDBbind_Coach", False, "unsupported"),
-        (GrASPSolver, "grasp", "Crystal_Holo_PDBbind_Coach", False, "unsupported"),
-        (VNEGNNSolver, "vn_egnn", "Crystal_Holo_PDBbind_Coach", True, "native_ca"),
+        (PeSToSolver, "pesto", "BioLiP_PDB_114k", False, "unsupported"),
+        (GrASPSolver, "grasp", "Crystal_Holo_scPDB2017", False, "unsupported"),
+        (VNEGNNSolver, "vn_egnn", "Crystal_Holo_scPDB2017", True, "native_ca"),
         (UniSite3DSolver, "unisite_3d", "UniSite_DS_UniProt_CrossStructure", False, "unsupported"),
     ],
 )
@@ -158,6 +158,9 @@ def test_geometric_gnn_solver_metadata_contract(
     assert meta.training_source == expected_source
     assert meta.r3_policy == expected_r3_policy
     assert meta.hyperparameters["R3_ca_compatible"] is expected_r3
+    assert "checkpoint_sha256" in meta.hyperparameters
+    assert isinstance(meta.hyperparameters["checkpoint_sha256"], dict)
+    assert len(meta.hyperparameters["checkpoint_sha256"]) >= 1
 
 
 def test_pocketminer_backbone_tensors_units_and_r3_fallback() -> None:
@@ -228,6 +231,48 @@ def test_group_chains_for_vnegnn_multichain() -> None:
     assert chains[1][0] == "B" and chains[1][1] == "LD"
     assert ca_coords.shape == (5, 3)
     assert order == [0, 1, 2, 3, 4]
+
+
+def test_vnegnn_raw_seg_logits_no_float32_sigmoid_underflow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression test: extreme negative DiceLoss seg_logits must NOT underflow to 0.0."""
+    import subprocess
+
+    from allostery.dl import geometric_gnn as ggnn
+
+    # Verify worker script emits raw seg_logits without float32 torch.sigmoid underflow
+    assert "torch.sigmoid(seg_logits" not in ggnn._VNEGNN_WORKER_SCRIPT
+
+    struct = _make_synthetic_structure(r3_ca_only=False)
+    graph = build_structural_graph(struct)
+    extreme_logits = np.array([-450.0, -200.0, 10.0], dtype=np.float64)
+
+    def _fake_run_script(
+        python_exe: object,
+        script_source: str,
+        tmpdir: object,
+        *,
+        env: object,
+        timeout: float | None = None,
+        label: str,
+    ) -> subprocess.CompletedProcess[str]:
+        del python_exe, script_source, env, timeout, label
+        np.savez(
+            REPO_ROOT / str(tmpdir) / "vnegnn_out.npz",
+            seg_logits=extreme_logits,
+            seg_probs=extreme_logits,
+            vn_conf=np.full(8, 0.5, dtype=np.float64),
+        )
+        return subprocess.CompletedProcess(["python"], 0, "", "")
+
+    monkeypatch.setattr(ggnn, "_run_subprocess_script", _fake_run_script)
+    out = VNEGNNSolver().solve(struct, graph, [], seed=42)
+    scores = np.asarray(out.residue_scores, dtype=np.float64)
+    assert scores.tolist() == pytest.approx([-450.0, -200.0, 10.0])
+    assert scores[0] != 0.0 and scores[1] != 0.0
+    assert scores[0] < scores[1] < scores[2]
+    assert float(np.ptp(scores)) > 400.0
 
 
 def test_all_atom_solvers_reject_r3_cleanly_offline() -> None:

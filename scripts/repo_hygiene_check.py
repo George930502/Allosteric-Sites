@@ -1,4 +1,4 @@
-"""Automated Repository Hygiene Gatekeeper (evalpipe 0.4.0 / Protocol v3.3 / v1.1).
+"""Automated Repository Hygiene Gatekeeper (evalpipe 0.5.0 / Protocol v3.4 / v1.2).
 
 Enforces six non-negotiable repository invariants in CI:
   (a) AST one-way import isolation:
@@ -29,7 +29,9 @@ Enforces six non-negotiable repository invariants in CI:
         cross_paradigm_tier1_, allostery.hybrid.cross_paradigm, conformational_modes,
         binding_leverage_stress, CoVibAllAtomZigZagFPocketSolver,
         COVIBPaperFaithfulSolver, covib_allatom_zigzag_fpocket,
-        QUARANTINED_CROSS_PARADIGM, evalpipe 0.3.0, Protocol v3.2) outside the
+        QUARANTINED_CROSS_PARADIGM, evalpipe 0.3.0, Protocol v3.2, and retired
+        pre-v0.6.0 identifiers: bio3d_nma_cna, Bio3DNMACNASolver, encom_nrgten,
+        EnCoMNRGTENSolver, evalpipe 0.4.0, Protocol v3.3) outside the
         explicit historical whitelist
   (f) Canonical bibliography sanity:
       - docs/references.bib exists, is non-empty, contains at least one BibTeX @entry,
@@ -238,16 +240,32 @@ STALE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         ),
     ),
     (
-        "removed 'QUARANTINED_CROSS_PARADIGM' verdict reference (hybrid is promoted symmetrically in Protocol v3.3)",
+        "removed 'QUARANTINED_CROSS_PARADIGM' verdict reference (hybrid is promoted symmetrically in Protocol v3.4)",
         re.compile(r"QUARANTINED_CROSS_PARADIGM"),
     ),
     (
-        "stale 'evalpipe 0.3.0' reference (current harness is evalpipe 0.4.0)",
+        "stale 'evalpipe 0.3.0' reference (current harness is evalpipe 0.5.0)",
         re.compile(r"evalpipe\s+0\.3\.0", re.IGNORECASE),
     ),
     (
-        "stale 'Protocol v3.2' reference (current protocol is Protocol v3.3)",
+        "stale 'Protocol v3.2' reference (current protocol is Protocol v3.4)",
         re.compile(r"Protocol\s+v3\.2", re.IGNORECASE),
+    ),
+    (
+        "retired 'bio3d_nma_cna' / 'Bio3DNMACNASolver' reference (Option C retirement logged in NR-007)",
+        re.compile(r"bio3d_nma_cna|Bio3DNMACNASolver", re.IGNORECASE),
+    ),
+    (
+        "retired 'encom_nrgten' / 'EnCoMNRGTENSolver' reference (Option C retirement logged in NR-007)",
+        re.compile(r"encom_nrgten|EnCoMNRGTENSolver", re.IGNORECASE),
+    ),
+    (
+        "stale 'evalpipe 0.4.0' reference (current harness is evalpipe 0.5.0)",
+        re.compile(r"evalpipe\s+0\.4\.0", re.IGNORECASE),
+    ),
+    (
+        "stale 'Protocol v3.3' reference (current protocol is Protocol v3.4)",
+        re.compile(r"Protocol\s+v3\.3", re.IGNORECASE),
     ),
 ]
 
@@ -471,7 +489,12 @@ def check_stale_references(candidate_files: list[str], root: Path = ROOT) -> lis
         except UnicodeDecodeError:
             continue
         for lineno, line in enumerate(text.splitlines(), start=1):
+            is_negative_test_assertion = rel.startswith("tests/") and bool(
+                re.search(r"^\s*assert\s+.*\bnot\s+in\b", line)
+            )
             for label, pattern in STALE_PATTERNS:
+                if is_negative_test_assertion and label.startswith("retired '"):
+                    continue
                 if pattern.search(line):
                     violations.append(f"[STALE] {rel}:{lineno}: {label}")
     return violations

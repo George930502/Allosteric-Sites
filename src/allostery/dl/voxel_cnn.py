@@ -32,9 +32,11 @@ import numpy as np
 from allostery._learned_shared import (
     canonicalize_se3_structure,
     get_leakage_clean_targets,
+    get_model_checkpoint_sha256,
     ml_cache_env,
     ml_env_python,
     ml_tool_path,
+    resolve_solver_timeout_sec,
     write_cleaned_pdb,
 )
 from allostery.interface import AllostericSolver, SolverMetadata, SolverOutput
@@ -185,7 +187,7 @@ def _run_voxel_cnn_pipeline(
     *,
     model_path: Path,
     canonicalize_se3: bool,
-    timeout_sec: float,
+    timeout_sec: float | None = None,
     label: str,
 ) -> np.ndarray:
     """Run OpenBabel 18-ch featurization (ml_torch) + TF2 3D-CNN forward pass (ml_tf2)."""
@@ -218,6 +220,7 @@ def _run_voxel_cnn_pipeline(
         )
 
         # Stage 1: OpenBabel 18-channel featurization in ml_torch
+        effective_timeout = resolve_solver_timeout_sec(timeout_sec)
         feat_script = tmpdir / "_featurize.py"
         feat_script.write_text(_FEATURIZE_WORKER_SCRIPT, encoding="utf-8")
         p1 = subprocess.run(
@@ -226,7 +229,8 @@ def _run_voxel_cnn_pipeline(
             env=ml_cache_env(),
             capture_output=True,
             text=True,
-            timeout=timeout_sec,
+            timeout=effective_timeout,
+            start_new_session=True,
             check=False,
         )
         if p1.returncode != 0:
@@ -244,7 +248,8 @@ def _run_voxel_cnn_pipeline(
             env=ml_cache_env(),
             capture_output=True,
             text=True,
-            timeout=timeout_sec,
+            timeout=effective_timeout,
+            start_new_session=True,
             check=False,
         )
         if p2.returncode != 0:
@@ -267,11 +272,11 @@ class KalasantySolver(AllostericSolver):
         self,
         *,
         canonicalize_se3: bool = True,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
         raw_native_se3_drift: float = 0.907011,
     ) -> None:
         self.canonicalize_se3 = bool(canonicalize_se3)
-        self.timeout_sec = float(timeout_sec)
+        self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="kalasanty",
             family="voxel_cnn",
@@ -294,6 +299,7 @@ class KalasantySolver(AllostericSolver):
                 "grid_resolution_A": VOXEL_GRID_RESOLUTION,
                 "residue_projection_radius_A": VOXEL_RESIDUE_RADIUS_A,
                 "canonicalize_se3": self.canonicalize_se3,
+                "checkpoint_sha256": get_model_checkpoint_sha256("kalasanty"),
                 "R3_ca_compatible": False,
             },
             version="0.1.0",
@@ -342,11 +348,11 @@ class PUResNetSolver(AllostericSolver):
         self,
         *,
         canonicalize_se3: bool = True,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
         raw_native_se3_drift: float = 1.0,
     ) -> None:
         self.canonicalize_se3 = bool(canonicalize_se3)
-        self.timeout_sec = float(timeout_sec)
+        self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="puresnet_v1",
             family="voxel_cnn",
@@ -369,6 +375,7 @@ class PUResNetSolver(AllostericSolver):
                 "grid_resolution_A": VOXEL_GRID_RESOLUTION,
                 "residue_projection_radius_A": VOXEL_RESIDUE_RADIUS_A,
                 "canonicalize_se3": self.canonicalize_se3,
+                "checkpoint_sha256": get_model_checkpoint_sha256("puresnet_v1"),
                 "R3_ca_compatible": False,
             },
             version="0.1.0",

@@ -46,6 +46,7 @@ from allostery._learned_shared import (
     get_model_checkpoint_sha256,
     ml_env_python,
     ml_tool_path,
+    resolve_solver_timeout_sec,
     run_python_worker,
     three_to_one,
 )
@@ -260,11 +261,11 @@ class BindEmbed21Solver:
         self,
         *,
         canonicalize: bool = True,
-        timeout: float = 900.0,
+        timeout: float | None = None,
         raw_native_se3_drift: float = 0.0,
     ) -> None:
         self._canonicalize = bool(canonicalize)
-        self._timeout = float(timeout)
+        self._timeout = float(timeout) if timeout is not None else None
         self.metadata = SolverMetadata(
             solver_name="bindembed21",
             family="plm_foundation",
@@ -274,7 +275,7 @@ class BindEmbed21Solver:
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
-            training_source="PLM_Pretrained",
+            training_source="PLM_ProtT5_BioLiP_DevSet1014",
             leakage_clean_targets=get_leakage_clean_targets("bindembed21"),
             r3_policy="sequence_only",
             uses_se3_canonicalization=False,
@@ -359,13 +360,13 @@ class CryptoBenchSolver:
         canonicalize: bool = True,
         max_window: int = 1022,
         stride: int = 512,
-        timeout: float = 900.0,
+        timeout: float | None = None,
         raw_native_se3_drift: float = 0.0,
     ) -> None:
         self._canonicalize = bool(canonicalize)
         self._max_window = int(max_window)
         self._stride = int(stride)
-        self._timeout = float(timeout)
+        self._timeout = float(timeout) if timeout is not None else None
         self.metadata = SolverMetadata(
             solver_name="cryptobench",
             family="plm_foundation",
@@ -667,10 +668,10 @@ class UniSite1DSolver:
     def __init__(
         self,
         *,
-        timeout: float = 900.0,
+        timeout: float | None = None,
         raw_native_se3_drift: float = 0.0,
     ) -> None:
-        self._timeout = float(timeout)
+        self._timeout = float(timeout) if timeout is not None else None
         self.metadata = SolverMetadata(
             solver_name="unisite_1d",
             family="plm_foundation",
@@ -691,6 +692,7 @@ class UniSite1DSolver:
                 "esm_model": "esm2_t33_650M_UR50D",
                 "num_queries": 32,
                 "residue_aggregation": "max_query_cls_prob_times_mask_prob",
+                "checkpoint_sha256": get_model_checkpoint_sha256("unisite_1d"),
                 "R3_ca_compatible": True,
             },
             version="0.1.0",
@@ -752,12 +754,12 @@ class Seq2PocketSolver:
         *,
         task: str = "gbs",
         model_size: str = "650M",
-        timeout: float = 900.0,
+        timeout: float | None = None,
         raw_native_se3_drift: float = 0.0,
     ) -> None:
         self._task = str(task)
         self._model_size = str(model_size)
-        self._timeout = float(timeout)
+        self._timeout = float(timeout) if timeout is not None else None
         self.metadata = SolverMetadata(
             solver_name="seq2pocket",
             family="plm_foundation",
@@ -777,6 +779,7 @@ class Seq2PocketSolver:
                 "model_size": self._model_size,
                 "smoother_radius_A": 15.0,
                 "smoother_eval_mode": True,
+                "checkpoint_sha256": get_model_checkpoint_sha256("seq2pocket"),
                 "R3_ca_compatible": True,
             },
             version="0.1.0",
@@ -846,7 +849,7 @@ class Seq2PocketCBSSolver(Seq2PocketSolver):
         self,
         *,
         model_size: str = "650M",
-        timeout: float = 900.0,
+        timeout: float | None = None,
         raw_native_se3_drift: float = 0.0,
     ) -> None:
         super().__init__(
@@ -874,6 +877,7 @@ class Seq2PocketCBSSolver(Seq2PocketSolver):
                 "model_size": self._model_size,
                 "smoother_radius_A": 15.0,
                 "smoother_eval_mode": True,
+                "checkpoint_sha256": get_model_checkpoint_sha256("seq2pocket_cbs"),
                 "R3_ca_compatible": True,
             },
             version="0.1.0",
@@ -1166,7 +1170,7 @@ class AF2BindSolver(AllostericSolver):
         mask_sidechains: bool = True,
         max_joint_residues: int = 1200,
         canonicalize: bool = True,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         remote_root = _default_af2bind_remote_root()
         env_py = os.environ.get("AF2BIND_PYTHON")
@@ -1179,7 +1183,7 @@ class AF2BindSolver(AllostericSolver):
         self._mask_sidechains = bool(mask_sidechains)
         self._max_joint_residues = int(max_joint_residues)
         self._canonicalize = bool(canonicalize)
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="af2bind",
             family="structure_foundation",
@@ -1292,7 +1296,8 @@ class AF2BindSolver(AllostericSolver):
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=resolve_solver_timeout_sec(self._timeout_sec),
+                start_new_session=True,
                 check=False,
             )
             if proc.returncode != 0 or not out_json.exists():

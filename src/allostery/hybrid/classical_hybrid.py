@@ -11,7 +11,7 @@ the canonical ``AllostericSolver`` contract (``paradigm="hybrid_prior"``,
    ``ESSA.scanPockets()`` + ``ESSA.rankPockets()`` (``FPocket`` Voronoi pockets
    screened by Local Hydrophobic Density ``LHD`` and ranked by ``ESSA_max`` with zero
    FPocket supervised PLS/Drug score).
-2. ``APOPSolver`` (``apop``; Kumar, Glembo & Ozkan, *Bioinformatics* 2023,
+2. ``APOPSolver`` (``apop``; Kumar, Kaynak, Dorman, Doruker & Jernigan, *Bioinformatics* 2023,
    DOI ``10.1093/bioinformatics/btad275``): Wraps official ``github.com/Ambuj-UF/APOP``
    verbatim (per Milestone 1 decision ``M1-D3``), combining ``FPocket`` cavity residue
    lists and Local Hydrophobic Density (``val[7]``, zero FPocket PLS/Drug score) with
@@ -41,6 +41,7 @@ from allostery.classical._shared import (
     biophys_python_path,
     build_pdb_residue_lookup,
     canonicalize_se3_structure,
+    resolve_solver_timeout_sec,
     resolve_tool,
 )
 from evalpipe.contract import AllostericSolver, SolverMetadata, SolverOutput
@@ -390,14 +391,14 @@ class ESSAFPocketSolver(AllostericSolver):
         biophys_python: Path | None = None,
         fpocket_bin: Path | None = None,
         canonicalize: bool = True,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self._cutoff = float(cutoff)
         self._n_modes = int(n_modes)
         self._biophys_python = biophys_python
         self._fpocket_bin = fpocket_bin
         self._canonicalize = bool(canonicalize)
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="essa_fpocket",
             family="elastic_cavity_hybrid",
@@ -477,7 +478,8 @@ class ESSAFPocketSolver(AllostericSolver):
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=resolve_solver_timeout_sec(self._timeout_sec),
+                start_new_session=True,
                 check=False,
             )
             if proc.returncode != 0 or not out_json.exists():
@@ -650,14 +652,14 @@ class APOPSolver(AllostericSolver):
         biophys_python: Path | None = None,
         fpocket_bin: Path | None = None,
         canonicalize: bool = True,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self._cutoff = float(cutoff)
         self._apop_repo = apop_repo
         self._biophys_python = biophys_python
         self._fpocket_bin = fpocket_bin
         self._canonicalize = bool(canonicalize)
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="apop",
             family="elastic_cavity_hybrid",
@@ -672,7 +674,7 @@ class APOPSolver(AllostericSolver):
             uses_se3_canonicalization=self._canonicalize,
             hyperparameters={
                 "tool": "APOP (github.com/Ambuj-UF/APOP)",
-                "citation": "Kumar, Glembo & Ozkan (2023), Bioinformatics 39(5):btad275, DOI: 10.1093/bioinformatics/btad275",
+                "citation": "Kumar, Kaynak, Dorman, Doruker & Jernigan (2023), Bioinformatics 39(5):btad275, DOI: 10.1093/bioinformatics/btad275",
                 "gnm_cutoff_A": self._cutoff,
                 "gamma_normal": 1.0,
                 "gamma_pocket": 10.0,
@@ -751,7 +753,8 @@ class APOPSolver(AllostericSolver):
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=resolve_solver_timeout_sec(self._timeout_sec),
+                start_new_session=True,
                 check=False,
             )
             if proc.returncode != 0 or not out_json.exists():

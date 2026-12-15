@@ -1,8 +1,8 @@
 """Classical Elastic Network Model (ENM) & Normal Mode Analysis (NMA) Baselines.
 
 Implements Track A (Fixed-Graph Parity on canonical ``GraphBundle``) and Track B-Physics
-(ProDy ANM/ESSA, closed-form SBSMMA, EnCoM/NRGTEN, Bio3D NMA-CNA, and Analytical GNM
-Transfer Entropy) solvers conforming strictly to ``evalpipe.contract.AllostericSolver``:
+(ProDy ANM/ESSA, closed-form SBSMMA, and Analytical GNM Transfer Entropy) solvers
+conforming strictly to ``evalpipe.contract.AllostericSolver``:
 
 Track A:
 - ``ENMPRSTrackASolver`` / ``ENMPRSTrackADetrendedSolver`` (isotropic GNM PRS)
@@ -13,23 +13,18 @@ Track B-Physics:
 - ``ESSAProDySolver`` (``prody.ESSA``, r_c=10 A, m=10, explicit R3 fallback to ``ESSATrackASolver``)
 - ``SBSMMASolver`` (Guarnera & Berezovsky 2016 harmonic Cα clamping, 25 A Hinsen 2000 Hessian,
   11 A local potential, signed ``+delta_h``, R3 Native)
-- ``EnCoMSolver`` (Frappier & Najmanovich 2014 NRGTEN atom-type contact ENM)
-- ``Bio3DNMACNASolver`` (Skjaerven 2014 / Grant 2006 Bio3D Cα NMA-DCCM-CNA)
 - ``GNMTransferEntropySolver`` (Hacisuleyman & Erman 2017 / Fasshauer 2026 Analytical GNM Transfer Entropy)
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 import math
-import re
 import subprocess
 import tempfile
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 from scipy.linalg import eigh
@@ -39,16 +34,13 @@ from scipy.sparse.csgraph import connected_components
 from allostery.classical._shared import (
     biophys_python_path,
     build_anm_hessian,
-    build_pdb_residue_lookup,
     canonical_permutation,
-    canonicalize_se3_structure,
     compute_laplacian_pinv,
     isotonic_distance_detrend_matrix,
     isotonic_distance_detrend_scores,
     lowest_nonzero_modes,
-    r_bio3d_rscript_path,
     resolve_orthosteric_indices,
-    write_cleaned_pdb,
+    resolve_solver_timeout_sec,
 )
 from allostery.classical.graph_diffusion import (
     _aggregate_seed_scores,
@@ -349,7 +341,7 @@ def _compute_enm_prs_anm(
     orthosteric_keys: Sequence[str],
     *,
     cutoff: float = 15.0,
-    timeout_sec: float = 900.0,
+    timeout_sec: float | None = None,
     detrend: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     keys = [r.key for r in structure.residues]
@@ -381,7 +373,8 @@ def _compute_enm_prs_anm(
             cwd=str(tmp),
             capture_output=True,
             text=True,
-            timeout=timeout_sec,
+            timeout=resolve_solver_timeout_sec(timeout_sec),
+            start_new_session=True,
             check=False,
         )
         if proc.returncode != 0 or not out_npz.exists():
@@ -413,9 +406,9 @@ def _compute_enm_prs_anm(
 class ENMPRSANMSolver:
     """Official ``ProDy`` 3D ANM (r_c=15 A) Perturbation Response Scanning solver (Track B, R3 Native)."""
 
-    def __init__(self, cutoff: float = 15.0, timeout_sec: float = 900.0) -> None:
+    def __init__(self, cutoff: float = 15.0, timeout_sec: float | None = None) -> None:
         self.cutoff = float(cutoff)
-        self.timeout_sec = float(timeout_sec)
+        self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="enm_prs_anm",
             family="elastic_network",
@@ -469,9 +462,9 @@ class ENMPRSANMSolver:
 class ENMPRSANMDetrendedSolver:
     """Distance-detrended PAVA companion to ``ENMPRSANMSolver`` (Track B, R3 Native)."""
 
-    def __init__(self, cutoff: float = 15.0, timeout_sec: float = 900.0) -> None:
+    def __init__(self, cutoff: float = 15.0, timeout_sec: float | None = None) -> None:
         self.cutoff = float(cutoff)
-        self.timeout_sec = float(timeout_sec)
+        self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="enm_prs_anm_detrended",
             family="elastic_network",
@@ -588,11 +581,11 @@ class ESSAProDySolver:
         self,
         cutoff: float = 10.0,
         n_modes: int = 10,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self.cutoff = float(cutoff)
         self.n_modes = int(n_modes)
-        self.timeout_sec = float(timeout_sec)
+        self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self._cache: dict[tuple[object, ...], list[float]] = {}
         self.metadata = SolverMetadata(
             solver_name="essa_prody",
@@ -750,7 +743,8 @@ class ESSAProDySolver:
                 cwd=str(tmp),
                 capture_output=True,
                 text=True,
-                timeout=self.timeout_sec,
+                timeout=resolve_solver_timeout_sec(self.timeout_sec),
+                start_new_session=True,
                 check=False,
             )
             if proc.returncode != 0 or not out_npy.exists():
@@ -970,484 +964,6 @@ class SBSMMASolver:
             metadata=self.metadata,
             runtime_sec=max(0.0, time.perf_counter() - t0),
         )
-
-_RNUM_ICODE_RE = re.compile(r"^(-?\d+)([A-Za-z]?)$")
-
-def parse_nrgten_output_json(
-    payload: dict[str, Any],
-    residue_map: list[dict[str, Any]],
-    n_residues: int,
-    ortho_idx: Sequence[int],
-) -> tuple[np.ndarray, np.ndarray]:
-    """Map NRGTEN EnCoM/ANM JSON output bijectively to ``(scores, coupling_matrix)``."""
-    lookup = build_pdb_residue_lookup(residue_map)
-    labels: list[str] = list(payload.get("mass_labels", []))
-    bfactors_raw = np.asarray(payload.get("bfactors", []), dtype=np.float64)
-    corr_raw = np.asarray(payload.get("corr_matrix", []), dtype=np.float64)
-
-    # Map each NRGTEN mass label (e.g. "HIS.CA|26|A|1" or "HIS.CA|26A|A|1") -> orig_idx
-    mass_to_orig: list[int | None] = []
-    for lbl in labels:
-        parts = str(lbl).split("|")
-        if len(parts) < 3:
-            mass_to_orig.append(None)
-            continue
-        res_part = parts[1].strip()
-        chain = parts[2].strip()
-        m = _RNUM_ICODE_RE.match(res_part)
-        if m is None:
-            mass_to_orig.append(None)
-            continue
-        resseq = int(m.group(1))
-        icode = m.group(2)
-        orig_idx = lookup.get((chain, resseq, icode))
-        if orig_idx is None:
-            orig_idx = lookup.get((chain, resseq, ""))
-        mass_to_orig.append(orig_idx)
-
-    # Map bfactors and correlation matrix onto canonical [0..n_residues-1]
-    bf_mapped = np.zeros(n_residues, dtype=np.float64)
-    bf_counts = np.zeros(n_residues, dtype=np.float64)
-    for k, orig_idx in enumerate(mass_to_orig):
-        if orig_idx is not None and k < bfactors_raw.size and math.isfinite(float(bfactors_raw[k])):
-            bf_mapped[orig_idx] += float(bfactors_raw[k])
-            bf_counts[orig_idx] += 1.0
-    nz = bf_counts > 0.0
-    bf_mapped[nz] /= bf_counts[nz]
-
-    corr_mapped = np.zeros((n_residues, n_residues), dtype=np.float64)
-    if corr_raw.ndim == 2 and corr_raw.shape[0] == len(mass_to_orig) and corr_raw.shape[1] == len(mass_to_orig):
-        valid_pairs = [(k, idx) for k, idx in enumerate(mass_to_orig) if idx is not None]
-        if valid_pairs:
-            k_arr = np.asarray([k for k, _ in valid_pairs], dtype=np.int64)
-            o_arr = np.asarray([idx for _, idx in valid_pairs], dtype=np.int64)
-            sub = np.abs(corr_raw[np.ix_(k_arr, k_arr)])
-            sub = np.where(np.isfinite(sub), sub, 0.0)
-            # Average if multiple masses ever map to same residue (standard CA-only is 1-to-1)
-            counts_mat = np.zeros((n_residues, n_residues), dtype=np.float64)
-            np.add.at(corr_mapped, (o_arr[:, None], o_arr[None, :]), sub)
-            np.add.at(counts_mat, (o_arr[:, None], o_arr[None, :]), 1.0)
-            nz_mat = counts_mat > 0.0
-            corr_mapped[nz_mat] /= counts_mat[nz_mat]
-            corr_mapped = 0.5 * (corr_mapped + corr_mapped.T)
-
-    valid_ortho = [int(i) for i in ortho_idx if 0 <= int(i) < n_residues]
-    if valid_ortho and float(np.max(corr_mapped)) > 0.0:
-        scores = np.mean(corr_mapped[:, valid_ortho], axis=1)
-    else:
-        scores = bf_mapped
-
-    scores = np.where(np.isfinite(scores), scores, 0.0)
-    corr_mapped = np.where(np.isfinite(corr_mapped), corr_mapped, 0.0)
-    return scores, corr_mapped
-
-
-
-def parse_bio3d_output_json(
-    payload: dict[str, Any],
-    residue_map: list[dict[str, Any]],
-    n_residues: int,
-    ortho_idx: Sequence[int],
-) -> tuple[np.ndarray, np.ndarray]:
-    """Map Bio3D NMA-DCCM-CNA JSON output bijectively to ``(scores, abs_dccm)``."""
-    lookup = build_pdb_residue_lookup(residue_map)
-    ca_records: list[dict[str, Any]] = list(payload.get("ca_residues", []))
-    cij_raw = np.asarray(payload.get("cij", []), dtype=np.float64)
-    cna_comm_raw = np.asarray(payload.get("cna_comm", []), dtype=np.float64)
-    cna_centrality_raw = np.asarray(payload.get("cna_centrality", []), dtype=np.float64)
-
-    ca_to_orig: list[int | None] = []
-    for rec in ca_records:
-        chain = str(rec.get("chain", "")).strip()
-        try:
-            resseq = int(rec.get("resno", 0))
-        except (TypeError, ValueError):
-            ca_to_orig.append(None)
-            continue
-        icode = str(rec.get("insert", "") or "").strip()
-        orig_idx = lookup.get((chain, resseq, icode))
-        if orig_idx is None:
-            orig_idx = lookup.get((chain, resseq, ""))
-        ca_to_orig.append(orig_idx)
-
-    m = len(ca_to_orig)
-    abs_dccm = np.zeros((n_residues, n_residues), dtype=np.float64)
-    valid_pairs = [(k, idx) for k, idx in enumerate(ca_to_orig) if idx is not None]
-    if valid_pairs and cij_raw.ndim == 2 and cij_raw.shape == (m, m):
-        k_arr = np.asarray([k for k, _ in valid_pairs], dtype=np.int64)
-        o_arr = np.asarray([idx for _, idx in valid_pairs], dtype=np.int64)
-        sub = np.abs(cij_raw[np.ix_(k_arr, k_arr)])
-        sub = np.where(np.isfinite(sub), sub, 0.0)
-        abs_dccm[np.ix_(o_arr, o_arr)] = sub
-        abs_dccm = 0.5 * (abs_dccm + abs_dccm.T)
-
-    scores = np.zeros(n_residues, dtype=np.float64)
-    valid_ortho = [int(i) for i in ortho_idx if 0 <= int(i) < n_residues]
-    if valid_ortho and cna_comm_raw.size == m:
-        for k, orig_idx in valid_pairs:
-            val = float(cna_comm_raw[k])
-            if math.isfinite(val):
-                scores[orig_idx] = val
-    elif valid_ortho and float(np.max(abs_dccm)) > 0.0:
-        scores = np.mean(abs_dccm[:, valid_ortho], axis=1)
-    elif cna_centrality_raw.size == m:
-        for k, orig_idx in valid_pairs:
-            val = float(cna_centrality_raw[k])
-            if math.isfinite(val):
-                scores[orig_idx] = val
-
-    scores = np.where(np.isfinite(scores), scores, 0.0)
-    abs_dccm = np.where(np.isfinite(abs_dccm), abs_dccm, 0.0)
-    return scores, abs_dccm
-
-
-
-# ---------------------------------------------------------------------------
-# Solver 1: EnCoMSolver (nrgten, MIT)
-# ---------------------------------------------------------------------------
-
-_NRGTEN_RUNNER_SCRIPT = """
-import json
-import sys
-import numpy as np
-
-pdb_path = sys.argv[1]
-out_json = sys.argv[2]
-use_anm_fallback = sys.argv[3] == "1"
-
-if use_anm_fallback:
-    from nrgten.anm import ANM
-    model = ANM(pdb_path, cut=15.0)
-else:
-    from nrgten.encom import ENCoM
-    model = ENCoM(pdb_path)
-
-bfactors = np.asarray(model.compute_bfactors(), dtype=np.float64)
-labels = list(model.get_mass_labels())
-eigvals = np.asarray(model.eigvals, dtype=np.float64)
-eigvecs = np.asarray(model.eigvecs, dtype=np.float64)
-n = len(labels)
-
-# Exact EnCoM/ANM Cartesian covariance trace G_ij = sum_{m>=6} (u_mi . u_mj) / lambda_m
-G = np.zeros((n, n), dtype=np.float64)
-for m in range(6, len(eigvals)):
-    lam = float(eigvals[m])
-    if lam <= 1e-8 or not np.isfinite(lam):
-        continue
-    vec = eigvecs[m].reshape(n, 3)
-    G += (vec @ vec.T) / lam
-
-diag = np.diag(G)
-denom = np.sqrt(np.outer(np.maximum(diag, 0.0), np.maximum(diag, 0.0)))
-corr = np.where(denom > 1e-12, G / np.where(denom > 1e-12, denom, 1.0), 0.0)
-corr = np.clip(0.5 * (corr + corr.T), -1.0, 1.0)
-s_vib = float(model.compute_vib_entropy(beta=1.0))
-
-with open(out_json, "w", encoding="utf-8") as fh:
-    json.dump(
-        {
-            "mass_labels": labels,
-            "bfactors": bfactors.tolist(),
-            "corr_matrix": corr.tolist(),
-            "s_vib": s_vib,
-            "used_anm_fallback": use_anm_fallback,
-        },
-        fh,
-    )
-"""
-
-
-class EnCoMSolver:
-    """EnCoM / NRGTEN atom-type contact ENM (Frappier & Najmanovich 2014)."""
-
-    def __init__(
-        self,
-        *,
-        biophys_python: Path | None = None,
-        timeout_sec: float = 900.0,
-    ) -> None:
-        self._biophys_python = biophys_python
-        self._timeout_sec = float(timeout_sec)
-        self.metadata = SolverMetadata(
-            solver_name="encom_nrgten",
-            family="elastic_network",
-            paradigm="classical_physics",
-            taxonomy_group="classical",
-            track="B",
-            uses_orthosteric_seed=True,
-            uses_custom_graph=True,
-            uses_external_ml=False,
-            r3_policy="native_ca",
-            uses_se3_canonicalization=True,
-            hyperparameters={
-                "tool": "nrgten (ENCoM 1.2.9)",
-                "potential": "V1+V2+V3+V4 (pyvcon atom-type Voronoi contact surface area)",
-                "scoring": "mean_abs_encom_normal_mode_cross_correlation_to_orthosteric_site",
-                "r3_fallback": "nrgten.anm.ANM(cut=15.0)",
-                "uses_force_field": False,
-                "emits_connectivity_matrix": True,
-                "r3_compatible": True,
-            },
-            version="0.2.0",
-        )
-
-    def solve(
-        self,
-        structure: CleanedStructure,
-        graph: GraphBundle,
-        orthosteric_keys: Sequence[str],
-        *,
-        seed: int = 42,
-    ) -> SolverOutput:
-        del graph, seed
-        t0 = time.perf_counter()
-        n = len(structure.residues)
-        py_exe = self._biophys_python if self._biophys_python is not None else biophys_python_path()
-        if not py_exe.exists():
-            raise FileNotFoundError(f"Biophys Python interpreter not found at {py_exe}")
-
-        use_anm_fallback = structure.resolution_tier == ResolutionTier.R3
-        ortho_idx = resolve_orthosteric_indices(structure, orthosteric_keys)
-        canon = canonicalize_se3_structure(structure)
-
-        with tempfile.TemporaryDirectory(prefix="encom_") as tmpdir:
-            tmp = Path(tmpdir)
-            pdb_path = tmp / f"{structure.pdb_id.lower() or 'apo'}.pdb"
-            out_json = tmp / "encom_out.json"
-            residue_map = write_cleaned_pdb(canon, pdb_path)
-
-            proc = subprocess.run(
-                [str(py_exe), "-c", _NRGTEN_RUNNER_SCRIPT, str(pdb_path), str(out_json), "1" if use_anm_fallback else "0"],
-                cwd=str(tmp),
-                capture_output=True,
-                text=True,
-                timeout=self._timeout_sec,
-                check=False,
-            )
-            if proc.returncode != 0 or not out_json.exists():
-                raise RuntimeError(
-                    f"nrgten ENCoM failed (exit {proc.returncode}) on {structure.pdb_id}: "
-                    f"{(proc.stderr or proc.stdout).strip()[:400]}"
-                )
-            payload = json.loads(out_json.read_text(encoding="utf-8"))
-
-        scores, corr_mat = parse_nrgten_output_json(payload, residue_map, n, ortho_idx)
-        return SolverOutput(
-            target_id=structure.pdb_id,
-            residue_keys=[r.key for r in structure.residues],
-            residue_scores=[float(v) for v in scores],
-            connectivity_matrix=corr_mat.tolist(),
-            metadata=self.metadata,
-            runtime_sec=time.perf_counter() - t0,
-        )
-
-
-
-# ---------------------------------------------------------------------------
-# Solver 5: Bio3DNMACNASolver (bio3d R package, GPL-2.0+)
-# ---------------------------------------------------------------------------
-
-_BIO3D_RUNNER_SCRIPT = r"""
-args <- commandArgs(trailingOnly = TRUE)
-pdb_path <- args[1]
-out_json <- args[2]
-ortho_csv <- args[3]
-
-suppressPackageStartupMessages({
-  library(bio3d)
-  library(igraph)
-})
-
-pdb <- read.pdb(pdb_path)
-modes <- nma(pdb, ff = "calpha")
-cij <- dccm(modes)
-ca_df <- pdb$atom[pdb$calpha, c("chain", "resno", "insert"), drop = FALSE]
-n <- nrow(ca_df)
-
-# Build Girvan-Newman CNA network with graceful cutoff fallback for sparse correlation matrices
-net <- NULL
-for (cut_val in c(0.4, 0.25, 0.1, 0.0)) {
-  cand <- tryCatch(cna(cij, cutoff.cij = cut_val, cluster.method = "btwn"), error = function(e) NULL)
-  if (!is.null(cand) && !is.null(cand$network) && igraph::ecount(cand$network) > 0) {
-    net <- cand
-    break
-  }
-}
-
-# Parse 1-based orthosteric indices (if supplied)
-ortho_idx <- integer(0)
-if (nzchar(ortho_csv)) {
-  ortho_idx <- as.integer(strsplit(ortho_csv, ",")[[1]])
-  ortho_idx <- ortho_idx[!is.na(ortho_idx) & ortho_idx >= 1 & ortho_idx <= n]
-}
-
-abs_cij <- abs(cij)
-abs_cij[!is.finite(abs_cij)] <- 0.0
-
-cna_comm <- numeric(n)
-cna_cent <- numeric(n)
-
-if (!is.null(net) && !is.null(net$network) && igraph::vcount(net$network) == n) {
-  g <- net$network
-  w <- igraph::E(g)$weight
-  if (is.null(w) || length(w) == 0) {
-    w <- rep(1.0, igraph::ecount(g))
-  }
-  w <- pmax(as.numeric(w), 1e-6)
-  btw <- tryCatch(igraph::betweenness(g, weights = w, normalized = TRUE), error = function(e) rep(0.0, n))
-  strg <- tryCatch(igraph::strength(g, weights = exp(-w)), error = function(e) rep(0.0, n))
-  btw[!is.finite(btw)] <- 0.0
-  strg[!is.finite(strg)] <- 0.0
-  cna_cent <- btw + strg
-
-  if (length(ortho_idx) > 0) {
-    dmat <- igraph::distances(g, v = igraph::V(g), to = ortho_idx, weights = w)
-    path_corr <- exp(-dmat)
-    path_corr[!is.finite(path_corr)] <- 0.0
-    direct_corr <- abs_cij[, ortho_idx, drop = FALSE]
-    combined <- pmax(path_corr, direct_corr)
-    cna_comm <- rowMeans(combined)
-  } else {
-    cna_comm <- cna_cent
-  }
-} else {
-  if (length(ortho_idx) > 0) {
-    cna_comm <- rowMeans(abs_cij[, ortho_idx, drop = FALSE])
-  } else {
-    cna_comm <- rowMeans(abs_cij)
-  }
-  cna_cent <- rowMeans(abs_cij)
-}
-
-# Write compact JSON without requiring jsonlite
-escape_str <- function(s) {
-  s <- ifelse(is.na(s), "", as.character(s))
-  gsub('"', '\\"', s, fixed = TRUE)
-}
-
-ca_items <- vapply(seq_len(n), function(i) {
-  sprintf('{"chain":"%s","resno":%d,"insert":"%s"}',
-          escape_str(ca_df$chain[i]),
-          as.integer(ca_df$resno[i]),
-          escape_str(ca_df$insert[i]))
-}, character(1))
-
-mat_rows <- vapply(seq_len(n), function(i) {
-  paste0("[", paste(sprintf("%.6g", cij[i, ]), collapse = ","), "]")
-}, character(1))
-
-json_text <- paste0(
-  '{"ca_residues":[', paste(ca_items, collapse = ","), '],',
-  '"cna_comm":[', paste(sprintf("%.8g", cna_comm), collapse = ","), '],',
-  '"cna_centrality":[', paste(sprintf("%.8g", cna_cent), collapse = ","), '],',
-  '"cij":[', paste(mat_rows, collapse = ","), ']}'
-)
-writeLines(json_text, con = out_json)
-"""
-
-
-class Bio3DNMACNASolver:
-    """Bio3D static C-alpha NMA -> DCCM -> Girvan-Newman CNA (Skjaerven 2014 / Grant 2006).
-
-    Classified under Policy D2 (M1-D5) as Hybrid ``H-CC`` (Classical + Classical):
-    composes 3D C-alpha Normal Mode Analysis dynamic cross-correlations (``dccm``) with
-    Girvan-Newman community network partitioning and shortest-path coupling (``cna``).
-    """
-
-    def __init__(
-        self,
-        *,
-        rscript_bin: Path | None = None,
-        timeout_sec: float = 900.0,
-    ) -> None:
-        self._rscript_bin = rscript_bin
-        self._timeout_sec = float(timeout_sec)
-        self.metadata = SolverMetadata(
-            solver_name="bio3d_nma_cna",
-            family="elastic_network",
-            paradigm="hybrid_prior",
-            taxonomy_group="hybrid",
-            hybrid_subtype="H-CC",
-            track="B",
-            uses_orthosteric_seed=True,
-            uses_custom_graph=True,
-            uses_external_ml=False,
-            r3_policy="native_ca",
-            uses_se3_canonicalization=True,
-            hyperparameters={
-                "tool": "Bio3D 2.4.5 + igraph (R 4.5.3)",
-                "nma_ff": "calpha",
-                "cna_cutoff_cij": 0.4,
-                "cna_cluster_method": "btwn (Girvan-Newman)",
-                "scoring": "mean_over_orthosteric_of_max_cna_shortest_path_exp_neg_d_and_abs_dccm",
-                "uses_force_field": False,
-                "emits_connectivity_matrix": True,
-                "r3_compatible": True,
-                "r3_native": True,
-            },
-            version="0.2.0",
-        )
-
-    def solve(
-        self,
-        structure: CleanedStructure,
-        graph: GraphBundle,
-        orthosteric_keys: Sequence[str],
-        *,
-        seed: int = 42,
-    ) -> SolverOutput:
-        del graph, seed
-        t0 = time.perf_counter()
-        n = len(structure.residues)
-        r_exe = self._rscript_bin if self._rscript_bin is not None else r_bio3d_rscript_path()
-        if not r_exe.exists():
-            raise FileNotFoundError(f"Bio3D Rscript interpreter not found at {r_exe}")
-
-        ortho_idx = resolve_orthosteric_indices(structure, orthosteric_keys)
-        ortho_set = set(ortho_idx)
-        canon = canonicalize_se3_structure(structure)
-
-        with tempfile.TemporaryDirectory(prefix="bio3d_cna_") as tmpdir:
-            tmp = Path(tmpdir)
-            pdb_path = tmp / f"{structure.pdb_id.lower() or 'apo'}.pdb"
-            r_script_path = tmp / "run_bio3d_cna.R"
-            out_json = tmp / "bio3d_out.json"
-            residue_map = write_cleaned_pdb(canon, pdb_path)
-            r_script_path.write_text(_BIO3D_RUNNER_SCRIPT, encoding="utf-8")
-
-            # Convert orthosteric indices into 1-based indices in the canonical PDB order
-            ortho_pdb_1based = [
-                str(pos + 1)
-                for pos, entry in enumerate(residue_map)
-                if int(entry["idx"]) in ortho_set
-            ]
-            ortho_csv = ",".join(ortho_pdb_1based)
-
-            proc = subprocess.run(
-                [str(r_exe), str(r_script_path), str(pdb_path), str(out_json), ortho_csv],
-                cwd=str(tmp),
-                capture_output=True,
-                text=True,
-                timeout=self._timeout_sec,
-                check=False,
-            )
-            if proc.returncode != 0 or not out_json.exists():
-                raise RuntimeError(
-                    f"Bio3D NMA-CNA failed (exit {proc.returncode}) on {structure.pdb_id}: "
-                    f"{(proc.stderr or proc.stdout).strip()[:400]}"
-                )
-            payload = json.loads(out_json.read_text(encoding="utf-8"))
-
-        scores, abs_dccm = parse_bio3d_output_json(payload, residue_map, n, ortho_idx)
-        return SolverOutput(
-            target_id=structure.pdb_id,
-            residue_keys=[r.key for r in structure.residues],
-            residue_scores=[float(v) for v in scores],
-            connectivity_matrix=abs_dccm.tolist(),
-            metadata=self.metadata,
-            runtime_sec=time.perf_counter() - t0,
-        )
-
 
 
 # ---------------------------------------------------------------------------
@@ -1716,18 +1232,14 @@ class GNMTransferEntropySolver:
 
 
 __all__ = [
-    "Bio3DNMACNASolver",
     "ENMPRSANMDetrendedSolver",
     "ENMPRSANMSolver",
     "ENMPRSTrackADetrendedSolver",
     "ENMPRSTrackASolver",
     "ESSAProDySolver",
     "ESSATrackASolver",
-    "EnCoMSolver",
     "GNMTransferEntropySolver",
     "SBSMMASolver",
     "compute_gnm_transfer_entropy",
     "extract_sidechain_centroids_gnm_te",
-    "parse_bio3d_output_json",
-    "parse_nrgten_output_json",
 ]

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -12,14 +11,12 @@ import numpy as np
 import pytest
 
 from allostery.classical._shared import (
+    DEFAULT_SOLVER_TIMEOUT_SEC,
     biophys_python_path,
     degrade_structure_to_r3,
-    r_bio3d_rscript_path,
-    write_cleaned_pdb,
+    resolve_solver_timeout_sec,
 )
 from allostery.classical.elastic_networks import (
-    Bio3DNMACNASolver,
-    EnCoMSolver,
     ENMPRSANMDetrendedSolver,
     ENMPRSANMSolver,
     ENMPRSTrackADetrendedSolver,
@@ -27,8 +24,6 @@ from allostery.classical.elastic_networks import (
     ESSAProDySolver,
     ESSATrackASolver,
     SBSMMASolver,
-    parse_bio3d_output_json,
-    parse_nrgten_output_json,
 )
 from evalpipe.contract import AllostericSolver, SolverOutput
 from evalpipe.hygiene import (
@@ -262,122 +257,31 @@ def test_sbsmma_signed_delta_h_and_metadata() -> None:
     assert np.any(s > 0.0) and np.any(s < 0.0)
 
 
-# ---------------------------------------------------------------------------
-# EnCoM (NRGTEN) & Bio3D NMA-CNA structure-free unit tests
-# ---------------------------------------------------------------------------
+def test_removed_wrapper_defined_solvers_absent_and_timeout_helper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from allostery.classical import CLASSICAL_SOLVER_REGISTRY
+    from allostery.hybrid import HYBRID_SOLVER_REGISTRY
 
+    assert "encom_nrgten" not in CLASSICAL_SOLVER_REGISTRY
+    assert "bio3d_nma_cna" not in CLASSICAL_SOLVER_REGISTRY
+    assert "bio3d_nma_cna" not in HYBRID_SOLVER_REGISTRY
+    assert len(CLASSICAL_SOLVER_REGISTRY) == 25
+    assert len(HYBRID_SOLVER_REGISTRY) == 7
 
-def test_encom_and_bio3d_metadata_and_protocol() -> None:
-    encom = EnCoMSolver()
-    bio3d = Bio3DNMACNASolver()
-    assert isinstance(encom, AllostericSolver)
-    assert encom.metadata.solver_name == "encom_nrgten"
-    assert encom.metadata.track == "B"
-    assert encom.metadata.paradigm == "classical_physics"
-    assert encom.metadata.taxonomy_group == "classical"
-    assert encom.metadata.hybrid_subtype is None
-    assert encom.metadata.uses_custom_graph is True
-    assert encom.metadata.uses_external_ml is False
+    monkeypatch.delenv("EVALPIPE_SOLVER_TIMEOUT_SEC", raising=False)
+    assert resolve_solver_timeout_sec() == pytest.approx(DEFAULT_SOLVER_TIMEOUT_SEC)
+    assert resolve_solver_timeout_sec() == pytest.approx(7200.0)
 
-    assert isinstance(bio3d, AllostericSolver)
-    assert bio3d.metadata.solver_name == "bio3d_nma_cna"
-    assert bio3d.metadata.track == "B"
-    assert bio3d.metadata.paradigm == "hybrid_prior"
-    assert bio3d.metadata.taxonomy_group == "hybrid"
-    assert bio3d.metadata.hybrid_subtype == "H-CC"
-    assert bio3d.metadata.uses_custom_graph is True
-    assert bio3d.metadata.uses_external_ml is False
+    monkeypatch.setenv("EVALPIPE_SOLVER_TIMEOUT_SEC", "1800")
+    assert resolve_solver_timeout_sec() == pytest.approx(1800.0)
+    assert resolve_solver_timeout_sec(45.0) == pytest.approx(45.0)
 
-    assert encom.metadata.hyperparameters["r3_compatible"] is True
-    assert bio3d.metadata.hyperparameters["r3_native"] is True
+    monkeypatch.setenv("EVALPIPE_SOLVER_TIMEOUT_SEC", "not-a-number")
+    assert resolve_solver_timeout_sec() == pytest.approx(7200.0)
 
-
-def test_encom_and_bio3d_parsers_unit(tmp_path: Path) -> None:
-    struct, _, _ = _make_synthetic_protein(n_res=6)
-    pdb_path = tmp_path / "syn2.pdb"
-    rmap = write_cleaned_pdb(struct, pdb_path)
-    n = len(struct.residues)
-
-    # 1. EnCoM parser
-    labels = [f"{r['comp']}.CA|{r['resseq']}|{r['pdb_chain']}|{i + 1}" for i, r in enumerate(rmap)]
-    corr = np.eye(n) * 1.0
-    corr[0, 3] = corr[3, 0] = -0.8
-    scores_encom, mat_encom = parse_nrgten_output_json(
-        {"mass_labels": labels, "bfactors": [float(i + 1) for i in range(n)], "corr_matrix": corr.tolist()},
-        rmap,
-        n,
-        [0],
-    )
-    assert scores_encom.shape == (n,)
-    assert pytest.approx(scores_encom[3], abs=1e-9) == 0.8
-    assert np.allclose(mat_encom, mat_encom.T)
-
-    # 2. Bio3D parser
-    ca_recs = [{"chain": r["pdb_chain"], "resno": r["resseq"], "insert": r["icode"]} for r in rmap]
-    scores_bio, dccm_bio = parse_bio3d_output_json(
-        {
-            "ca_residues": ca_recs,
-            "cna_comm": [0.1 * (i + 1) for i in range(n)],
-            "cna_centrality": [0.05] * n,
-            "cij": corr.tolist(),
-        },
-        rmap,
-        n,
-        [0],
-    )
-    assert pytest.approx(scores_bio[2], abs=1e-9) == 0.3
-    assert pytest.approx(dccm_bio[0, 3], abs=1e-9) == 0.8
-
-
-def test_encom_and_bio3d_mocked_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    struct, graph, _ = _make_synthetic_protein(n_res=6)
-    ortho = [struct.residues[0].key]
-    fake_bin = tmp_path / "fake_tool"
-    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-
-    # 1. Mock EnCoMSolver (also check R3 flag)
-    def _fake_encom_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        out_json = Path(cmd[4])
-        n = len(struct.residues)
-        labels = [f"{r.comp}.CA|{r.auth_seq_id}|{r.chain}|{i + 1}" for i, r in enumerate(struct.residues)]
-        corr = np.eye(n)
-        out_json.write_text(
-            json.dumps({"mass_labels": labels, "bfactors": [2.0] * n, "corr_matrix": corr.tolist()}),
-            encoding="utf-8",
-        )
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    monkeypatch.setattr(subprocess, "run", _fake_encom_run)
-    out_encom = EnCoMSolver(biophys_python=fake_bin).solve(struct, graph, ortho)
-    assert isinstance(out_encom, SolverOutput)
-    assert out_encom.connectivity_matrix is not None
-
-    struct_r3, graph_r3, _ = _make_synthetic_protein(n_res=6, tier=ResolutionTier.R3)
-    out_encom_r3 = EnCoMSolver(biophys_python=fake_bin).solve(struct_r3, graph_r3, ortho)
-    assert len(out_encom_r3.residue_scores) == 6
-
-    # 2. Mock Bio3DNMACNASolver (including R3 native)
-    def _fake_bio3d_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        out_json = Path(cmd[3])
-        n = len(struct.residues)
-        ca_recs = [{"chain": r.chain, "resno": r.auth_seq_id, "insert": ""} for r in struct.residues]
-        out_json.write_text(
-            json.dumps(
-                {
-                    "ca_residues": ca_recs,
-                    "cna_comm": [0.25] * n,
-                    "cna_centrality": [0.1] * n,
-                    "cij": np.eye(n).tolist(),
-                }
-            ),
-            encoding="utf-8",
-        )
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    monkeypatch.setattr(subprocess, "run", _fake_bio3d_run)
-    out_bio = Bio3DNMACNASolver(rscript_bin=fake_bin).solve(struct_r3, graph_r3, ortho)
-    assert out_bio.connectivity_matrix is not None
-    assert all(pytest.approx(v, abs=1e-9) == 0.25 for v in out_bio.residue_scores)
+    with pytest.raises(ValueError, match="positive finite"):
+        resolve_solver_timeout_sec(-10.0)
 
 
 # ---------------------------------------------------------------------------
@@ -437,43 +341,6 @@ def test_tier1_dev_prody_integration() -> None:
         s2 = np.asarray(out2.residue_scores, dtype=np.float64)[inv_perm]
         assert np.std(s1) > 0.0
         assert float(np.max(np.abs(s2 - s1))) <= 1e-5
-
-
-@pytest.mark.requires_structures
-@pytest.mark.parametrize("solver_cls", [EnCoMSolver, Bio3DNMACNASolver])
-def test_real_encom_and_bio3d_se3_permutation_invariance(solver_cls: type[Any]) -> None:
-    if not (biophys_python_path().exists() and r_bio3d_rscript_path().exists()):
-        pytest.skip("External EnCoM/Bio3D toolchains not installed in .tools/")
-
-    struct, graph, ortho = _load_layer_b_1btl()
-    solver = solver_cls()
-    out_orig = solver.solve(struct, graph, ortho, seed=42)
-    assert len(out_orig.residue_scores) == len(struct.residues)
-    assert float(np.std(out_orig.residue_scores)) > 0.0
-
-    struct_p, graph_p, inv_perm = _apply_se3_and_permutation(struct, graph, seed=2026)
-    out_perm = solver.solve(struct_p, graph_p, ortho, seed=42)
-    realigned = np.asarray(out_perm.residue_scores, dtype=np.float64)[inv_perm]
-    orig_arr = np.asarray(out_orig.residue_scores, dtype=np.float64)
-    max_drift = float(np.max(np.abs(orig_arr - realigned)))
-    assert max_drift <= 1e-6, f"{solver.metadata.solver_name} SE(3)+perm drift={max_drift:.3e} > 1e-6"
-
-
-@pytest.mark.requires_structures
-def test_real_r3_behavior_encom_and_bio3d() -> None:
-    if not (biophys_python_path().exists() and r_bio3d_rscript_path().exists()):
-        pytest.skip("External EnCoM/Bio3D toolchains not installed in .tools/")
-
-    struct, _, ortho = _load_layer_b_1btl()
-    struct_r3, graph_r3 = degrade_structure_to_r3(struct)
-
-    out_encom = EnCoMSolver().solve(struct_r3, graph_r3, ortho, seed=42)
-    assert len(out_encom.residue_scores) == len(struct_r3.residues)
-    assert float(np.std(out_encom.residue_scores)) > 0.0
-
-    out_bio = Bio3DNMACNASolver().solve(struct_r3, graph_r3, ortho, seed=42)
-    assert len(out_bio.residue_scores) == len(struct_r3.residues)
-    assert float(np.std(out_bio.residue_scores)) > 0.0
 
 
 # ---------------------------------------------------------------------------

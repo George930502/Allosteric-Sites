@@ -38,6 +38,7 @@ from allostery.classical._shared import (
     isotonic_distance_detrend_matrix,
     isotonic_distance_detrend_scores,
     resolve_orthosteric_indices,
+    resolve_solver_timeout_sec,
     write_cleaned_pdb,
 )
 from evalpipe.contract import SolverMetadata, SolverOutput
@@ -993,8 +994,8 @@ class BondToBondBagPypeSolver:
     Falls back explicitly to Track A Cα bond-to-bond on ``ResolutionTier.R3`` structures.
     """
 
-    def __init__(self, timeout_sec: float = 900.0) -> None:
-        self.timeout_sec = float(timeout_sec)
+    def __init__(self, timeout_sec: float | None = None) -> None:
+        self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="bond_to_bond_bagpype",
             family="kirchhoff_graph",
@@ -1015,7 +1016,7 @@ class BondToBondBagPypeSolver:
                 "se3_canonicalized": True,
                 "r3_native": False,
                 "r3_fallback": "track_a_ca_bond_to_bond",
-                "timeout_sec": self.timeout_sec,
+                "timeout_sec": resolve_solver_timeout_sec(self.timeout_sec),
             },
             version="0.2.0",
         )
@@ -1098,7 +1099,8 @@ class BondToBondBagPypeSolver:
                 cwd=str(tmp),
                 capture_output=True,
                 text=True,
-                timeout=self.timeout_sec,
+                timeout=resolve_solver_timeout_sec(self.timeout_sec),
+                start_new_session=True,
                 check=False,
             )
             if proc.returncode != 0 or not out_json.exists():

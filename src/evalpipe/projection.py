@@ -13,11 +13,12 @@ from typing import Any, Literal
 
 import numpy as np
 from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import shortest_path
+from scipy.sparse.csgraph import connected_components, shortest_path
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 from scipy.stats import norm, rankdata
 
+from evalpipe.metrics import evaluate_top5_hits, jaccard_index
 from evalpipe.models import ProjectedSite, ProjectionResult
 
 
@@ -57,7 +58,7 @@ def _score_prioritized_cohesive_clusters(
     cluster ``[u]``.
 
     This eliminates unweighted background-noise bridging and fringe-satellite splitting
-    (Protocol v3.3 ``F-05``, ``H-06``) while guaranteeing ``max_diameter_A`` strictly on
+    (Protocol v3.4 ``F-05``, ``H-06``) while guaranteeing ``max_diameter_A`` strictly on
     every emitted cluster and preserving exact SE(3) and residue-order permutation invariance.
     """
     m = cand_dmat.shape[0]
@@ -314,17 +315,21 @@ def build_surface_and_distal_mask(
     ca_neighbors_10a: np.ndarray,
     ortho_indices: Sequence[int] | set[int],
     ortho_partner_coords: np.ndarray | None = None,
-    ortho_buffer_A: float = 4.5,
+    ortho_buffer_A: float = 0.0,
     rsasa_min: float = 0.05,
     burial_pct: float = 90.0,
+    exclude_indices: Sequence[int] | set[int] = (),
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Step P2: Build orthosteric-excluded distal mask and burial-safe surface mask.
+    """Step P2: Build orthosteric-excluded distal mask and burial-safe surface mask (Protocol v3.4).
 
-    Masks out all ``ortho_indices`` directly, AND when ``ortho_partner_coords``
-    (orthosteric ligand/DNA heavy atoms) is supplied, masks any residue with any
-    heavy atom within ``ortho_buffer_A`` (default 4.5 Å) of ``ortho_partner_coords``.
-    Never double-buffers around ``ortho_indices`` residue atoms. Applies the
-    burial-safe surface filter:
+    Masks out all ``ortho_indices`` directly (and any optional ``exclude_indices``,
+    such as ``known_secondary_allosteric_residues``). Because manifest
+    ``orthosteric_residues`` are already curated via 4.5 Å ligand heavy-atom contact
+    and Gate G-E1 guarantees >= 6.0 Å orthosteric-allosteric separation, the explicit
+    runtime default is ``ortho_buffer_A = 0.0`` (zero extra double-buffering). When a
+    caller explicitly supplies both ``ortho_partner_coords`` and ``ortho_buffer_A > 0``,
+    any residue with a heavy atom within ``ortho_buffer_A`` of ``ortho_partner_coords``
+    is also masked. Applies the burial-safe surface filter:
     ``(rsasa >= rsasa_min) | (ca_neighbors_10a <= np.percentile(ca_neighbors_10a, burial_pct))``.
 
     Returns
@@ -365,7 +370,13 @@ def build_surface_and_distal_mask(
                 if float(np.min(dists)) <= ortho_buffer_A:
                     is_ortho_or_buffer[i] = True
 
-    distal_mask = ~is_ortho_or_buffer
+    is_excluded = np.zeros(n, dtype=bool)
+    for idx in exclude_indices:
+        ii = int(idx)
+        if 0 <= ii < n:
+            is_excluded[ii] = True
+
+    distal_mask = (~is_ortho_or_buffer) & (~is_excluded)
     burial_thresh = float(np.percentile(neigh_arr, burial_pct))
     surface_mask = (rsasa_arr >= rsasa_min) | (neigh_arr <= burial_thresh)
     eligible_mask = distal_mask & surface_mask
@@ -373,7 +384,7 @@ def build_surface_and_distal_mask(
 
 
 def compute_k_cand(n_surf: int) -> int:
-    """Step P3a: Adaptive surface-area-scaled candidate pool size (Protocol v3.3, H-06).
+    """Step P3a: Adaptive surface-area-scaled candidate pool size (Protocol v3.4, H-06).
 
     For ``n_surf < 15``, returns ``n_surf``. Otherwise:
     :math:`k_{\\text{cand}}(N_{\\text{surf}}) = \\min(N_{\\text{surf}}, \\min(\\max(15, \\lfloor 0.40 N_{\\text{surf}} \\rfloor), \\max(60, \\lceil 1.3 \\cdot N_{\\text{surf}}^{2/3} \\rceil)))`.
@@ -452,7 +463,8 @@ def project_to_top5_sites(
     ca_neighbors_10a: np.ndarray | None = None,
     ortho_indices: Sequence[int] | set[int] = (),
     ortho_partner_coords: np.ndarray | None = None,
-    ortho_buffer_A: float = 4.5,
+    ortho_buffer_A: float = 0.0,
+    exclude_indices: Sequence[int] | set[int] = (),
     rsasa_min: float = 0.05,
     burial_pct: float = 90.0,
     use_geodesic: bool | None = None,
@@ -464,7 +476,16 @@ def project_to_top5_sites(
     top_k_sites: int = 5,
     top_m_score_mean: int = 5,
 ) -> ProjectionResult:
-    """Steps P2 + P3: Size-Invariant Percolation-Proof Projection to Top-5 Sites.
+    """Steps P2 + P3: Size-Invariant Percolation-Proof Projection to Top-5 Sites (Protocol v3.4).
+
+    Canonical universal projection settings:
+    - Explicit runtime ``ortho_buffer_A = 0.0`` (orthosteric residues are curated at 4.5 Å
+      heavy-atom contact; Gate G-E1 enforces >= 6.0 Å separation).
+    - Candidate pool ``k_cand = min(n_above_floor, floor(0.40 * N_surf), max(60, ceil(1.3 * N_surf^(2/3))))``.
+    - Hazen midpoint probit normal-scores ``Phi^{-1}((r - 0.5) / N_surf)`` uniformly over all
+      ``N_surf`` eligible residues (monotone-transform invariant, unit-scale ``sigma_surf = 1.0``).
+    - Score-Prioritized Cohesive Core Clustering with ``score_cohesion_sigma = 1.4`` and
+      hard cluster diameter cap ``max_diameter_A = 24.0 Å``.
 
     Parameters
     ----------
@@ -475,8 +496,8 @@ def project_to_top5_sites(
     residue_keys:
         Canonical residue keys ``"<auth_asym_id>:<auth_seq_id><ins_code>"`` of length ``N``.
     heavy_atoms_by_idx:
-        Per-residue list of ``(atom_name, element, xyz)`` tuples for exact 4.5 Å
-        heavy-atom orthosteric ligand buffer masking. Falls back to Cα when ``None``.
+        Per-residue list of ``(atom_name, element, xyz)`` tuples when optional
+        ``ortho_buffer_A > 0`` heavy-atom ligand buffering is explicitly requested.
     rsasa:
         Per-residue relative SASA ``(N,)``. Defaults to ``1.0`` if ``None``.
     ca_neighbors_10a:
@@ -485,15 +506,19 @@ def project_to_top5_sites(
         Indices of orthosteric residues to mask directly.
     ortho_partner_coords:
         Optional ``(M, 3)`` heavy-atom coordinates of orthosteric ligand/DNA partner
-        (``ortho_buffer_A`` applies strictly around these partner atoms).
+        (``ortho_buffer_A`` applies strictly around these partner atoms when ``> 0.0``).
+    ortho_buffer_A:
+        Additional heavy-atom buffer around ``ortho_partner_coords`` (default ``0.0 Å``).
+    exclude_indices:
+        Optional indices to exclude from distal evaluation & clustering (e.g., known
+        secondary allosteric residues).
     use_geodesic:
         Force contact-graph geodesic clustering (``True``), Euclidean (``False``),
         or auto-detect elongated coiled-coils (``None``, default).
     max_diameter_A:
-        Hard cluster diameter cap in Ångströms (default ``24.0 Å``,
-        per Protocol v3.3 Score-Prioritized Cohesive Core Clustering).
+        Hard cluster diameter cap in Ångströms (default ``24.0 Å``).
     linkage_method:
-        Retained for backward API compatibility (unused by Protocol v3.3 cohesive core clustering).
+        Retained for backward API compatibility (unused by cohesive core clustering).
     min_cluster_size:
         Minimum residues required per emitted site (default ``3``).
     min_centroid_sep_A:
@@ -535,6 +560,7 @@ def project_to_top5_sites(
         ortho_buffer_A=ortho_buffer_A,
         rsasa_min=rsasa_min,
         burial_pct=burial_pct,
+        exclude_indices=exclude_indices,
     )
 
     n_ortho_masked = int((~distal_mask).sum())
@@ -542,7 +568,7 @@ def project_to_top5_sites(
     n_surf = int(eligible_idx.size)
     elig_scores = score_arr[eligible_idx] if n_surf > 0 else np.zeros(0, dtype=np.float64)
 
-    # Protocol v3.3 (H-06): Uniform floor exclusion without a 50% sparsity cliff.
+    # Protocol v3.4 (H-06): Uniform floor exclusion without a 50% sparsity cliff.
     # Never admit constant-floor background residues into k_cand, while computing
     # Van der Waerden probit uniformly over all n_surf eligible residues below so
     # 49% vs 51% floor background creates ZERO discontinuity.
@@ -560,7 +586,7 @@ def project_to_top5_sites(
 
     sites: list[ProjectedSite] = []
     if k_cand >= min_cluster_size:
-        # Protocol v3.3 (F-RT-12): Chain-interleaved canonical tie-breaking eliminates
+        # Protocol v3.4 (F-RT-12): Chain-interleaved canonical tie-breaking eliminates
         # Chain-A lexicographical dominance on symmetric homodimers while preserving
         # strict permutation invariance. Within each exact score tie, residues are
         # ordered round-robin across chains by (rank_within_chain, chain, key).
@@ -597,7 +623,7 @@ def project_to_top5_sites(
             elig_sorted.extend(block)
             pos_cursor = end_cursor
 
-        # Protocol v3.3 (H-06 / F-RT-12): Tightened boundary tie-block expansion capped
+        # Protocol v3.4 (H-06 / F-RT-12): Tightened boundary tie-block expansion capped
         # at base_k_cand + n_chains prevents 1.3x-2.0x candidate pool inflation on discrete
         # pocket-constant solvers while avoiding mid-tie chain splits on symmetric oligomers.
         n_chains = max(
@@ -634,10 +660,10 @@ def project_to_top5_sites(
         cand_dmat = 0.5 * (cand_dmat + cand_dmat.T)
         np.fill_diagonal(cand_dmat, 0.0)
 
-        # Protocol v3.3 (F-RT-06, H-06): Van der Waerden probit normal-scores computed
-        # UNIFORMLY over all n_surf eligible residues guarantee exact 0.00e+00 invariance
-        # to strictly monotone score transforms AND remove the 49%->51% sparsity cliff,
-        # while locking score_cohesion_sigma = 1.4 consistently across code and protocol.
+        # Protocol v3.4 (F-RT-06, H-06): Hazen midpoint probit normal-scores
+        # Phi^{-1}((rank - 0.5) / N_surf) computed UNIFORMLY over all n_surf eligible
+        # residues guarantee exact 0.00e+00 invariance to strictly monotone score transforms
+        # AND remove the 49%->51% sparsity cliff, while locking score_cohesion_sigma = 1.4.
         z_full = np.full(n, -10.0, dtype=np.float64)
         scale_global_idx = eligible_idx
         scale_scores = score_arr[scale_global_idx]
@@ -748,11 +774,15 @@ def project_cleaned_structure(
     ortho_keys: Sequence[str] | set[str] = (),
     *,
     ortho_partner_coords: np.ndarray | None = None,
+    exclude_keys: Sequence[str] | set[str] = (),
     **kwargs: Any,
 ) -> ProjectionResult:
-    """Convenience wrapper accepting a ``CleanedStructure`` and canonical orthosteric keys."""
+    """Convenience wrapper accepting a ``CleanedStructure`` and canonical orthosteric/excluded keys."""
     ortho_indices = [
         structure.key_to_idx[k] for k in ortho_keys if k in structure.key_to_idx
+    ]
+    exclude_indices = [
+        structure.key_to_idx[k] for k in exclude_keys if k in structure.key_to_idx
     ]
     residue_keys = [r.key for r in structure.residues]
     return project_to_top5_sites(
@@ -764,5 +794,250 @@ def project_cleaned_structure(
         ca_neighbors_10a=structure.ca_neighbors_10a_array,
         ortho_indices=ortho_indices,
         ortho_partner_coords=ortho_partner_coords,
+        exclude_indices=exclude_indices,
         **kwargs,
     )
+
+
+def detect_symmetry_chain_groups(structure: Any) -> dict[str, str]:
+    """Map each chain ID in ``structure`` to its canonical homo-oligomer symmetry group representative."""
+    by_chain: dict[str, dict[str, str]] = {}
+    for r in structure.residues:
+        tok = f"{r.auth_seq_id}{r.ins_code}"
+        by_chain.setdefault(str(r.chain), {})[tok] = str(r.comp)
+
+    chains = sorted(by_chain.keys())
+    if len(chains) <= 1:
+        return {c: c for c in chains}
+
+    parent = {c: c for c in chains}
+
+    def _find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: str, b: str) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    for i, c1 in enumerate(chains):
+        m1 = by_chain[c1]
+        base1 = c1.split("-", 1)[0]
+        for c2 in chains[i + 1 :]:
+            m2 = by_chain[c2]
+            base2 = c2.split("-", 1)[0]
+            common = set(m1.keys()) & set(m2.keys())
+            min_len = min(len(m1), len(m2))
+            max_len = max(len(m1), len(m2))
+            if max_len == 0 or not common:
+                continue
+            if base1 == base2 and len(common) >= 0.80 * min_len:
+                _union(c1, c2)
+                continue
+            if min_len / float(max_len) >= 0.90 and len(common) >= 0.85 * max_len:
+                matches = sum(1 for k in common if m1[k] == m2[k])
+                if matches / float(len(common)) >= 0.90:
+                    _union(c1, c2)
+
+    return {c: _find(c) for c in chains}
+
+
+def _site_symmetry_signature(
+    residue_keys: Sequence[str],
+    chain_groups: Mapping[str, str],
+) -> frozenset[tuple[str, str]]:
+    """Collapse a site's residue keys to canonical ``(symmetry_group, resseq_token)`` pairs."""
+    sig: set[tuple[str, str]] = set()
+    for rk in residue_keys:
+        s = str(rk)
+        if ":" in s:
+            ch, tok = s.split(":", 1)
+            sig.add((chain_groups.get(ch, ch), tok))
+        else:
+            sig.add(("", s))
+    return frozenset(sig)
+
+
+def project_symmetry_collapsed_top5_sites(
+    structure: Any,
+    scores: np.ndarray | Sequence[float],
+    ortho_keys: Sequence[str] | set[str] = (),
+    *,
+    exclude_keys: Sequence[str] | set[str] = (),
+    ortho_partner_coords: np.ndarray | None = None,
+    symmetry_overlap_ji: float = 0.50,
+    top_k_sites: int = 5,
+    **kwargs: Any,
+) -> list[ProjectedSite]:
+    """Emit Top-5 distinct projected pockets after collapsing homo-oligomer symmetry duplicates (Protocol v3.4).
+
+    Prevents exact SE(3)-invariant symmetric solvers from exhausting Top-5 slots with
+    identical copies of Pocket #1 across equivalent chains of a homo-oligomer.
+    """
+    n_chains = max(1, len(getattr(structure, "chains", [])) or 1)
+    expanded_k = max(int(top_k_sites) * n_chains * 2, 30)
+    proj_full = project_cleaned_structure(
+        structure,
+        scores,
+        ortho_keys=ortho_keys,
+        exclude_keys=exclude_keys,
+        ortho_partner_coords=ortho_partner_coords,
+        top_k_sites=expanded_k,
+        **kwargs,
+    )
+    chain_groups = detect_symmetry_chain_groups(structure)
+    selected: list[ProjectedSite] = []
+    selected_sigs: list[frozenset[tuple[str, str]]] = []
+    for site in proj_full.sites:
+        if len(selected) >= int(top_k_sites):
+            break
+        sig = _site_symmetry_signature(site.residue_keys, chain_groups)
+        if any(jaccard_index(sig, prev) >= float(symmetry_overlap_ji) for prev in selected_sigs):
+            continue
+        selected_sigs.append(sig)
+        selected.append(site.model_copy(update={"rank": len(selected) + 1}))
+    return selected
+
+
+def extract_native_discrete_pocket_sites(
+    structure: Any,
+    scores: np.ndarray | Sequence[float],
+    ortho_keys: Sequence[str] | set[str] = (),
+    *,
+    exclude_keys: Sequence[str] | set[str] = (),
+    ortho_partner_coords: np.ndarray | None = None,
+    ortho_buffer_A: float = 0.0,
+    max_distinct_levels: int = 50,
+    min_pocket_size: int = 3,
+    component_cutoff_A: float = 15.0,
+    top_k_sites: int = 5,
+) -> list[ProjectedSite] | None:
+    """Extract Top-5 native discrete pocket level sets for sparse pocket-output solvers (Protocol v3.4).
+
+    Returns ``None`` for continuous dense solvers (``> max_distinct_levels`` distinct
+    above-floor score tiers, default ``50``) or degenerate all-floor score vectors.
+    For discrete-pocket solvers (``1 <= n_levels <= max_distinct_levels``), evaluates
+    each exact score tier directly without ``k_cand`` truncation, cross-level fusion,
+    or the ``24.0 Å`` diameter cap (splitting only spatially disjoint ``> 15.0 Å``
+    connected components within a shared score tier).
+    """
+    n = len(structure.residues)
+    if n == 0:
+        return None
+    score_arr = _sanitize_finite(np.asarray(scores, dtype=np.float64).reshape(n))
+    ortho_indices = [structure.key_to_idx[k] for k in ortho_keys if k in structure.key_to_idx]
+    exclude_indices = [structure.key_to_idx[k] for k in exclude_keys if k in structure.key_to_idx]
+
+    distal_mask, _, _ = build_surface_and_distal_mask(
+        ca_coords=structure.ca_coords,
+        heavy_atoms_by_idx=structure.heavy_atoms_by_idx,
+        rsasa=structure.rsasa_array,
+        ca_neighbors_10a=structure.ca_neighbors_10a_array,
+        ortho_indices=ortho_indices,
+        ortho_partner_coords=ortho_partner_coords,
+        ortho_buffer_A=ortho_buffer_A,
+        exclude_indices=exclude_indices,
+    )
+    distal_idx = np.flatnonzero(distal_mask)
+    if distal_idx.size == 0:
+        return None
+    distal_scores = score_arr[distal_idx]
+    s_min = float(np.min(distal_scores))
+    above_idx = distal_idx[distal_scores > s_min + 1e-12]
+    if above_idx.size == 0:
+        return None
+
+    # Group above-floor distal residues into distinct score levels (1e-9 clustering tol).
+    order = sorted(
+        (int(i) for i in above_idx),
+        key=lambda i: (-float(score_arr[i]), str(structure.residues[i].key)),
+    )
+    levels: list[tuple[float, list[int]]] = []
+    for idx_r in order:
+        val = float(score_arr[idx_r])
+        if not levels or abs(val - levels[-1][0]) > 1e-9 * max(1.0, abs(levels[-1][0])):
+            levels.append((val, [idx_r]))
+            if len(levels) > int(max_distinct_levels):
+                return None
+        else:
+            levels[-1][1].append(idx_r)
+
+    ca = np.asarray(structure.ca_coords, dtype=np.float64)
+    dmat = np.asarray(structure.ca_dmat, dtype=np.float64)
+    raw_pockets: list[tuple[float, int, str, list[int]]] = []
+    for level_score, member_indices in levels:
+        if len(member_indices) < int(min_pocket_size):
+            continue
+        sub_idx = np.asarray(member_indices, dtype=np.int64)
+        sub_d = dmat[np.ix_(sub_idx, sub_idx)]
+        adj = (sub_d > 0.0) & (sub_d <= float(component_cutoff_A))
+        n_comp, labels = connected_components(csr_matrix(adj), directed=False)
+        for comp_id in range(n_comp):
+            comp_local = np.flatnonzero(labels == comp_id)
+            if comp_local.size < int(min_pocket_size):
+                continue
+            comp_global = sorted(
+                (int(sub_idx[u]) for u in comp_local),
+                key=lambda i: str(structure.residues[i].key),
+            )
+            lead_key = str(structure.residues[comp_global[0]].key)
+            raw_pockets.append((float(level_score), len(comp_global), lead_key, comp_global))
+
+    raw_pockets.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    sites: list[ProjectedSite] = []
+    for level_score, n_mem, _lead_key, comp_global in raw_pockets[: int(top_k_sites)]:
+        centroid = ca[comp_global].mean(axis=0)
+        sub_d = dmat[np.ix_(comp_global, comp_global)]
+        max_diam = float(sub_d.max()) if sub_d.size > 0 else 0.0
+        sites.append(
+            ProjectedSite(
+                rank=len(sites) + 1,
+                score=level_score,
+                centroid_xyz=(float(centroid[0]), float(centroid[1]), float(centroid[2])),
+                residue_keys=[str(structure.residues[i].key) for i in comp_global],
+                n_residues=n_mem,
+                max_diameter_A=max_diam,
+            )
+        )
+    return sites
+
+
+def compute_oracle_ceiling_max_ji(
+    structure: Any,
+    allo_keys: Sequence[str] | set[str],
+    ortho_keys: Sequence[str] | set[str] = (),
+    *,
+    exclude_keys: Sequence[str] | set[str] = (),
+    true_sites: Sequence[Sequence[str]] | None = None,
+    **kwargs: Any,
+) -> float:
+    """Compute the exact max-JI@Top-5 ceiling of a 100%-accurate Oracle under canonical ``projection.py``."""
+    n = len(structure.residues)
+    if n == 0:
+        return 0.0
+    allo_set = set(allo_keys)
+    oracle_scores = np.asarray(
+        [1.0 if r.key in allo_set else 0.0 for r in structure.residues],
+        dtype=np.float64,
+    )
+    proj = project_cleaned_structure(
+        structure,
+        oracle_scores,
+        ortho_keys=ortho_keys,
+        exclude_keys=exclude_keys,
+        **kwargs,
+    )
+    ca_by_key = {r.key: structure.ca_coords[i] for i, r in enumerate(structure.residues)}
+    hits = evaluate_top5_hits(
+        proj.sites,
+        allo_keys,
+        true_sites=true_sites,
+        ca_coords_by_key=ca_by_key,
+    )
+    return float(hits["max_ji_top5"])

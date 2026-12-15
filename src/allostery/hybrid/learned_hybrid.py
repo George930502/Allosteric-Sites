@@ -1,6 +1,6 @@
 """Learned Hybrid Allosteric & Binding-Site Discovery Solvers.
 
-Implements five active learned-hybrid baselines under ``evalpipe 0.4.0``
+Implements five active learned-hybrid baselines under ``evalpipe 0.5.0``
 (``paradigm="hybrid_prior"``, ``taxonomy_group="hybrid"``) spanning subtypes
 ``H-CM``, ``H-CD``, and ``H-MD``:
 
@@ -27,6 +27,7 @@ Every external subprocess runs strictly inside ``tempfile.TemporaryDirectory()``
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -34,6 +35,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -51,6 +53,7 @@ from allostery._learned_shared import (
     ml_env_python,
     ml_tool_path,
     resolve_orthosteric_indices,
+    resolve_solver_timeout_sec,
     resolve_tool,
     run_python_worker,
     write_cleaned_pdb,
@@ -84,10 +87,20 @@ _ALLOPRED_FEATURE_RANGES: dict[str, tuple[float, float]] = {
 _ALLOPRED_DRIVER_SCRIPT = r"""
 import json
 import os
-import re
 import subprocess
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+
+# Pin BLAS/OpenMP to single thread per process before importing NumPy/SciPy so
+# worker processes never oversubscribe CPU threads during parallel ANM eigh().
+for _thr_var in (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+):
+    os.environ[_thr_var] = "1"
 
 import numpy as np
 import scipy.linalg as _sla
@@ -112,161 +125,65 @@ def _compat_eigh(a, b=None, lower=True, eigvals_only=False, overwrite_a=False,
 
 _sla.eigh = _compat_eigh
 
-allopred_repo = Path(sys.argv[1]).resolve()
-svm_classify_bin = Path(sys.argv[2]).resolve()
-input_prefix = sys.argv[3]
-act_res_filepath = Path(sys.argv[4]).resolve()
-out_json_path = Path(sys.argv[5]).resolve()
-
-sys.path.insert(0, str(allopred_repo))
-
-from prody import ANM, confProDy, parsePDB, sliceModel  # noqa: E402
-from functions.nma_methods import GammaResidue, quantify_difference  # noqa: E402
-from functions.pocket_methods import count_pockets, extract_info  # noqa: E402
-
-confProDy(verbosity="none")
-
 SPRING_FRAC = 1.5
 NMA_CUTOFF = 15
+_WORKER_STATE = {}
 
-pdb_file = f"{input_prefix}.pdb"
-pro = parsePDB(pdb_file)
-calphas = pro.select("calpha")
-if calphas is None or calphas.numAtoms() == 0:
-    out_json_path.write_text(json.dumps({"pocket_svm_scores": [], "pocket_residue_triples": []}), encoding="utf-8")
-    sys.exit(0)
 
-act_res_text = act_res_filepath.read_text(encoding="utf-8").strip()
-active_res = [tok.strip() for tok in act_res_text.split(",") if tok.strip()]
-act_sel_list = []
-for tok in active_res:
-    parts = tok.split(":")
-    if len(parts) == 2:
-        rnum_str, ch_str = parts[0].strip(), parts[1].strip()
-        if rnum_str.startswith("-"):
-            act_sel_list.append(f"(chain {ch_str} and resnum `{rnum_str}`)")
-        else:
-            act_sel_list.append(f"(chain {ch_str} and resnum {rnum_str})")
+def _init_pocket_worker(
+    allopred_repo_str,
+    pdb_file,
+    act_selector,
+    ref_npz_path,
+    n_modes_100,
+    n_modes_200,
+    n_modes_total,
+):
+    for _var in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+    ):
+        os.environ[_var] = "1"
+    if allopred_repo_str not in sys.path:
+        sys.path.insert(0, allopred_repo_str)
 
-if not act_sel_list:
-    out_json_path.write_text(json.dumps({"pocket_svm_scores": [], "pocket_residue_triples": []}), encoding="utf-8")
-    sys.exit(0)
+    from prody import ANM, confProDy, parsePDB, sliceModel
+    from functions.nma_methods import GammaResidue, quantify_difference
 
-act_selector = " or ".join(act_sel_list)
-act_sel = calphas.select(act_selector)
-if act_sel is None or act_sel.numAtoms() == 0:
-    out_json_path.write_text(json.dumps({"pocket_svm_scores": [], "pocket_residue_triples": []}), encoding="utf-8")
-    sys.exit(0)
-act_res_indices = list(dict.fromkeys(int(x) for x in act_sel.getResindices()))
+    confProDy(verbosity="none")
+    pro = parsePDB(pdb_file)
+    calphas = pro.select("calpha")
+    with np.load(ref_npz_path) as ref_data:
+        anm_ref = ANM("normal_sliced")
+        anm_ref.setEigens(ref_data["eigvecs"], ref_data["eigvals"])
 
-pocket_count = count_pockets("", input_prefix)
-if pocket_count == 0:
-    out_json_path.write_text(json.dumps({"pocket_svm_scores": [], "pocket_residue_triples": []}), encoding="utf-8")
-    sys.exit(0)
+    _WORKER_STATE["calphas"] = calphas
+    _WORKER_STATE["act_selector"] = act_selector
+    _WORKER_STATE["anm_used"] = anm_ref
+    _WORKER_STATE["n_modes_100"] = int(n_modes_100)
+    _WORKER_STATE["n_modes_200"] = int(n_modes_200)
+    _WORKER_STATE["n_modes_total"] = int(n_modes_total)
+    _WORKER_STATE["ANM"] = ANM
+    _WORKER_STATE["sliceModel"] = sliceModel
+    _WORKER_STATE["GammaResidue"] = GammaResidue
+    _WORKER_STATE["quantify_difference"] = quantify_difference
 
-pocket_info_list = [
-    "Score :",
-    "Druggability Score :",
-    "Number of Alpha Spheres :",
-    "Total SASA :",
-    "Polar SASA :",
-    "Apolar SASA :",
-    "Volume :",
-    "Mean local hydrophobic density :",
-    "Mean alpha sphere radius :",
-    "Mean alp. sph. solvent access :",
-    "Apolar alpha sphere proportion :",
-    "Hydrophobicity score:",
-    "Volume score:",
-    "Polarity score:",
-    "Charge score :",
-    "Proportion of polar atoms:",
-    "Alpha sphere density :",
-    "Cent. of mass - Alpha Sphere max dist:",
-    "Flexibility :",
-]
-pockets_info = extract_info("", input_prefix, pocket_info_list)
 
-# Build fast (chain, resnum, icode) -> prody resindex lookup on calphas
-ca_resindices = calphas.getResindices()
-ca_chains = calphas.getChids()
-ca_resnums = calphas.getResnums()
-ca_icodes = calphas.getIcodes()
-ca_coords = calphas.getCoords()
-resindex_to_coord = {int(ri): ca_coords[i] for i, ri in enumerate(ca_resindices)}
-triple_to_resindex = {}
-for i in range(len(ca_resindices)):
-    ch = str(ca_chains[i]).strip()
-    rn = int(ca_resnums[i])
-    ic = str(ca_icodes[i]).strip()
-    triple_to_resindex[(ch, rn, ic)] = int(ca_resindices[i])
+def _eval_single_pocket(task):
+    pocket_no, indices_to_perturb = task
+    calphas = _WORKER_STATE["calphas"]
+    act_selector = _WORKER_STATE["act_selector"]
+    anm_used = _WORKER_STATE["anm_used"]
+    n_modes_100 = _WORKER_STATE["n_modes_100"]
+    n_modes_200 = _WORKER_STATE["n_modes_200"]
+    n_modes_total = _WORKER_STATE["n_modes_total"]
+    ANM = _WORKER_STATE["ANM"]
+    sliceModel = _WORKER_STATE["sliceModel"]
+    GammaResidue = _WORKER_STATE["GammaResidue"]
+    quantify_difference = _WORKER_STATE["quantify_difference"]
 
-# Mechanical shim #2: fpocket 4.x uses 1-indexed pocket1_atm.pdb..pocketN_atm.pdb
-pockets_dir = Path(f"{input_prefix}_out") / "pockets"
-pockets_res = {}
-pocket_residue_triples = []
-for pocket_no in range(pocket_count):
-    cand_1idx = pockets_dir / f"pocket{pocket_no + 1}_atm.pdb"
-    cand_0idx = pockets_dir / f"pocket{pocket_no}_atm.pdb"
-    pfile = cand_1idx if cand_1idx.exists() else cand_0idx
-    res_indices = []
-    seen_ri = set()
-    triples = []
-    seen_triples = set()
-    if pfile.exists():
-        for line in pfile.read_text(encoding="utf-8", errors="ignore").splitlines():
-            if not line.startswith("ATOM  ") or len(line) < 27:
-                continue
-            ch = line[21].strip()
-            rnum_s = line[22:26].strip()
-            ic = line[26].strip()
-            try:
-                rn = int(rnum_s)
-            except ValueError:
-                continue
-            triple = (ch, rn, ic)
-            if triple not in seen_triples:
-                seen_triples.add(triple)
-                triples.append([ch, rn, ic])
-            ri = triple_to_resindex.get(triple)
-            if ri is None:
-                ri = triple_to_resindex.get((ch, rn, ""))
-            if ri is not None and ri not in seen_ri:
-                seen_ri.add(ri)
-                res_indices.append(ri)
-    pockets_res[pocket_no] = res_indices
-    pocket_residue_triples.append(triples)
-
-# Distance from each pocket C-alpha centroid to active site C-alpha centroid
-active_coords = np.asarray([resindex_to_coord[ri] for ri in act_res_indices], dtype=np.float64)
-active_center = np.mean(active_coords, axis=0)
-pockets_dist = {}
-for pocket_no in range(pocket_count):
-    rlist = pockets_res[pocket_no]
-    if rlist:
-        pcoords = np.asarray([resindex_to_coord[ri] for ri in rlist], dtype=np.float64)
-        pcenter = np.mean(pcoords, axis=0)
-        pockets_dist[pocket_no] = round(float(np.linalg.norm(pcenter - active_center)), 1)
-    else:
-        pockets_dist[pocket_no] = 0.0
-
-# Run unperturbed ANM
-anm = ANM("normal")
-anm.buildHessian(calphas, cutoff=NMA_CUTOFF, gamma=1)
-anm.calcModes(n_modes=None)
-anm_used, _ = sliceModel(anm, calphas, act_selector)
-n_modes_total = len(anm)
-n_modes_100 = min(100, n_modes_total)
-n_modes_200 = min(200, n_modes_total)
-
-act_res_set = set(act_res_indices)
-results = {}
-for pocket_no in range(pocket_count):
-    rlist = pockets_res[pocket_no]
-    if not rlist or n_modes_total == 0:
-        results[pocket_no] = [0.0, 0.0, 0.0]
-        continue
-    indices_to_perturb = [i for i in rlist if i not in act_res_set]
     anm_mod = ANM("modified")
     anm_mod.buildHessian(
         calphas,
@@ -278,80 +195,287 @@ for pocket_no in range(pocket_count):
     diff_100 = float(quantify_difference(anm_used, anm_mod_used, no_modes=n_modes_100))
     diff_200 = float(quantify_difference(anm_used, anm_mod_used, no_modes=n_modes_200))
     diff_all = float(quantify_difference(anm_used, anm_mod_used, no_modes=n_modes_total))
-    results[pocket_no] = [diff_100, diff_200, diff_all]
+    return pocket_no, [diff_100, diff_200, diff_all]
 
-# Build exact 7 SVM features matching run_allopred.py lines 207-276
-svm_features = [
-    ("Number of Alpha Spheres :_r", "raw"),
-    ("E_200", "ranked"),
-    ("Score :_r", "raw"),
-    ("E_all", "ranked"),
-    ("dist_to_active_r", "raw"),
-    ("pocket_size_r", "raw"),
-    ("fpocket_rank_r", "raw"),
-]
-svm_features_range = {
-    "Number of Alpha Spheres :_r": (36.0, 2276.0),
-    "Score :_r": (-6.782, 70.118),
-    "dist_to_active_r": (0.1, 110.6),
-    "pocket_size_r": (2.0, 275.0),
-    "fpocket_rank_r": (0.0, 83.0),
-}
 
-rows = []
-for pocket_no in range(pocket_count):
-    psize = max(len(pockets_res[pocket_no]), 1)
-    rows.append({
-        "fpocket_rank": pocket_no,
-        "pocket_size": float(len(pockets_res[pocket_no])),
-        "dist_to_active": float(pockets_dist[pocket_no]),
-        "E_200": float(results[pocket_no][1]) / float(psize),
-        "E_all": float(results[pocket_no][2]) / float(psize),
-        "Number of Alpha Spheres :": float(pockets_info[pocket_no]["Number of Alpha Spheres :"]),
-        "Score :": float(pockets_info[pocket_no]["Score :"]),
-    })
+def main():
+    allopred_repo = Path(sys.argv[1]).resolve()
+    svm_classify_bin = Path(sys.argv[2]).resolve()
+    input_prefix = sys.argv[3]
+    act_res_filepath = Path(sys.argv[4]).resolve()
+    out_json_path = Path(sys.argv[5]).resolve()
 
-pocket_feats = {p: {} for p in range(pocket_count)}
-for feat_name, mode in svm_features:
-    base_col = feat_name[:-2] if mode == "raw" else feat_name
-    ordered = sorted(rows, key=lambda r: (-float(r[base_col]), int(r["fpocket_rank"])))
-    for rank_i, row in enumerate(ordered):
-        pno = int(row["fpocket_rank"])
-        if mode == "ranked":
-            pocket_feats[pno][feat_name] = round((rank_i + 1) / float(len(ordered)), 4)
+    sys.path.insert(0, str(allopred_repo))
+
+    from prody import ANM, confProDy, parsePDB, sliceModel  # noqa: E402
+    from functions.nma_methods import GammaResidue, quantify_difference  # noqa: E402
+    from functions.pocket_methods import count_pockets, extract_info  # noqa: E402
+
+    confProDy(verbosity="none")
+
+    pdb_file = f"{input_prefix}.pdb"
+    pro = parsePDB(pdb_file)
+    calphas = pro.select("calpha")
+    if calphas is None or calphas.numAtoms() == 0:
+        out_json_path.write_text(json.dumps({"pocket_svm_scores": [], "pocket_residue_triples": []}), encoding="utf-8")
+        sys.exit(0)
+
+    act_res_text = act_res_filepath.read_text(encoding="utf-8").strip()
+    active_res = [tok.strip() for tok in act_res_text.split(",") if tok.strip()]
+    act_sel_list = []
+    for tok in active_res:
+        parts = tok.split(":")
+        if len(parts) == 2:
+            rnum_str, ch_str = parts[0].strip(), parts[1].strip()
+            if rnum_str.startswith("-"):
+                act_sel_list.append(f"(chain {ch_str} and resnum `{rnum_str}`)")
+            else:
+                act_sel_list.append(f"(chain {ch_str} and resnum {rnum_str})")
+
+    if not act_sel_list:
+        out_json_path.write_text(json.dumps({"pocket_svm_scores": [], "pocket_residue_triples": []}), encoding="utf-8")
+        sys.exit(0)
+
+    act_selector = " or ".join(act_sel_list)
+    act_sel = calphas.select(act_selector)
+    if act_sel is None or act_sel.numAtoms() == 0:
+        out_json_path.write_text(json.dumps({"pocket_svm_scores": [], "pocket_residue_triples": []}), encoding="utf-8")
+        sys.exit(0)
+    act_res_indices = list(dict.fromkeys(int(x) for x in act_sel.getResindices()))
+
+    pocket_count = count_pockets("", input_prefix)
+    if pocket_count == 0:
+        out_json_path.write_text(json.dumps({"pocket_svm_scores": [], "pocket_residue_triples": []}), encoding="utf-8")
+        sys.exit(0)
+
+    pocket_info_list = [
+        "Score :",
+        "Druggability Score :",
+        "Number of Alpha Spheres :",
+        "Total SASA :",
+        "Polar SASA :",
+        "Apolar SASA :",
+        "Volume :",
+        "Mean local hydrophobic density :",
+        "Mean alpha sphere radius :",
+        "Mean alp. sph. solvent access :",
+        "Apolar alpha sphere proportion :",
+        "Hydrophobicity score:",
+        "Volume score:",
+        "Polarity score:",
+        "Charge score :",
+        "Proportion of polar atoms:",
+        "Alpha sphere density :",
+        "Cent. of mass - Alpha Sphere max dist:",
+        "Flexibility :",
+    ]
+    pockets_info = extract_info("", input_prefix, pocket_info_list)
+
+    # Build fast (chain, resnum, icode) -> prody resindex lookup on calphas
+    ca_resindices = calphas.getResindices()
+    ca_chains = calphas.getChids()
+    ca_resnums = calphas.getResnums()
+    ca_icodes = calphas.getIcodes()
+    ca_coords = calphas.getCoords()
+    resindex_to_coord = {int(ri): ca_coords[i] for i, ri in enumerate(ca_resindices)}
+    triple_to_resindex = {}
+    for i in range(len(ca_resindices)):
+        ch = str(ca_chains[i]).strip()
+        rn = int(ca_resnums[i])
+        ic = str(ca_icodes[i]).strip()
+        triple_to_resindex[(ch, rn, ic)] = int(ca_resindices[i])
+
+    # Mechanical shim #2: fpocket 4.x uses 1-indexed pocket1_atm.pdb..pocketN_atm.pdb
+    pockets_dir = Path(f"{input_prefix}_out") / "pockets"
+    pockets_res = {}
+    pocket_residue_triples = []
+    for pocket_no in range(pocket_count):
+        cand_1idx = pockets_dir / f"pocket{pocket_no + 1}_atm.pdb"
+        cand_0idx = pockets_dir / f"pocket{pocket_no}_atm.pdb"
+        pfile = cand_1idx if cand_1idx.exists() else cand_0idx
+        res_indices = []
+        seen_ri = set()
+        triples = []
+        seen_triples = set()
+        if pfile.exists():
+            for line in pfile.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if not line.startswith("ATOM  ") or len(line) < 27:
+                    continue
+                ch = line[21].strip()
+                rnum_s = line[22:26].strip()
+                ic = line[26].strip()
+                try:
+                    rn = int(rnum_s)
+                except ValueError:
+                    continue
+                triple = (ch, rn, ic)
+                if triple not in seen_triples:
+                    seen_triples.add(triple)
+                    triples.append([ch, rn, ic])
+                ri = triple_to_resindex.get(triple)
+                if ri is None:
+                    ri = triple_to_resindex.get((ch, rn, ""))
+                if ri is not None and ri not in seen_ri:
+                    seen_ri.add(ri)
+                    res_indices.append(ri)
+        pockets_res[pocket_no] = res_indices
+        pocket_residue_triples.append(triples)
+
+    # Distance from each pocket C-alpha centroid to active site C-alpha centroid
+    active_coords = np.asarray([resindex_to_coord[ri] for ri in act_res_indices], dtype=np.float64)
+    active_center = np.mean(active_coords, axis=0)
+    pockets_dist = {}
+    for pocket_no in range(pocket_count):
+        rlist = pockets_res[pocket_no]
+        if rlist:
+            pcoords = np.asarray([resindex_to_coord[ri] for ri in rlist], dtype=np.float64)
+            pcenter = np.mean(pcoords, axis=0)
+            pockets_dist[pocket_no] = round(float(np.linalg.norm(pcenter - active_center)), 1)
         else:
-            lo, hi = svm_features_range[feat_name]
-            scaled = (float(row[base_col]) - lo) / float(hi - lo)
-            pocket_feats[pno][feat_name] = round(scaled, 4)
+            pockets_dist[pocket_no] = 0.0
 
-svm_in = Path(f"{input_prefix}.svm")
-svm_lines = []
-for pno in range(pocket_count):
-    parts = ["0 "]
-    for idx, (feat_name, _) in enumerate(svm_features):
-        parts.append(f" {idx + 1}:{pocket_feats[pno][feat_name]}")
-    svm_lines.append("".join(parts))
-svm_in.write_text("\n".join(svm_lines) + "\n", encoding="utf-8")
+    # Run unperturbed ANM
+    anm = ANM("normal")
+    anm.buildHessian(calphas, cutoff=NMA_CUTOFF, gamma=1)
+    anm.calcModes(n_modes=None)
+    anm_used, _ = sliceModel(anm, calphas, act_selector)
+    n_modes_total = len(anm)
+    n_modes_100 = min(100, n_modes_total)
+    n_modes_200 = min(200, n_modes_total)
 
-svm_pred = Path(f"{input_prefix}.pred")
-svm_model = allopred_repo / "svm_model.txt"
-proc = subprocess.run(
-    [str(svm_classify_bin), str(svm_in), str(svm_model), str(svm_pred)],
-    capture_output=True,
-    text=True,
-    check=False,
-)
-if proc.returncode != 0:
-    raise RuntimeError(f"svm_classify failed (rc={proc.returncode}): {(proc.stderr or proc.stdout)[:400]}")
+    act_res_set = set(act_res_indices)
+    results = {}
+    pending_tasks = []
+    for pocket_no in range(pocket_count):
+        rlist = pockets_res[pocket_no]
+        if not rlist or n_modes_total == 0:
+            results[pocket_no] = [0.0, 0.0, 0.0]
+            continue
+        indices_to_perturb = [i for i in rlist if i not in act_res_set]
+        pending_tasks.append((pocket_no, indices_to_perturb))
 
-pred_scores = [float(line.strip()) for line in svm_pred.read_text(encoding="utf-8").splitlines() if line.strip()]
-out_json_path.write_text(
-    json.dumps({
-        "pocket_svm_scores": pred_scores,
-        "pocket_residue_triples": pocket_residue_triples,
-    }),
-    encoding="utf-8",
-)
+    default_workers = min(8, os.cpu_count() or 1)
+    try:
+        n_workers = max(1, int(os.environ.get("ALLOPRED_WORKERS", str(default_workers))))
+    except ValueError:
+        n_workers = max(1, default_workers)
+    effective_workers = min(n_workers, len(pending_tasks)) if pending_tasks else 1
+
+    if effective_workers <= 1:
+        for pocket_no, indices_to_perturb in pending_tasks:
+            anm_mod = ANM("modified")
+            anm_mod.buildHessian(
+                calphas,
+                cutoff=NMA_CUTOFF,
+                gamma=GammaResidue(calphas, res_nos=indices_to_perturb, frac_change=SPRING_FRAC),
+            )
+            anm_mod.calcModes(n_modes=None)
+            anm_mod_used, _ = sliceModel(anm_mod, calphas, act_selector)
+            diff_100 = float(quantify_difference(anm_used, anm_mod_used, no_modes=n_modes_100))
+            diff_200 = float(quantify_difference(anm_used, anm_mod_used, no_modes=n_modes_200))
+            diff_all = float(quantify_difference(anm_used, anm_mod_used, no_modes=n_modes_total))
+            results[pocket_no] = [diff_100, diff_200, diff_all]
+    else:
+        ref_npz_path = str(Path(f"{input_prefix}_anm_ref.npz").resolve())
+        np.savez(
+            ref_npz_path,
+            eigvecs=anm_used.getEigvecs(),
+            eigvals=anm_used.getEigvals(),
+        )
+        # Release parent's full unperturbed ANM before spawning workers to reduce peak RSS.
+        del anm
+        with ProcessPoolExecutor(
+            max_workers=effective_workers,
+            initializer=_init_pocket_worker,
+            initargs=(
+                str(allopred_repo),
+                str(Path(pdb_file).resolve()),
+                act_selector,
+                ref_npz_path,
+                n_modes_100,
+                n_modes_200,
+                n_modes_total,
+            ),
+        ) as executor:
+            for pocket_no, diffs in executor.map(_eval_single_pocket, pending_tasks):
+                results[pocket_no] = diffs
+
+    # Build exact 7 SVM features matching run_allopred.py lines 207-276
+    svm_features = [
+        ("Number of Alpha Spheres :_r", "raw"),
+        ("E_200", "ranked"),
+        ("Score :_r", "raw"),
+        ("E_all", "ranked"),
+        ("dist_to_active_r", "raw"),
+        ("pocket_size_r", "raw"),
+        ("fpocket_rank_r", "raw"),
+    ]
+    svm_features_range = {
+        "Number of Alpha Spheres :_r": (36.0, 2276.0),
+        "Score :_r": (-6.782, 70.118),
+        "dist_to_active_r": (0.1, 110.6),
+        "pocket_size_r": (2.0, 275.0),
+        "fpocket_rank_r": (0.0, 83.0),
+    }
+
+    rows = []
+    for pocket_no in range(pocket_count):
+        psize = max(len(pockets_res[pocket_no]), 1)
+        rows.append({
+            "fpocket_rank": pocket_no,
+            "pocket_size": float(len(pockets_res[pocket_no])),
+            "dist_to_active": float(pockets_dist[pocket_no]),
+            "E_200": float(results[pocket_no][1]) / float(psize),
+            "E_all": float(results[pocket_no][2]) / float(psize),
+            "Number of Alpha Spheres :": float(pockets_info[pocket_no]["Number of Alpha Spheres :"]),
+            "Score :": float(pockets_info[pocket_no]["Score :"]),
+        })
+
+    pocket_feats = {p: {} for p in range(pocket_count)}
+    for feat_name, mode in svm_features:
+        base_col = feat_name[:-2] if mode == "raw" else feat_name
+        ordered = sorted(rows, key=lambda r: (-float(r[base_col]), int(r["fpocket_rank"])))
+        for rank_i, row in enumerate(ordered):
+            pno = int(row["fpocket_rank"])
+            if mode == "ranked":
+                pocket_feats[pno][feat_name] = round((rank_i + 1) / float(len(ordered)), 4)
+            else:
+                lo, hi = svm_features_range[feat_name]
+                scaled = (float(row[base_col]) - lo) / float(hi - lo)
+                pocket_feats[pno][feat_name] = round(scaled, 4)
+
+    svm_in = Path(f"{input_prefix}.svm")
+    svm_lines = []
+    for pno in range(pocket_count):
+        parts = ["0 "]
+        for idx, (feat_name, _) in enumerate(svm_features):
+            parts.append(f" {idx + 1}:{pocket_feats[pno][feat_name]}")
+        svm_lines.append("".join(parts))
+    svm_in.write_text("\n".join(svm_lines) + "\n", encoding="utf-8")
+
+    svm_pred = Path(f"{input_prefix}.pred")
+    svm_model = allopred_repo / "svm_model.txt"
+    proc = subprocess.run(
+        [str(svm_classify_bin), str(svm_in), str(svm_model), str(svm_pred)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"svm_classify failed (rc={proc.returncode}): {(proc.stderr or proc.stdout)[:400]}")
+
+    pred_scores = [float(line.strip()) for line in svm_pred.read_text(encoding="utf-8").splitlines() if line.strip()]
+    out_json_path.write_text(
+        json.dumps({
+            "pocket_svm_scores": pred_scores,
+            "pocket_residue_triples": pocket_residue_triples,
+        }),
+        encoding="utf-8",
+    )
+
+
+if __name__ == "__main__":
+    main()
 """
 
 
@@ -405,14 +529,14 @@ class AlloPredSolver:
         svm_classify_bin: Path | None = None,
         allopred_repo: Path | None = None,
         python_bin: Path | None = None,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
         canonicalize: bool = True,
     ) -> None:
         self._fpocket_bin = fpocket_bin
         self._svm_classify_bin = svm_classify_bin
         self._allopred_repo = allopred_repo
         self._python_bin = python_bin
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self._canonicalize = bool(canonicalize)
         self.metadata = SolverMetadata(
             solver_name="allopred",
@@ -523,13 +647,15 @@ class AlloPredSolver:
             act_res_path.write_text(",".join(act_tokens) + "\n", encoding="utf-8")
 
             # Step 1: Run fpocket
+            effective_timeout = resolve_solver_timeout_sec(self._timeout_sec)
             fp_proc = subprocess.run(
                 [str(fpocket_exe), "-f", str(pdb_path)],
                 cwd=tmpdir,
                 env=ml_cache_env(),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=effective_timeout,
+                start_new_session=True,
                 check=False,
             )
             if fp_proc.returncode != 0:
@@ -542,6 +668,14 @@ class AlloPredSolver:
             driver_path = tmp_path / "_allopred_driver.py"
             driver_path.write_text(_ALLOPRED_DRIVER_SCRIPT, encoding="utf-8")
             result_json = tmp_path / "allopred_result.json"
+            driver_env_extra: dict[str, str] = {
+                "OMP_NUM_THREADS": "1",
+                "OPENBLAS_NUM_THREADS": "1",
+                "MKL_NUM_THREADS": "1",
+                "VECLIB_MAXIMUM_THREADS": "1",
+            }
+            if "ALLOPRED_WORKERS" in os.environ:
+                driver_env_extra["ALLOPRED_WORKERS"] = os.environ["ALLOPRED_WORKERS"]
 
             ap_proc = subprocess.run(
                 [
@@ -554,10 +688,11 @@ class AlloPredSolver:
                     str(result_json),
                 ],
                 cwd=tmpdir,
-                env=ml_cache_env(),
+                env=ml_cache_env(driver_env_extra),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_sec,
+                timeout=effective_timeout,
+                start_new_session=True,
                 check=False,
             )
             if ap_proc.returncode != 0:
@@ -732,16 +867,20 @@ def _normalize_vec(v: np.ndarray, fallback: np.ndarray) -> np.ndarray:
 
 def build_backbone_coords_per_chain(
     structure: CleanedStructure,
+    *,
+    reconstruct_missing_nc: bool = True,
 ) -> list[dict[str, Any]]:
     """Build exact ``(L, 3, 3)`` ``[N, CA, C]`` backbone arrays per chain for ESM-IF1.
 
     When all three backbone atoms ``N``, ``CA``, ``C`` are present in
     ``structure.heavy_atoms_by_idx`` (standard R1/R2 structures), uses the exact
     experimental coordinates identically to ``esm.inverse_folding.util``.
-    When ``N`` or ``C`` is missing (e.g. R3 Cα-only structures), reconstructs virtual
-    ``N`` and ``C`` positions deterministically and SE(3)-equivariantly from the local
-    Cα trace (``d(N, CA) = 1.458 A``, ``d(CA, C) = 1.525 A``) so ESM-IF1's GVP encoder
-    does not mask out the entire chain.
+    When ``reconstruct_missing_nc=False`` (used by :class:`IFSiteSolver` on R1/R2
+    structures), any isolated missing terminal ``N`` or ``C`` atom is preserved as
+    ``np.nan`` matching ``esm.inverse_folding.util.extract_coords_from_structure()``,
+    so ESM-IF1's GVP encoder natively masks only those incomplete residues.
+    When ``reconstruct_missing_nc=True``, reconstructs virtual ``N`` and ``C`` positions
+    deterministically and SE(3)-equivariantly from the local Cα trace.
     """
     by_chain: dict[str, list[tuple[int, str, str, int]]] = {}
     for idx, res in enumerate(structure.residues):
@@ -767,13 +906,18 @@ def build_backbone_coords_per_chain(
             if "C" in atom_map:
                 coords[pos, 2, :] = atom_map["C"]
 
-        # Reconstruct any missing N or C deterministically & SE(3)-equivariantly from Cα trace
         ca_trace = coords[:, 1, :]
         used_virtual_nc = False
+        n_missing_nc = 0
+        n_complete_backbone = 0
         for pos in range(length):
             need_n = not bool(np.all(np.isfinite(coords[pos, 0, :])))
             need_c = not bool(np.all(np.isfinite(coords[pos, 2, :])))
             if not (need_n or need_c):
+                n_complete_backbone += 1
+                continue
+            n_missing_nc += 1
+            if not reconstruct_missing_nc:
                 continue
             used_virtual_nc = True
             ca_i = ca_trace[pos]
@@ -824,6 +968,8 @@ def build_backbone_coords_per_chain(
                 "orig_indices": orig_indices,
                 "coords": coords.astype(np.float32).tolist(),
                 "used_virtual_nc": used_virtual_nc,
+                "n_missing_nc": n_missing_nc,
+                "n_complete_backbone": n_complete_backbone,
             }
         )
     return chains_out
@@ -999,11 +1145,11 @@ class DeepAlloSolver:
         self,
         *,
         canonicalize: bool = True,
-        timeout: float = 900.0,
+        timeout: float | None = None,
         raw_native_se3_drift: float = 0.011627,
     ) -> None:
         self._canonicalize = bool(canonicalize)
-        self._timeout = float(timeout)
+        self._timeout = float(timeout) if timeout is not None else None
         self.metadata = SolverMetadata(
             solver_name="deepallo",
             family="plm_foundation",
@@ -1075,7 +1221,8 @@ class DeepAlloSolver:
                 cwd=tmpdir,
                 capture_output=True,
                 text=True,
-                timeout=self._timeout,
+                timeout=resolve_solver_timeout_sec(self._timeout),
+                start_new_session=True,
                 check=False,
             )
             if proc.returncode != 0:
@@ -1180,11 +1327,11 @@ class IFSiteSolver:
         self,
         *,
         canonicalize: bool = True,
-        timeout: float = 900.0,
+        timeout: float | None = None,
         raw_native_se3_drift: float = 0.116378,
     ) -> None:
         self._canonicalize = bool(canonicalize)
-        self._timeout = float(timeout)
+        self._timeout = float(timeout) if timeout is not None else None
         self.metadata = SolverMetadata(
             solver_name="ifsite",
             family="plm_foundation",
@@ -1241,11 +1388,11 @@ class IFSiteSolver:
             )
 
         work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
-        chains = build_backbone_coords_per_chain(work_struct)
-        if any(bool(ch.get("used_virtual_nc")) for ch in chains):
+        chains = build_backbone_coords_per_chain(work_struct, reconstruct_missing_nc=False)
+        if sum(int(ch.get("n_complete_backbone", 0)) for ch in chains) == 0:
             raise RuntimeError(
                 "IFSiteSolver requires experimental backbone [N, CA, C] coordinates; "
-                "virtual N/C reconstruction is disabled per HF-01."
+                "found zero complete backbone residues (HF-01)."
             )
         payload = {
             "models_dir": str(ml_tool_path("repos/binding-sites/models")),
@@ -1284,6 +1431,26 @@ class IFSiteSolver:
 # ---------------------------------------------------------------------------
 # 5. DeepPocketSolver (H-CD: FPocket + 3D CNN Ranker + 3D U-Net Segmenter)
 # ---------------------------------------------------------------------------
+
+
+def _make_docker_container_name(solver_slug: str) -> str:
+    """Return a unique Docker container name observable by the evalpipe CPU-progress watchdog."""
+    slug = "".join(ch if ch.isalnum() or ch == "-" else "-" for ch in solver_slug.lower()).strip("-")
+    return f"evalpipe-{slug}-{uuid.uuid4().hex[:12]}"
+
+
+def _cleanup_docker_container(docker_bin: str, container_name: str) -> None:
+    """Force-remove a named Docker container on timeout/interrupt/failure (best-effort)."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            [docker_bin, "rm", "-f", container_name],
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+            start_new_session=True,
+            check=False,
+        )
+
 
 _DEEPPOCKET_WORKER_SCRIPT = r"""
 import json
@@ -1545,7 +1712,7 @@ class DeepPocketSolver:
         seg_threshold: float = 0.5,
         mask_dist: float = 3.5,
         canonicalize: bool = True,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self._docker_image = docker_image or os.environ.get(
             "DEEPPOCKET_DOCKER_IMAGE", "allostery/deeppocket:py310"
@@ -1557,7 +1724,7 @@ class DeepPocketSolver:
         self._seg_threshold = float(seg_threshold)
         self._mask_dist = float(mask_dist)
         self._canonicalize = bool(canonicalize)
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="deeppocket",
             family="geometry_dl_hybrid",
@@ -1630,10 +1797,13 @@ class DeepPocketSolver:
             residue_map = write_sequential_cleaned_pdb(work_struct, pdb_path)
             worker_py.write_text(_DEEPPOCKET_WORKER_SCRIPT, encoding="utf-8")
 
+            container_name = _make_docker_container_name("deeppocket")
             cmd = [
                 docker_bin,
                 "run",
                 "--rm",
+                "--name",
+                container_name,
                 "--user",
                 f"{uid}:{gid}",
                 "-e",
@@ -1662,14 +1832,20 @@ class DeepPocketSolver:
                 str(self._mask_dist),
                 "/work/deeppocket_out.json",
             ]
-            proc = subprocess.run(
-                cmd,
-                cwd=str(tmp),
-                capture_output=True,
-                text=True,
-                timeout=self._timeout_sec,
-                check=False,
-            )
+            proc: subprocess.CompletedProcess[str] | None = None
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=str(tmp),
+                    capture_output=True,
+                    text=True,
+                    timeout=resolve_solver_timeout_sec(self._timeout_sec),
+                    start_new_session=True,
+                    check=False,
+                )
+            finally:
+                if proc is None or proc.returncode != 0:
+                    _cleanup_docker_container(docker_bin, container_name)
             if proc.returncode != 0 or not out_json.exists():
                 raise RuntimeError(
                     f"DeepPocket Docker worker failed (exit {proc.returncode}) on {structure.pdb_id}: "
@@ -2003,7 +2179,7 @@ class MEFAlloSiteSolver:
         repo_dir: Path | None = None,
         mathfeature_dir: Path | None = None,
         canonicalize: bool = True,
-        timeout_sec: float = 900.0,
+        timeout_sec: float | None = None,
     ) -> None:
         self._docker_image = docker_image or os.environ.get(
             "MEF_ALLOSITE_DOCKER_IMAGE", "allostery/mef-allosite:py37"
@@ -2012,7 +2188,7 @@ class MEFAlloSiteSolver:
         self._repo_dir = repo_dir or (remote_root / "tools" / "MEF-AlloSite")
         self._mathfeature_dir = mathfeature_dir or (remote_root / "tools" / "MathFeature")
         self._canonicalize = bool(canonicalize)
-        self._timeout_sec = float(timeout_sec)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="mef_allosite",
             family="automl_feature_hybrid",
@@ -2086,10 +2262,13 @@ class MEFAlloSiteSolver:
             residue_map = write_sequential_cleaned_pdb(work_struct, pdb_path)
             worker_py.write_text(_MEF_ALLOSITE_WORKER_SCRIPT, encoding="utf-8")
 
+            container_name = _make_docker_container_name("mef-allosite")
             cmd = [
                 docker_bin,
                 "run",
                 "--rm",
+                "--name",
+                container_name,
                 "--user",
                 f"{uid}:{gid}",
                 "-e",
@@ -2119,14 +2298,20 @@ class MEFAlloSiteSolver:
                     "/work/mef_allosite_out.json",
                 ]
             )
-            proc = subprocess.run(
-                cmd,
-                cwd=str(tmp),
-                capture_output=True,
-                text=True,
-                timeout=self._timeout_sec,
-                check=False,
-            )
+            proc: subprocess.CompletedProcess[str] | None = None
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=str(tmp),
+                    capture_output=True,
+                    text=True,
+                    timeout=resolve_solver_timeout_sec(self._timeout_sec),
+                    start_new_session=True,
+                    check=False,
+                )
+            finally:
+                if proc is None or proc.returncode != 0:
+                    _cleanup_docker_container(docker_bin, container_name)
             if proc.returncode != 0 or not out_json.exists():
                 raise RuntimeError(
                     f"MEF-AlloSite Docker worker failed (exit {proc.returncode}) on {structure.pdb_id}: "

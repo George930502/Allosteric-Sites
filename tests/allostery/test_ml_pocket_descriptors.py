@@ -149,6 +149,63 @@ def test_learned_shared_manifest_fallback_and_env(tmp_path: Path) -> None:
     )
 
 
+def test_parse_fpocket_pocket_scores_negative_pls_sentinel(tmp_path: Path) -> None:
+    """Regression test: negative HEADER 0 PLS pockets must NOT clip into 0.0 background."""
+    rmap = [
+        {"pdb_chain": "A", "resseq": 10 + i, "icode": "", "idx": i}
+        for i in range(6)
+    ]
+    out_dir = tmp_path / "neg_out"
+    pdir = out_dir / "pockets"
+    pdir.mkdir(parents=True)
+
+    # Pocket 1: positive (+0.42) on res 10
+    (pdir / "pocket1_atm.pdb").write_text(
+        "HEADER 0 - Pocket Score : 0.420\n"
+        "ATOM      1  CA  ALA A  10       0.000   0.000   0.000  1.00  0.00           C\n",
+        encoding="utf-8",
+    )
+    # Pocket 2: negative (-0.25) on res 11 & 12
+    (pdir / "pocket2_atm.pdb").write_text(
+        "HEADER 0 - Pocket Score : -0.250\n"
+        "ATOM      1  CA  LEU A  11       1.000   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      2  CA  VAL A  12       2.000   0.000   0.000  1.00  0.00           C\n",
+        encoding="utf-8",
+    )
+    # Pocket 3: more negative (-0.989) on res 12 (overlaps Pocket 2) & res 13
+    (pdir / "pocket3_atm.pdb").write_text(
+        "HEADER 0 - Pocket Score : -0.989\n"
+        "ATOM      1  CA  VAL A  12       2.000   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      2  CA  PHE A  13       3.000   0.000   0.000  1.00  0.00           C\n",
+        encoding="utf-8",
+    )
+
+    scores, n_pockets = parse_fpocket_pocket_scores(out_dir, rmap, 6)
+    assert n_pockets == 3
+    expected_bg = -0.989 - 1.0
+    assert scores[0] == pytest.approx(0.42)
+    assert scores[1] == pytest.approx(-0.25)
+    assert scores[2] == pytest.approx(-0.25)  # max(-0.25, -0.989)
+    assert scores[3] == pytest.approx(-0.989)
+    assert scores[4] == pytest.approx(expected_bg)
+    assert scores[5] == pytest.approx(expected_bg)
+    # Strict monotone ordering: positive > less-neg > more-neg > non-pocket background
+    assert scores[0] > scores[1] > scores[3] > scores[4]
+
+    # All-positive pockets keep 0.0 non-pocket background
+    pos_dir = tmp_path / "pos_out"
+    (pos_dir / "pockets").mkdir(parents=True)
+    (pos_dir / "pockets" / "pocket1_atm.pdb").write_text(
+        "HEADER 0 - Pocket Score : 0.750\n"
+        "ATOM      1  CA  ALA A  10       0.000   0.000   0.000  1.00  0.00           C\n",
+        encoding="utf-8",
+    )
+    pos_scores, n_pos = parse_fpocket_pocket_scores(pos_dir, rmap, 6)
+    assert n_pos == 1
+    assert pos_scores[0] == pytest.approx(0.75)
+    assert pos_scores[1] == pytest.approx(0.0)
+
+
 def test_learned_shared_leakage_table_integrity() -> None:
     expected_keys = {
         "fpocket",
@@ -176,28 +233,45 @@ def test_learned_shared_leakage_table_integrity() -> None:
     }
     assert set(TIER1_LEAKAGE_CLEAN_TARGETS) == expected_keys
     assert set(TIER1_STRICT_L0_CLEAN_TARGETS) == expected_keys
+    # Every listed target ID must belong to locked v1.2 tier1_dev.json (n=25), sorted & unique
+    tier1_manifest = json.loads(
+        (REPO_ROOT / "data" / "benchmarks" / "tier1_dev.json").read_text(encoding="utf-8")
+    )
+    assert tier1_manifest["version"] == "1.2"
+    valid_v12_ids = {entry["target_id"] for entry in tier1_manifest["entries"]}
+    assert len(valid_v12_ids) == 25
     # Temporal post-2010 proxy for UNDISCLOSED_SPLIT fpocket solvers (H-08)
-    assert len(get_leakage_clean_targets("fpocket") or []) == 14
-    assert len(get_leakage_clean_targets("fpocket_drug_score") or []) == 14
-    # v1.1 L2/L3-clean counts
-    assert len(get_leakage_clean_targets("unisite_3d") or []) == 7
-    assert len(get_leakage_clean_targets("unisite_1d") or []) == 7
-    assert len(get_leakage_clean_targets("seq2pocket_cbs") or []) == 18
-    assert len(get_leakage_clean_targets("deeppocket") or []) == 14
-    assert len(get_leakage_clean_targets("mef_allosite") or []) == 20
-    assert len(get_leakage_clean_targets("af2bind") or []) == 23
-    # Strict-L0 must always be a subset of L2/L3-clean
+    assert len(get_leakage_clean_targets("fpocket") or []) == 11
+    assert len(get_leakage_clean_targets("fpocket_drug_score") or []) == 11
+    # v1.2 L2/L3-clean counts
+    assert len(get_leakage_clean_targets("unisite_3d") or []) == 8
+    assert len(get_leakage_clean_targets("unisite_1d") or []) == 8
+    assert len(get_leakage_clean_targets("seq2pocket_cbs") or []) == 16
+    assert len(get_leakage_clean_targets("deeppocket") or []) == 15
+    assert len(get_leakage_clean_targets("mef_allosite") or []) == 21
+    assert len(get_leakage_clean_targets("af2bind") or []) == 22
+    assert len(get_leakage_clean_targets("pocketminer") or []) == 22
+    assert len(get_leakage_clean_targets("pesto") or []) == 3
+    assert len(get_leakage_clean_targets("deepallo") or []) == 10
+    assert len(get_leakage_clean_targets("ifsite") or []) == 14
+    assert len(get_leakage_clean_targets("bindembed21") or []) == 25
+    # Strict-L0 must always be a valid, sorted, duplicate-free subset of L2/L3-clean and v1.2 tier1_dev
     for key in expected_keys:
-        l23 = set(get_leakage_clean_targets(key) or [])
-        l0 = set(get_strict_l0_clean_targets(key) or [])
+        l23_list = get_leakage_clean_targets(key) or []
+        l0_list = get_strict_l0_clean_targets(key) or []
+        assert l23_list == sorted(set(l23_list)), f"{key}: L2/L3 list not sorted/unique"
+        assert l0_list == sorted(set(l0_list)), f"{key}: Strict-L0 list not sorted/unique"
+        l23 = set(l23_list)
+        l0 = set(l0_list)
+        assert l23 <= valid_v12_ids, f"{key}: stale non-v1.2 IDs in L2/L3: {sorted(l23 - valid_v12_ids)}"
         assert l0 <= l23, f"{key}: Strict-L0 not subset of L2/L3-clean"
     p2rank_clean = get_leakage_clean_targets("p2rank")
     assert p2rank_clean is not None
     orig_len = len(p2rank_clean)
-    assert orig_len == 24
+    assert orig_len == 23
     allopred_clean = get_leakage_clean_targets("allopred")
     assert allopred_clean is not None
-    assert len(allopred_clean) == 20
+    assert len(allopred_clean) == 23
     # Mutating returned copy must not mutate module-level constant
     p2rank_clean.append("MUTATED")
     assert len(TIER1_LEAKAGE_CLEAN_TARGETS["p2rank"] or []) == orig_len
@@ -250,17 +324,17 @@ def test_traditional_ml_registry_and_metadata_contracts() -> None:
     assert fp_pls.metadata.solver_name == "fpocket"
     assert fp_pls.metadata.training_source == "LeGuilloux2009_PLS_LigandPockets"
     assert fp_pls.metadata.leakage_clean_targets is not None
-    assert len(fp_pls.metadata.leakage_clean_targets) == 14
+    assert len(fp_pls.metadata.leakage_clean_targets) == 11
     assert "post-2010" in fp_pls.metadata.hyperparameters["leakage_audit_note"]
 
     assert fp.metadata.solver_name == "fpocket_drug_score"
     assert fp.metadata.training_source == "Crystal_Holo_DCD_NRDD_GLM"
     assert fp.metadata.leakage_clean_targets is not None
-    assert len(fp.metadata.leakage_clean_targets) == 14
+    assert len(fp.metadata.leakage_clean_targets) == 11
     assert "post-2010" in fp.metadata.hyperparameters["leakage_audit_note"]
 
     assert pr.metadata.solver_name == "p2rank"
-    assert pr.metadata.training_source == "Crystal_Holo_PDBbind_Coach"
+    assert pr.metadata.training_source == "Crystal_Holo_CHEN11"
     assert pr.metadata.leakage_clean_targets is not None
 
 

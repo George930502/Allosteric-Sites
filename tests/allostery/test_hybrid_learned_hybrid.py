@@ -209,10 +209,12 @@ def _make_two_chain_structure(*, r3_ca_only: bool = False) -> tuple[CleanedStruc
 
 
 def test_hybrid_registry_and_metadata_contracts() -> None:
+    from allostery.dl import DEEP_LEARNING_SOLVER_REGISTRY
+    from allostery.ml import TRADITIONAL_ML_SOLVER_REGISTRY
+
     expected_active = (
         "essa_fpocket",
         "apop",
-        "bio3d_nma_cna",
         "allopred",
         "deeppocket",
         "mef_allosite",
@@ -223,6 +225,17 @@ def test_hybrid_registry_and_metadata_contracts() -> None:
     assert expected_active == ALL_HYBRID_SOLVERS
     assert tuple(HYBRID_SOLVER_REGISTRY) == expected_active
     assert "bio3d_nma_cna" not in CLASSICAL_SOLVER_REGISTRY
+    assert "bio3d_nma_cna" not in HYBRID_SOLVER_REGISTRY
+    assert "encom_nrgten" not in CLASSICAL_SOLVER_REGISTRY
+    # Total published-formula active baselines: 25 Classical + 2 Controls + 3 Trad ML + 13 DL + 7 Hybrid = 50
+    total_active = (
+        len(CLASSICAL_SOLVER_REGISTRY)
+        + 2
+        + len(TRADITIONAL_ML_SOLVER_REGISTRY)
+        + len(DEEP_LEARNING_SOLVER_REGISTRY)
+        + len(HYBRID_SOLVER_REGISTRY)
+    )
+    assert total_active == 50
 
     ap = AlloPredSolver()
     dp = DeepPocketSolver()
@@ -255,13 +268,13 @@ def test_hybrid_registry_and_metadata_contracts() -> None:
     assert dp.metadata.solver_name == "deeppocket"
     assert dp.metadata.uses_orthosteric_seed is False
     assert dp.metadata.uses_se3_canonicalization is True
-    assert dp._timeout_sec == pytest.approx(900.0)
+    assert dp._timeout_sec is None
 
     assert mef.metadata.solver_name == "mef_allosite"
     assert mef.metadata.uses_orthosteric_seed is False
     assert mef.metadata.uses_se3_canonicalization is True
     assert mef.metadata.hyperparameters["n_ensemble_models"] == 12
-    assert mef._timeout_sec == pytest.approx(900.0)
+    assert mef._timeout_sec is None
 
     assert da.metadata.solver_name == "deepallo"
     assert da.metadata.uses_orthosteric_seed is False
@@ -362,6 +375,73 @@ def test_allopred_r3_rejection_empty_seed_and_mapping() -> None:
         map_allopred_pocket_scores([0.5], [[0], [1]], 4)
 
 
+def test_allopred_driver_parallel_spawn_safety_and_env_forwarding(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify _ALLOPRED_DRIVER_SCRIPT is spawn-safe valid Python and solve() forwards ALLOPRED_WORKERS + BLAS pins."""
+    import ast
+    import subprocess
+
+    from allostery.hybrid import learned_hybrid as lh
+
+    tree = ast.parse(lh._ALLOPRED_DRIVER_SCRIPT)
+    top_func_names = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+    assert "_init_pocket_worker" in top_func_names
+    assert "_eval_single_pocket" in top_func_names
+    assert "main" in top_func_names
+    assert 'if __name__ == "__main__":' in lh._ALLOPRED_DRIVER_SCRIPT
+    assert "ProcessPoolExecutor" in lh._ALLOPRED_DRIVER_SCRIPT
+    assert "ALLOPRED_WORKERS" in lh._ALLOPRED_DRIVER_SCRIPT
+    for thr_var in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+    ):
+        assert thr_var in lh._ALLOPRED_DRIVER_SCRIPT
+
+    # Verify AlloPredSolver.solve() forwards ALLOPRED_WORKERS and BLAS thread pins in subprocess env
+    fake_fpocket = tmp_path / "fpocket"
+    fake_svm = tmp_path / "svm_classify"
+    fake_repo = tmp_path / "allopred_repo"
+    fake_py = tmp_path / "python"
+    fake_fpocket.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_svm.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_repo.mkdir()
+    fake_py.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    monkeypatch.setenv("ALLOPRED_WORKERS", "4")
+    captured_driver_env: dict[str, str] = {}
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if Path(cmd[0]) == fake_py:
+            env = kwargs.get("env") or {}
+            captured_driver_env.update({str(k): str(v) for k, v in env.items()})
+            out_json = Path(cmd[6])
+            out_json.write_text(
+                json.dumps({"pocket_svm_scores": [0.42], "pocket_residue_triples": [[["A", 10, ""]]]}),
+                encoding="utf-8",
+            )
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(lh.subprocess, "run", _fake_run)
+    r1_struct, r1_graph = _make_synthetic_structure(n_residues=8, tier=ResolutionTier.R1, chain_id="A")
+    solver = AlloPredSolver(
+        fpocket_bin=fake_fpocket,
+        svm_classify_bin=fake_svm,
+        allopred_repo=fake_repo,
+        python_bin=fake_py,
+    )
+    out = solver.solve(r1_struct, r1_graph, ["A:10"], seed=42)
+    assert len(out.residue_scores) == 8
+    assert captured_driver_env.get("ALLOPRED_WORKERS") == "4"
+    assert captured_driver_env.get("OMP_NUM_THREADS") == "1"
+    assert captured_driver_env.get("OPENBLAS_NUM_THREADS") == "1"
+    assert captured_driver_env.get("MKL_NUM_THREADS") == "1"
+    assert captured_driver_env.get("VECLIB_MAXIMUM_THREADS") == "1"
+
+
 def test_deepallo_helpers_and_r3_rejection() -> None:
     sample_info = (
         "Pocket 1 :\n"
@@ -443,6 +523,125 @@ def test_ifsite_backbone_coords_and_r3_rejection() -> None:
 
     with pytest.raises(RuntimeError, match="R3"):
         IFSiteSolver().solve(s_r3, g_r3, [], seed=42)
+
+
+def test_ifsite_r1_missing_terminal_n_native_nan_masking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression test: R1 structures with 1-2 missing terminal N atoms use native NaN masking (3PFP pattern)."""
+    from dataclasses import replace
+
+    from allostery.hybrid import learned_hybrid as lh
+
+    s_r1, g_r1 = _make_two_chain_structure(r3_ca_only=False)
+    # Remove backbone N from the first canonical residue of each chain (mirroring 3PFP A:-1 & A-2:-1)
+    first_by_chain: dict[str, tuple[int, int]] = {}
+    for idx, res in enumerate(s_r1.residues):
+        cur = first_by_chain.get(res.chain)
+        if cur is None or res.auth_seq_id < cur[0]:
+            first_by_chain[res.chain] = (res.auth_seq_id, idx)
+    modified_heavy = [list(atoms) for atoms in s_r1.heavy_atoms_by_idx]
+    for _seq, idx in first_by_chain.values():
+        modified_heavy[idx] = [(an, el, xyz) for an, el, xyz in modified_heavy[idx] if an != "N"]
+    s_partial = replace(s_r1, heavy_atoms_by_idx=modified_heavy)
+
+    chains = build_backbone_coords_per_chain(s_partial, reconstruct_missing_nc=False)
+    assert len(chains) == 2
+    for ch in chains:
+        assert ch["used_virtual_nc"] is False
+        assert ch["n_missing_nc"] == 1
+        assert ch["n_complete_backbone"] == len(ch["orig_indices"]) - 1
+        arr = np.asarray(ch["coords"], dtype=np.float32)
+        # Missing N at terminal residue 0 is masked as NaN; CA and C remain finite
+        assert np.all(np.isnan(arr[0, 0, :]))
+        assert np.all(np.isfinite(arr[0, 1:, :]))
+        assert np.all(np.isfinite(arr[1:, :, :]))
+
+    captured_payload: dict[str, Any] = {}
+
+    def _fake_worker(
+        python_exe: Path,
+        script_source: str,
+        payload: dict[str, Any],
+        *,
+        extra_env: dict[str, str] | None = None,
+        timeout: float | None = None,
+        prefix: str = "learned_worker_",
+    ) -> dict[str, Any]:
+        del python_exe, script_source, extra_env, timeout, prefix
+        captured_payload.update(payload)
+        return {
+            "chain_probs": [
+                [0.1 + 0.1 * i for i in range(len(ch["coords"]))] for ch in payload["chains"]
+            ]
+        }
+
+    monkeypatch.setattr(lh, "run_python_worker", _fake_worker)
+    out = IFSiteSolver().solve(s_partial, g_r1, [], seed=42)
+    assert len(out.residue_scores) == len(s_partial.residues)
+    assert np.all(np.isfinite(out.residue_scores))
+    # Confirm worker actually received NaN coordinates at the missing N slots
+    sent_arr = np.asarray(captured_payload["chains"][0]["coords"], dtype=np.float32)
+    assert np.all(np.isnan(sent_arr[0, 0, :]))
+    assert np.all(np.isfinite(sent_arr[1:, :, :]))
+
+
+@pytest.mark.parametrize(
+    ("solver_kind", "expected_prefix"),
+    [
+        ("deeppocket", "evalpipe-deeppocket-"),
+        ("mef_allosite", "evalpipe-mef-allosite-"),
+    ],
+)
+def test_docker_hybrid_solvers_named_container_and_cleanup_on_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    solver_kind: str,
+    expected_prefix: str,
+) -> None:
+    """Verify DeepPocket & MEF-AlloSite pass --name evalpipe-<solver>-<uuid> and run docker rm -f on timeout/interrupt."""
+    import shutil
+    import subprocess
+
+    from allostery.hybrid import learned_hybrid as lh
+
+    s_r1, g_r1 = _make_two_chain_structure(r3_ca_only=False)
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    ckpt_dir = tmp_path / "ckpts"
+    ckpt_dir.mkdir()
+    if solver_kind == "deeppocket":
+        (ckpt_dir / "first_model_fold1_best_test_auc_85001.pth.tar").write_bytes(b"ckpt")
+        (ckpt_dir / "seg0_best_test_IOU_91.pth.tar").write_bytes(b"ckpt")
+        solver: AllostericSolver = DeepPocketSolver(repo_dir=repo_dir, checkpoints_dir=ckpt_dir)
+    else:
+        (repo_dir / "AutogluonModels").mkdir()
+        solver = MEFAlloSiteSolver(repo_dir=repo_dir, mathfeature_dir=tmp_path / "mf")
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+
+    recorded_cmds: list[list[str]] = []
+
+    def _fake_subprocess_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        recorded_cmds.append(list(cmd))
+        if len(cmd) >= 2 and cmd[1] == "run":
+            assert kwargs.get("start_new_session") is True
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=10.0)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(lh.subprocess, "run", _fake_subprocess_run)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        solver.solve(s_r1, g_r1, [], seed=42)
+
+    assert len(recorded_cmds) == 2
+    run_cmd, rm_cmd = recorded_cmds
+    assert run_cmd[:3] == ["/usr/bin/docker", "run", "--rm"]
+    assert "--name" in run_cmd
+    cname = run_cmd[run_cmd.index("--name") + 1]
+    assert cname.startswith(expected_prefix)
+    assert len(cname) > len(expected_prefix)
+    assert rm_cmd == ["/usr/bin/docker", "rm", "-f", cname]
 
 
 # ---------------------------------------------------------------------------

@@ -456,6 +456,7 @@ def test_evaluate_solver_tier1_fast_invariance_and_compare_cli(tmp_path: Path) -
             "tier1_dev",
             "--mode",
             "fast",
+            "--verify-invariance",
             "-o",
             str(prox_json),
         ],
@@ -521,11 +522,11 @@ def test_fixed_full_denominator_on_crashing_and_mismatched_solver() -> None:
     rep = evaluate_solver(_FlakySolver(), tier="tier1_dev", mode="fast", seed=42)
     assert rep.n_targets_total == 25
     assert rep.n_failed == 2
-    assert rep.records[0].status == "failed"
+    assert rep.records[0].status == "failed_crash"
     assert rep.records[0].pr_auc == 0.0
     assert rep.records[0].auroc == 0.5
     assert rep.records[0].max_ji_top5 == 0.0
-    assert rep.records[1].status == "failed"
+    assert rep.records[1].status == "failed_crash"
     assert rep.records[1].pr_auc == 0.0
 
 
@@ -603,7 +604,7 @@ def test_export_inputs_zero_leakage_and_evaluate_predictions_parity(tmp_path: Pa
     rep_missing = evaluate_predictions_file(pred_missing, tier="tier1_dev", mode="fast", beta=1.0, seed=42)
     assert rep_missing.n_targets_total == 25
     assert rep_missing.n_failed == 1
-    assert rep_missing.records[0].status == "failed"
+    assert rep_missing.records[0].status == "failed_crash"
     assert rep_missing.records[0].pr_auc == 0.0
     assert rep_missing.records[0].auroc == 0.5
 
@@ -621,19 +622,23 @@ def _make_sphere_points(n: int, radius: float = 20.0) -> np.ndarray:
 
 
 def test_harness_version_and_beta_defaults() -> None:
-    """Protocol v3.3 (0.4.0): HARNESS_VERSION='0.4.0' and default beta=0.5."""
+    """Protocol v3.4 (0.5.0): HARNESS_VERSION='0.5.0', Q2 timeout defaults, and beta=0.5."""
     from evalpipe.contract import SpecificityReport
 
-    assert HARNESS_VERSION == "0.4.0"
+    assert HARNESS_VERSION == "0.5.0"
     assert EvalTaskInput.model_fields["beta"].default == 0.5
     assert EvaluationRunReport.model_fields["beta"].default == 0.5
-    assert EvaluationRunReport.model_fields["harness_version"].default == "0.4.0"
-    assert ComparisonReport.model_fields["harness_version"].default == "0.4.0"
-    assert SpecificityReport.model_fields["harness_version"].default == "0.4.0"
+    assert EvaluationRunReport.model_fields["harness_version"].default == "0.5.0"
+    assert EvaluationRunReport.model_fields["timeout_sec"].default == 7200.0
+    assert EvaluationRunReport.model_fields["stall_timeout_sec"].default == 300.0
+    assert ComparisonReport.model_fields["harness_version"].default == "0.5.0"
+    assert SpecificityReport.model_fields["harness_version"].default == "0.5.0"
 
     assert inspect.signature(build_structural_graph).parameters["beta"].default == 0.5
     assert inspect.signature(downgrade_structure_to_r3_synthetic).parameters["beta"].default == 0.5
     assert inspect.signature(evaluate_solver).parameters["beta"].default == 0.5
+    assert inspect.signature(evaluate_solver).parameters["timeout_sec"].default == 7200.0
+    assert inspect.signature(evaluate_solver).parameters["stall_timeout_sec"].default == 300.0
     assert inspect.signature(export_tier_inputs).parameters["beta"].default == 0.5
     assert inspect.signature(evaluate_predictions_file).parameters["beta"].default == 0.5
 
@@ -967,7 +972,7 @@ def test_fh6_runner_distal_mask_denominator_alignment(tmp_path: Path) -> None:
 
 
 def test_ml_dl_solver_metadata_and_track_a_guard() -> None:
-    """Protocol v3.3: SolverMetadata supports paradigm='ml_dl', training_source, and leakage_clean_targets."""
+    """Protocol v3.4: SolverMetadata supports paradigm='ml_dl', training_source, and leakage_clean_targets."""
     meta_ml = SolverMetadata(
         solver_name="pas_ser_v2",
         family="ml_pocket_ranker",
@@ -1009,7 +1014,7 @@ def test_ml_dl_solver_metadata_and_track_a_guard() -> None:
 
 
 def test_backwards_compatible_legacy_report_deserialization() -> None:
-    """Protocol v3.3: Minimal legacy JSON reports without optional fields validate cleanly."""
+    """Protocol v3.4: Minimal legacy JSON reports without optional fields validate cleanly."""
     legacy_run_payload: dict[str, Any] = {
         "harness_version": "0.2.0",
         "timestamp_utc": "2026-12-06T00:00:00Z",
@@ -1091,7 +1096,7 @@ def test_backwards_compatible_legacy_report_deserialization() -> None:
 
 
 def test_compare_runs_target_subset_and_cli_options(tmp_path: Path) -> None:
-    """Protocol v3.3: target_ids / exclude_targets filter paired stats & record target_subset_applied."""
+    """Protocol v3.4: target_ids / exclude_targets filter paired stats & record target_subset_applied."""
     # 12 targets: T00..T05 preformed, T06..T11 cryptic.
     # Make candidate beat baseline strongly on T02..T11, but lose on T00..T01.
     base_pr = [0.40, 0.40] + [0.10] * 10
@@ -1234,7 +1239,7 @@ def test_compare_runs_target_subset_and_cli_options(tmp_path: Path) -> None:
 
 
 def test_track_b_physics_vs_ml_leaderboard_rendering_and_parity(tmp_path: Path) -> None:
-    """Protocol v3.3: Render B (Physics) vs B (ML) clearly while preserving same_track_B comparability."""
+    """Protocol v3.4: Render B (Physics) vs B (ML) clearly while preserving same_track_B comparability."""
     from rich.console import Console
 
     rng = np.random.default_rng(11)
@@ -1275,7 +1280,7 @@ def test_track_b_physics_vs_ml_leaderboard_rendering_and_parity(tmp_path: Path) 
 
     cmp_rep = compare_runs(p_base, [p_ml, p_a], n_resamples=300, seed=42)
 
-    # Protocol v3.3 (H-11): Track B physics vs Track B ML preserves paired comparability
+    # Protocol v3.4 (H-11): Track B physics vs Track B ML preserves paired comparability
     # while explicitly flagging parity_status='ml_vs_physics_warning' & ml_parity.
     c_ml, c_a = cmp_rep.comparisons
     assert c_ml.parity_status == "ml_vs_physics_warning"
@@ -1316,7 +1321,7 @@ def test_track_b_physics_vs_ml_leaderboard_rendering_and_parity(tmp_path: Path) 
 
 
 def test_holm_bonferroni_hybrid_parity_and_order_invariance(tmp_path: Path) -> None:
-    """Protocol v3.3 (F-RT-01, F-RT-02, F-RT-14, H-11): Two-pass Holm-Bonferroni, symmetric hybrid parity, seed parity & order invariance."""
+    """Protocol v3.4 (F-RT-01, F-RT-02, F-RT-14, H-11): Two-pass Holm-Bonferroni, symmetric hybrid parity, seed parity & order invariance."""
     n = 12
     base_pr = [0.10] * n
     base_au = [0.55] * n
@@ -1383,15 +1388,14 @@ def test_holm_bonferroni_hybrid_parity_and_order_invariance(tmp_path: Path) -> N
     by_name1 = {c.candidate_name: c for c in cmp1.comparisons}
     by_name2 = {c.candidate_name: c for c in cmp2.comparisons}
 
-    # F-RT-01 / H-11 (Protocol v3.3): Hybrid is promoted symmetrically (no quarantine),
-    # so comparable family has m=3: pure_dl_a, pure_dl_b, deepallo_hybrid (seeded_b still blocked).
+    # F-RT-01 / H-11 / Protocol v3.4: One-sided superiority Holm across comparable family (m=3)
     c1 = by_name1["pure_dl_a"]
     assert c1.n_family_tests == 3
-    raw_p = c1.neutral_superiority_gate["pr_auc_gate"]["wilcoxon"]["p_two_sided"]
+    raw_p = c1.neutral_superiority_gate["pr_auc_gate"]["wilcoxon"]["p_one_sided_greater"]
     holm_p = c1.neutral_superiority_gate["pr_auc_gate"]["p_holm"]
     assert holm_p == pytest.approx(min(1.0, raw_p * 3.0), abs=1e-12)
     cc_gate = c1.cluster_collapsed_summary["neutral_superiority_gate"]
-    cc_raw = cc_gate["pr_auc_gate"]["wilcoxon"]["p_two_sided"]
+    cc_raw = cc_gate["pr_auc_gate"]["wilcoxon"]["p_one_sided_greater"]
     cc_holm = cc_gate["pr_auc_gate"]["p_holm"]
     assert cc_holm == pytest.approx(min(1.0, cc_raw * 3.0), abs=1e-12)
 
@@ -1401,7 +1405,7 @@ def test_holm_bonferroni_hybrid_parity_and_order_invariance(tmp_path: Path) -> N
         == by_name2["pure_dl_a"].neutral_superiority_gate["pr_auc_gate"]["bca_ci"]["ci_low"]
     )
 
-    # H-11: Canonical hybrid is compared symmetrically under Track+Seed parity (no quarantine)
+    # H-11 / Protocol v3.4: Distinct SEED_REGIME_UNCOMPARABLE verdict for same-track seed mismatch
     assert by_name1["deepallo_hybrid"].candidate_taxonomy_group == "hybrid"
     assert by_name1["deepallo_hybrid"].candidate_hybrid_subtype == "H-MD"
     assert by_name1["deepallo_hybrid"].parity_status == "ml_vs_physics_warning"
@@ -1409,11 +1413,11 @@ def test_holm_bonferroni_hybrid_parity_and_order_invariance(tmp_path: Path) -> N
     assert by_name1["deepallo_hybrid"].parity_comparable is True
     assert any(r["solver_name"] == "deepallo_hybrid" for r in cmp1.leaderboard)
     assert by_name1["seeded_b"].parity_status == "seed_mismatch_warning"
-    assert by_name1["seeded_b"].verdict == "CROSS_TRACK_UNCOMPARABLE"
+    assert by_name1["seeded_b"].verdict == "SEED_REGIME_UNCOMPARABLE"
 
 
 def test_probit_monotone_invariance_and_homodimer_tie_symmetry() -> None:
-    """Protocol v3.3 (F-RT-06, F-RT-12): Monotone-invariant probit projection & homodimer tie symmetry."""
+    """Protocol v3.4 (F-RT-06, F-RT-12): Monotone-invariant probit projection & homodimer tie symmetry."""
     from evalpipe.metrics import evaluate_top5_hits
     from evalpipe.projection import project_to_top5_sites
 
@@ -1464,7 +1468,7 @@ def test_probit_monotone_invariance_and_homodimer_tie_symmetry() -> None:
 
 
 def test_degenerate_constant_zero_loophole_and_r3_rsasa() -> None:
-    """Protocol v3.3 (F-RT-07, F-RT-11): Constant-zero vector scored as failed_degenerate; R3 rsasa=0.0."""
+    """Protocol v3.4 (F-RT-07, F-RT-11): Constant-zero vector scored as failed_degenerate; R3 rsasa=0.0."""
     n = 20
     coords = _make_sphere_points(n, radius=15.0)
     dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
@@ -1552,7 +1556,7 @@ def test_degenerate_constant_zero_loophole_and_r3_rsasa() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Protocol v3.3 Comprehensive Regression Tests (H-02..H-21)
+# Protocol v3.4 Comprehensive Regression Tests (H-02..H-21)
 # ---------------------------------------------------------------------------
 
 
@@ -1896,7 +1900,7 @@ def test_h07_h11_hybrid_schema_symmetric_parity_and_global_holm(tmp_path: Path) 
     assert comp.baseline_hybrid_subtype == "H-CM"
     assert comp.n_family_tests == 4
     assert comp.global_holm_family_size == 20
-    raw_p = comp.neutral_superiority_gate["pr_auc_gate"]["wilcoxon"]["p_two_sided"]
+    raw_p = comp.neutral_superiority_gate["pr_auc_gate"]["wilcoxon"]["p_one_sided_greater"]
     assert comp.neutral_superiority_gate["pr_auc_gate"]["p_holm"] == pytest.approx(min(1.0, raw_p * 4.0))
     assert comp.global_p_holm_pr_auc == pytest.approx(min(1.0, raw_p * 20.0))
 
@@ -2466,6 +2470,716 @@ def test_h18_h12_live_tier1_dev_holo_ligand_alignment_and_1pvd_oracle_dcc() -> N
             )
 
     assert n_aligned == 25
+
+
+def _write_mini_benchmark_workspace(
+    tmp_path: Path,
+    *,
+    with_secondary: bool = False,
+) -> tuple[Path, list[str], list[str], list[str]]:
+    """Create a minimal 1-target synthetic workspace with valid mmCIF and SHA-256 manifest."""
+    from evalpipe.manifests import compute_sha256
+    from evalpipe.models import BenchmarkEntry, TierManifest
+
+    struct_dir = tmp_path / "data" / "structures"
+    bench_dir = tmp_path / "data" / "benchmarks"
+    struct_dir.mkdir(parents=True, exist_ok=True)
+    bench_dir.mkdir(parents=True, exist_ok=True)
+
+    # 36 residues arranged cleanly in 3 spatial regions:
+    # A:1..4 ortho at x=0, A:5..9 primary allo at x=30, A:10..14 secondary allo at y=30, A:15..36 background
+    lines = [
+        "data_SYN1",
+        "_exptl.method 'X-RAY DIFFRACTION'",
+        "_refine.ls_d_res_high 1.80",
+        "loop_",
+        "_atom_site.group_PDB",
+        "_atom_site.id",
+        "_atom_site.type_symbol",
+        "_atom_site.label_atom_id",
+        "_atom_site.label_alt_id",
+        "_atom_site.label_comp_id",
+        "_atom_site.label_asym_id",
+        "_atom_site.label_seq_id",
+        "_atom_site.pdbx_PDB_ins_code",
+        "_atom_site.Cartn_x",
+        "_atom_site.Cartn_y",
+        "_atom_site.Cartn_z",
+        "_atom_site.occupancy",
+        "_atom_site.B_iso_or_equiv",
+        "_atom_site.auth_seq_id",
+        "_atom_site.auth_asym_id",
+        "_atom_site.pdbx_PDB_model_num",
+    ]
+    pts: list[tuple[float, float, float]] = []
+    for i in range(4):
+        pts.append((float(i * 1.5), 0.0, 0.0))
+    for i in range(5):
+        pts.append((30.0 + float(i * 1.5), 0.0, 0.0))
+    for i in range(5):
+        pts.append((0.0, 30.0 + float(i * 1.5), 0.0))
+    for i in range(22):
+        ang = 2.0 * math.pi * i / 22.0
+        pts.append((15.0 + 18.0 * math.cos(ang), 15.0 + 18.0 * math.sin(ang), 18.0))
+
+    atom_id = 1
+    for seq_idx, (x, y, z) in enumerate(pts, start=1):
+        b_val = 20.0 + (seq_idx % 7) * 2.5
+        for aname, elem, dx, dy, dz in (
+            ("N", "N", -1.2, 0.0, 0.0),
+            ("CA", "C", 0.0, 0.0, 0.0),
+            ("C", "C", 1.2, 0.0, 0.0),
+            ("O", "O", 1.2, -1.0, 0.0),
+            ("CB", "C", 0.0, 1.5, 0.0),
+        ):
+            lines.append(
+                f"ATOM {atom_id} {elem} {aname} . ALA A {seq_idx} ? "
+                f"{x + dx:.3f} {y + dy:.3f} {z + dz:.3f} 1.00 {b_val:.2f} {seq_idx} A 1"
+            )
+            atom_id += 1
+
+    cif_rel = "data/structures/pdb_syn1.cif"
+    (tmp_path / cif_rel).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    ortho_keys = [f"A:{i}" for i in range(1, 5)]
+    allo_keys = [f"A:{i}" for i in range(5, 10)]
+    sec_keys = [f"A:{i}" for i in range(10, 15)] if with_secondary else []
+
+    pos_entry = BenchmarkEntry(
+        target_id="SYN1_POS",
+        tier="tier1_dev",
+        stratum="preformed",
+        archetype="compact_globular",
+        uniprot_id="P00001",
+        apo_pdb="SYN1",
+        apo_chains=["A"],
+        apo_cif_path=cif_rel,
+        apo_resolution_A=1.8,
+        orthosteric_residues=ortho_keys,
+        allosteric_residues=allo_keys,
+        allosteric_sites=[allo_keys],
+        known_secondary_allosteric_residues=sec_keys,
+        n_residues_apo=len(pts),
+    )
+    neg_entry = BenchmarkEntry(
+        target_id="SYN1_NEG",
+        tier="aux_rigid_negatives",
+        stratum="rigid_negative",
+        archetype="compact_globular",
+        uniprot_id="P00002",
+        apo_pdb="SYN1",
+        apo_chains=["A"],
+        apo_cif_path=cif_rel,
+        apo_resolution_A=1.8,
+        orthosteric_residues=[],
+        allosteric_residues=[],
+        n_residues_apo=len(pts),
+        is_control=True,
+    )
+    p_pos = bench_dir / "tier1_dev.json"
+    p_neg = bench_dir / "aux_rigid_negatives.json"
+    p_pos.write_text(
+        TierManifest(tier="tier1_dev", created_utc="2026-01-01T00:00:00Z", n_entries=1, entries=[pos_entry]).model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+    p_neg.write_text(
+        TierManifest(tier="aux_rigid_negatives", created_utc="2026-01-01T00:00:00Z", n_entries=1, entries=[neg_entry]).model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+    hashes = {
+        "data/benchmarks/tier1_dev.json": compute_sha256(p_pos),
+        "data/benchmarks/aux_rigid_negatives.json": compute_sha256(p_neg),
+    }
+    (bench_dir / "manifest_hashes.json").write_text(json.dumps(hashes, indent=2), encoding="utf-8")
+    return tmp_path, ortho_keys, allo_keys, sec_keys
+
+
+def test_v050_watchdog_stall_vs_active_progress_and_true_runtime_sec(tmp_path: Path) -> None:
+    """Protocol v3.4 (Q2): CPU-progress watchdog distinguishes stall vs active compute, logs true runtime_sec, and propagates env."""
+    import os
+    import sys
+    import threading
+    import time
+
+    from evalpipe.runner import SolverStallError, run_monitored_subprocess
+
+    ws, _, _, _ = _write_mini_benchmark_workspace(tmp_path)
+    seen_env: dict[str, str | None] = {}
+
+    # 1. Stalled solver (pure sleep = zero CPU progress) -> failed_stall with true runtime_sec > 0
+    class _StallSolver:
+        metadata = SolverMetadata(
+            solver_name="stall_solver",
+            family="test",
+            paradigm="classical_physics",
+            track="A",
+            uses_orthosteric_seed=False,
+        )
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            seen_env["timeout"] = os.environ.get("EVALPIPE_SOLVER_TIMEOUT_SEC")
+            seen_env["stall"] = os.environ.get("EVALPIPE_STALL_TIMEOUT_SEC")
+            time.sleep(5.0)
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=[0.1] * len(st.residues),
+                metadata=self.metadata,
+            )
+
+    rep_stall = evaluate_solver(
+        _StallSolver(),
+        tier="tier1_dev",
+        mode="fast",
+        timeout_sec=5.0,
+        stall_timeout_sec=0.35,
+        base_dir=ws,
+    )
+    assert rep_stall.records[0].status == "failed_stall"
+    assert rep_stall.records[0].runtime_sec >= 0.25  # NEVER 0.0!
+    assert seen_env["timeout"] == "5.0"
+    assert seen_env["stall"] == "0.35"
+    assert "EVALPIPE_SOLVER_TIMEOUT_SEC" not in os.environ
+
+    # Also works cleanly off the main thread!
+    bg_result: list[EvaluationRunReport] = []
+
+    def _run_bg() -> None:
+        bg_result.append(
+            evaluate_solver(
+                _StallSolver(),
+                tier="tier1_dev",
+                mode="fast",
+                timeout_sec=5.0,
+                stall_timeout_sec=0.35,
+                base_dir=ws,
+            )
+        )
+
+    th = threading.Thread(target=_run_bg)
+    th.start()
+    th.join(timeout=10.0)
+    assert len(bg_result) == 1
+    assert bg_result[0].records[0].status == "failed_stall"
+    assert bg_result[0].records[0].runtime_sec >= 0.25
+
+    # 2. Active CPU-burning solver running 0.55s > stall_timeout_sec=0.25s -> SURVIVES (status='ok')!
+    class _ActiveCpuSolver:
+        metadata = SolverMetadata(
+            solver_name="active_cpu_solver",
+            family="test",
+            paradigm="classical_physics",
+            track="A",
+            uses_orthosteric_seed=False,
+        )
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            end_t = time.perf_counter() + 0.55
+            acc = 0.0
+            while time.perf_counter() < end_t:
+                acc += sum(i * i for i in range(500))
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=[float((i + (acc % 1.0)) / len(st.residues)) for i in range(len(st.residues))],
+                metadata=self.metadata,
+            )
+
+    rep_active = evaluate_solver(
+        _ActiveCpuSolver(),
+        tier="tier1_dev",
+        mode="fast",
+        timeout_sec=5.0,
+        stall_timeout_sec=0.25,
+        base_dir=ws,
+    )
+    assert rep_active.records[0].status == "ok"
+    assert rep_active.records[0].runtime_sec >= 0.50
+
+    # 3. Active CPU solver exceeding compute ceiling timeout_sec=0.35 -> failed_compute_ceiling with runtime > 0!
+    class _CeilingCpuSolver:
+        metadata = SolverMetadata(
+            solver_name="ceiling_cpu_solver",
+            family="test",
+            paradigm="classical_physics",
+            track="A",
+            uses_orthosteric_seed=False,
+        )
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            end_t = time.perf_counter() + 5.0
+            while time.perf_counter() < end_t:
+                _ = sum(i * i for i in range(500))
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=[float(i) for i in range(len(st.residues))],
+                metadata=self.metadata,
+            )
+
+    rep_ceil = evaluate_solver(
+        _CeilingCpuSolver(),
+        tier="tier1_dev",
+        mode="fast",
+        timeout_sec=0.35,
+        stall_timeout_sec=5.0,
+        base_dir=ws,
+    )
+    assert rep_ceil.records[0].status == "failed_compute_ceiling"
+    assert rep_ceil.records[0].runtime_sec >= 0.25
+
+    # 4. Crashing solver after 0.06s -> failed_crash with runtime_sec > 0!
+    class _CrashSolver:
+        metadata = SolverMetadata(
+            solver_name="crash_solver",
+            family="test",
+            paradigm="classical_physics",
+            track="A",
+            uses_orthosteric_seed=False,
+        )
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            time.sleep(0.06)
+            raise RuntimeError("boom")
+
+    rep_crash = evaluate_solver(
+        _CrashSolver(),
+        tier="tier1_dev",
+        mode="fast",
+        timeout_sec=5.0,
+        stall_timeout_sec=5.0,
+        base_dir=ws,
+    )
+    assert rep_crash.records[0].status == "failed_crash"
+    assert rep_crash.records[0].runtime_sec >= 0.05
+
+    # 5. run_monitored_subprocess kills stalled subprocess cleanly with SolverStallError
+    with pytest.raises(SolverStallError):
+        run_monitored_subprocess(
+            [sys.executable, "-c", "import time; time.sleep(10)"],
+            timeout_sec=5.0,
+            stall_timeout_sec=0.30,
+            poll_interval_sec=0.1,
+        )
+
+
+def test_v050_blind_seed_stripping_external_parity_and_secondary_mask_chaining(tmp_path: Path) -> None:
+    """Protocol v3.4: runtime seed stripping, external-submission parity, and full 4-stage secondary_mask chaining."""
+    from evalpipe.runner import evaluate_specificity
+
+    ws, ortho_keys, allo_keys, sec_keys = _write_mini_benchmark_workspace(tmp_path, with_secondary=True)
+    assert len(ortho_keys) == 4 and len(sec_keys) == 5
+
+    # 1. Unseeded solver physically receives orthosteric_keys == [] in evaluate_solver, invariance, and specificity
+    seen_ortho_unseeded: list[list[str]] = []
+
+    class _UnseededSpy:
+        metadata = SolverMetadata(
+            solver_name="unseeded_spy",
+            family="test",
+            paradigm="classical_physics",
+            track="A",
+            uses_orthosteric_seed=False,
+        )
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            seen_ortho_unseeded.append(list(ortho))
+            # Huge peak on secondary site + modest peak on primary allo site
+            scores = []
+            for r in st.residues:
+                if r.key in sec_keys:
+                    scores.append(100.0)
+                elif r.key in allo_keys:
+                    scores.append(10.0)
+                else:
+                    scores.append(0.1 * (r.auth_seq_id % 3))
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=scores,
+                metadata=self.metadata,
+            )
+
+    rep = evaluate_solver(
+        _UnseededSpy(),
+        tier="tier1_dev",
+        mode="fast",
+        verify_invariance=True,
+        base_dir=ws,
+    )
+    assert len(seen_ortho_unseeded) >= 3  # main solve + 2 invariance rotations
+    assert all(len(o) == 0 for o in seen_ortho_unseeded)
+    rec = rep.records[0]
+    assert rec.status == "ok"
+    # Secondary site (score=100.0) MUST NOT appear in projected Top-5 sites!
+    emitted_keys = {k for s in rec.top5_sites for k in s.residue_keys}
+    assert emitted_keys.isdisjoint(set(sec_keys))
+    assert rec.top1_hit is True
+    assert rec.control2a is not None
+    assert rec.control2a["n_secondary_excluded"] == len(sec_keys)
+    assert rec.oracle_ceiling_max_ji == pytest.approx(1.0)
+    assert rec.symmetry_collapsed_top5_hit is True
+    assert rec.native_pocket_max_ji_top5 == pytest.approx(1.0)
+
+    # 2. Secondary-only peak solver -> failed_degenerate in BOTH evaluate_solver AND evaluate_specificity!
+    class _SecondaryOnlySolver:
+        metadata = SolverMetadata(
+            solver_name="sec_only",
+            family="test",
+            paradigm="classical_physics",
+            track="A",
+            uses_orthosteric_seed=False,
+        )
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            scores = [50.0 if r.key in sec_keys else 0.0 for r in st.residues]
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=scores,
+                metadata=self.metadata,
+            )
+
+    rep_sec_only = evaluate_solver(_SecondaryOnlySolver(), tier="tier1_dev", mode="fast", base_dir=ws)
+    spec_sec_only = evaluate_specificity(_SecondaryOnlySolver(), base_dir=ws, n_spatial_permutations=5)
+    assert rep_sec_only.records[0].status == "failed_degenerate"
+    assert spec_sec_only.positive_records[0].status == "failed_degenerate"
+
+    # 3. External-submission parity: export_tier_inputs(include_orthosteric_keys=False) strips orthosteric_keys
+    exp_dir = export_tier_inputs(
+        tier="tier1_dev",
+        output_dir=tmp_path / "exp_unseeded",
+        include_orthosteric_keys=False,
+        base_dir=ws,
+    )
+    target_json = json.loads((exp_dir / "SYN1_POS.json").read_text(encoding="utf-8"))
+    index_json = json.loads((exp_dir / "index.json").read_text(encoding="utf-8"))
+    assert target_json["orthosteric_keys"] == []
+    assert target_json["seed_regime"] == "unseeded"
+    assert index_json["include_orthosteric_keys"] is False
+
+    # evaluate_predictions_file validates seed_regime consistency & invariance_check metadata
+    pred_base = {
+        "metadata": _UnseededSpy.metadata.model_dump(),
+        "seed_regime": "seeded",  # inconsistent with uses_orthosteric_seed=False!
+        "predictions": [
+            {
+                "target_id": "SYN1_POS",
+                "residue_keys": target_json["residue_keys"],
+                "residue_scores": [float(i) for i in range(len(target_json["residue_keys"]))],
+                "runtime_sec": 0.42,
+            }
+        ],
+    }
+    p_bad_seed = tmp_path / "preds_bad_seed.json"
+    p_bad_seed.write_text(json.dumps(pred_base), encoding="utf-8")
+    with pytest.raises(ValueError, match="Seed-regime inconsistency"):
+        evaluate_predictions_file(p_bad_seed, tier="tier1_dev", base_dir=ws)
+
+    pred_bad_inv = {
+        **pred_base,
+        "seed_regime": "unseeded",
+        "invariance_check": {"passed": True, "max_abs_score_drift": 1e-3},
+    }
+    p_bad_inv = tmp_path / "preds_bad_inv.json"
+    p_bad_inv.write_text(json.dumps(pred_bad_inv), encoding="utf-8")
+    with pytest.raises(ValueError, match="max_abs_score_drift"):
+        evaluate_predictions_file(p_bad_inv, tier="tier1_dev", base_dir=ws)
+
+    pred_good = {
+        **pred_base,
+        "seed_regime": "unseeded",
+        "invariance_check": {"passed": True, "max_abs_score_drift": 0.0},
+    }
+    p_good = tmp_path / "preds_good.json"
+    p_good.write_text(json.dumps(pred_good), encoding="utf-8")
+    rep_ext = evaluate_predictions_file(p_good, tier="tier1_dev", require_invariance=True, base_dir=ws)
+    assert rep_ext.invariance_check is not None
+    assert rep_ext.invariance_check["passed"] is True
+    assert rep_ext.records[0].runtime_sec == pytest.approx(0.42)
+
+
+def test_v050_compare_fairness_guards_and_dual_columns(tmp_path: Path) -> None:
+    """Protocol v3.4: compare_runs guards harness_version, seed, invariance_check and co-reports Seeded, Full-N, OK-subset, RT."""
+    n = 10
+    base = _make_synthetic_run_report(
+        solver_name="base_b", track="B", pr_aucs=[0.12] * n, aurocs=[0.60] * n, max_jis=[0.15] * n
+    ).model_copy(update={"invariance_check": {"passed": True, "max_abs_score_drift": 0.0}})
+    cand_ok = _make_synthetic_run_report(
+        solver_name="cand_ok", track="B", pr_aucs=[0.20] * n, aurocs=[0.68] * n, max_jis=[0.25] * n
+    ).model_copy(update={"invariance_check": {"passed": True, "max_abs_score_drift": 0.0}})
+
+    # Modify 2 records of cand_ok to failed_stall with non-zero runtime to test Completed-Subset + RT co-reporting
+    recs = list(cand_ok.records)
+    for i in range(n):
+        recs[i] = recs[i].model_copy(update={"runtime_sec": float(i + 1)})
+    recs[0] = recs[0].model_copy(update={"status": "failed_stall", "pr_auc": 0.0, "auroc": 0.5, "max_ji_top5": 0.0})
+    recs[1] = recs[1].model_copy(update={"status": "failed_stall", "pr_auc": 0.0, "auroc": 0.5, "max_ji_top5": 0.0})
+    cand_ok = cand_ok.model_copy(update={"records": recs, "n_evaluated": 8, "n_failed": 2})
+
+    p_base = tmp_path / "base.json"
+    p_cand = tmp_path / "cand.json"
+    p_base.write_text(base.model_dump_json(), encoding="utf-8")
+    p_cand.write_text(cand_ok.model_dump_json(), encoding="utf-8")
+
+    # Mismatched harness_version blocked
+    p_ver = tmp_path / "ver.json"
+    p_ver.write_text(cand_ok.model_copy(update={"harness_version": "0.4.0"}).model_dump_json(), encoding="utf-8")
+    with pytest.raises(ValueError, match="harness_version"):
+        compare_runs(p_base, [p_ver], n_resamples=200)
+
+    # Mismatched seed blocked
+    p_seed = tmp_path / "seed.json"
+    p_seed.write_text(cand_ok.model_copy(update={"seed": 99}).model_dump_json(), encoding="utf-8")
+    with pytest.raises(ValueError, match="seed"):
+        compare_runs(p_base, [p_seed], n_resamples=200)
+
+    # Failed or missing invariance_check blocked
+    p_inv_fail = tmp_path / "inv_fail.json"
+    p_inv_fail.write_text(
+        cand_ok.model_copy(update={"invariance_check": {"passed": False, "max_abs_score_drift": 0.1}}).model_dump_json(),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="invariance_check"):
+        compare_runs(p_base, [p_inv_fail], n_resamples=200)
+
+    p_inv_none = tmp_path / "inv_none.json"
+    p_inv_none.write_text(cand_ok.model_copy(update={"invariance_check": None}).model_dump_json(), encoding="utf-8")
+    with pytest.raises(ValueError, match="invariance_check"):
+        compare_runs(p_base, [p_inv_none], n_resamples=200)
+
+    # Valid run co-reports Seeded, Full-N, Completed-Subset, and Median/Mean RT
+    md_path = tmp_path / "lb.md"
+    cmp_rep = compare_runs(p_base, [p_cand], out_md=md_path, n_resamples=200)
+    cand_row = cmp_rep.leaderboard[1]
+    assert cand_row["uses_orthosteric_seed"] is False
+    assert cand_row["n_ok"] == 8 and cand_row["n_total"] == 10
+    assert cand_row["mean_pr_auc"] == pytest.approx(0.16)
+    assert cand_row["completed_mean_pr_auc"] == pytest.approx(0.20)
+    assert cand_row["median_runtime_sec"] == pytest.approx(5.5)
+    assert cand_row["mean_runtime_sec"] == pytest.approx(5.5)
+    md_text = md_path.read_text(encoding="utf-8")
+    assert "| Seeded |" in md_text
+    assert "| PR-AUC (OK) |" in md_text
+    assert "| Med/Mean RT (s) |" in md_text
+
+
+def test_v050_specificity_size_residualized_z_spatial_coprimary() -> None:
+    """Protocol v3.4: size-residualized Z_spatial removes length confounding and is co-primary."""
+    from evalpipe.contract import SpecificityTargetRecord
+    from evalpipe.runner import _compute_specificity_summary
+
+    rng = np.random.default_rng(42)
+    # Positives are ~3x larger than negatives; Z_spatial is PURELY a function of log(N_surf) + tiny noise!
+    pos_sizes = [600, 750, 900, 1100, 1300, 1500, 1700, 1900]
+    neg_sizes = [180, 220, 260, 300, 340, 380, 420, 460]
+
+    pos_recs = [
+        SpecificityTargetRecord(
+            target_id=f"P{i}",
+            cohort="positive",
+            tier="tier1_dev",
+            n_residues=sz,
+            n_surface_eligible=sz,
+            status="ok",
+            top1_score=2.0 * math.log(sz),
+            z_spatial=2.0 * math.log(sz) + float(rng.normal(0.0, 0.05)),
+            top5_hit=True,
+        )
+        for i, sz in enumerate(pos_sizes)
+    ]
+    neg_recs = [
+        SpecificityTargetRecord(
+            target_id=f"N{i}",
+            cohort="rigid_negative",
+            tier="aux_rigid_negatives",
+            n_residues=sz,
+            n_surface_eligible=sz,
+            status="ok",
+            top1_score=2.0 * math.log(sz),
+            z_spatial=2.0 * math.log(sz) + float(rng.normal(0.0, 0.05)),
+        )
+        for i, sz in enumerate(neg_sizes)
+    ]
+
+    summary = _compute_specificity_summary(pos_recs, neg_recs)
+    # Raw Z_spatial SepAUROC is completely length-confounded (= 1.0),
+    # while co-primary size_residualized_sep_auroc collapses to chance (~0.50)!
+    assert summary["z_spatial_sep_auroc"] == pytest.approx(1.0)
+    assert 0.25 <= summary["size_residualized_sep_auroc"] <= 0.75
+    assert summary["z_spatial_size_ols_slope_log_nsurf"] == pytest.approx(2.0, abs=0.1)
+    assert summary["z_spatial_size_ols_r_squared"] > 0.98
+    assert all(r.z_spatial_size_residualized is not None and math.isfinite(r.z_spatial_size_residualized) for r in pos_recs + neg_recs)
+
+
+def test_v050_watchdog_docker_liveness_orphan_reap_and_wait4_baseline_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Protocol v3.4 (Watchdog #228 fixes): Docker container CPU liveness, docker rm -f teardown, os.wait4 exact accounting, and baseline_pids desc_cpu exclusion."""
+    import subprocess
+    import sys
+    import time
+
+    import evalpipe.runner as runner_mod
+
+    # 1. _extract_docker_container_name parsing
+    assert (
+        runner_mod._extract_docker_container_name(
+            "docker run --rm --name evalpipe-deeppocket-abc123 allostery/deeppocket:py310"
+        )
+        == "evalpipe-deeppocket-abc123"
+    )
+    assert (
+        runner_mod._extract_docker_container_name(
+            "/usr/local/bin/docker -H unix:///var/run/docker.sock run --name=evalpipe-mef-xyz img"
+        )
+        == "evalpipe-mef-xyz"
+    )
+    assert runner_mod._extract_docker_container_name("docker stats --no-stream foo") is None
+    assert runner_mod._extract_docker_container_name("python3 worker.py --name notdocker") is None
+
+    # 2. _sample_process_tree_ps excludes baseline_pids from BOTH desc_cpu AND selected AND docker_containers
+    fake_ps = "\n".join(
+        [
+            "100 1 100 00:05.00 python3 parent.py",
+            "200 100 200 01:30.00 docker run --name evalpipe-baseline-ignore img",
+            "201 200 200 00:45.00 child_of_baseline",
+            "300 100 300 00:12.50 docker run --rm --name evalpipe-live-solver img",
+        ]
+    )
+    monkeypatch.setattr(
+        runner_mod,
+        "_run_cmd_exact_rusage",
+        lambda cmd, timeout=2.0: (0, fake_ps, 0.004),
+    )
+    cpu_s, selected, cnames, ps_ovh = runner_mod._sample_process_tree_ps(
+        100, include_root=False, exclude_pids={200}
+    )
+    assert cpu_s == pytest.approx(12.50)  # baseline pid 200 (90s) & its child 201 (45s) excluded!
+    assert selected == [(300, 300)]
+    assert cnames == ["evalpipe-live-solver"]
+    assert ps_ovh == pytest.approx(0.004)
+    monkeypatch.undo()
+
+    # 3. _run_cmd_exact_rusage (os.wait4) never absorbs a concurrent solver child's CPU time
+    busy_child = subprocess.Popen(
+        [sys.executable, "-c", "sum(i * i for i in range(400000))"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    busy_child.wait(timeout=10.0)
+    rc_true, _, exact_cpu = runner_mod._run_cmd_exact_rusage([sys.executable, "-c", "pass"], timeout=5.0)
+    assert rc_true == 0
+    assert 0.0 <= exact_cpu < 0.50
+
+    ws, _, _, _ = _write_mini_benchmark_workspace(tmp_path)
+
+    # Helper to mock a Docker-backed solver whose local CLI sleeps at 0.00s CPU
+    def _run_docker_case(
+        container_name: str,
+        docker_cpu_pct: float,
+        sleep_sec: float,
+        timeout_sec: float,
+        stall_timeout_sec: float,
+    ) -> tuple[EvaluationRunReport, list[str]]:
+        reaped: list[str] = []
+
+        def _fake_sample_tree(
+            root_pid: int,
+            *,
+            include_root: bool = False,
+            exclude_pids: set[int] | None = None,
+        ) -> tuple[float, list[tuple[int, int]], list[str], float]:
+            if exclude_pids is None:
+                return 0.0, [], [], 0.0
+            return 0.0, [], [container_name], 0.0
+
+        def _fake_docker_stats(
+            names: list[str], *, timeout: float = 2.5
+        ) -> tuple[float, float]:
+            assert container_name in names
+            return docker_cpu_pct, 0.0
+
+        def _fake_reap(names: list[str], *, timeout: float = 5.0) -> None:
+            reaped.extend(names)
+
+        monkeypatch.setattr(runner_mod, "_sample_process_tree_ps", _fake_sample_tree)
+        monkeypatch.setattr(runner_mod, "_sample_docker_containers_cpu_pct", _fake_docker_stats)
+        monkeypatch.setattr(runner_mod, "_reap_docker_containers", _fake_reap)
+
+        class _DockerSleepSolver:
+            metadata = SolverMetadata(
+                solver_name=f"docker_{container_name}",
+                family="test",
+                paradigm="hybrid_prior",
+                taxonomy_group="hybrid",
+                hybrid_subtype="H-CD",
+                track="B",
+                uses_orthosteric_seed=False,
+                uses_custom_graph=True,
+                uses_external_ml=True,
+            )
+
+            def solve(
+                self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42
+            ) -> SolverOutput:
+                time.sleep(sleep_sec)
+                return SolverOutput(
+                    target_id=st.pdb_id,
+                    residue_keys=[r.key for r in st.residues],
+                    residue_scores=[float(i) for i in range(len(st.residues))],
+                    metadata=self.metadata,
+                )
+
+        try:
+            rep = evaluate_solver(
+                _DockerSleepSolver(),
+                tier="tier1_dev",
+                mode="fast",
+                timeout_sec=timeout_sec,
+                stall_timeout_sec=stall_timeout_sec,
+                base_dir=ws,
+            )
+            return rep, reaped
+        finally:
+            monkeypatch.undo()
+
+    # 4a. Healthy Docker container (184.5% CPU) survives past stall_timeout_sec=0.25s!
+    rep_live, reaped_live = _run_docker_case(
+        "evalpipe-deeppocket-live",
+        docker_cpu_pct=184.5,
+        sleep_sec=0.55,
+        timeout_sec=5.0,
+        stall_timeout_sec=0.25,
+    )
+    assert rep_live.records[0].status == "ok"
+    assert rep_live.records[0].runtime_sec >= 0.50
+    assert reaped_live == []
+
+    # 4b. Deadlocked Docker container (0.0% CPU) triggers failed_stall AND docker rm -f!
+    rep_dead, reaped_dead = _run_docker_case(
+        "evalpipe-deeppocket-deadlock",
+        docker_cpu_pct=0.0,
+        sleep_sec=5.0,
+        timeout_sec=5.0,
+        stall_timeout_sec=0.25,
+    )
+    assert rep_dead.records[0].status == "failed_stall"
+    assert rep_dead.records[0].runtime_sec >= 0.20
+    assert "evalpipe-deeppocket-deadlock" in reaped_dead
+
+    # 4c. Healthy Docker container exceeding compute ceiling triggers failed_compute_ceiling AND docker rm -f!
+    rep_ceil, reaped_ceil = _run_docker_case(
+        "evalpipe-mef-ceiling",
+        docker_cpu_pct=200.0,
+        sleep_sec=5.0,
+        timeout_sec=0.30,
+        stall_timeout_sec=5.0,
+    )
+    assert rep_ceil.records[0].status == "failed_compute_ceiling"
+    assert rep_ceil.records[0].runtime_sec >= 0.20
+    assert "evalpipe-mef-ceiling" in reaped_ceil
 
 
 

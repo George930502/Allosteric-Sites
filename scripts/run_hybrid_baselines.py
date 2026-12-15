@@ -1,18 +1,18 @@
-"""Formal Hybrid Paradigm (D2) Baselines benchmark runner on v1.1 tier1_dev (n=25) & aux_rigid_negatives (n=14).
+"""Formal Hybrid Paradigm (D2) Baselines benchmark runner on tier1_dev (n=25) & aux_rigid_negatives (n=14).
 
-Executes all 8 active verified Hybrid solvers spanning all four Policy D2 subtypes:
-- ``H-CC`` (Classical + Classical, zero ML): ``essa_fpocket``, ``apop``, ``bio3d_nma_cna``
+Executes all 7 active verified published-formula Hybrid solvers spanning all four Policy D2 subtypes:
+- ``H-CC`` (Classical + Classical, zero ML): ``essa_fpocket``, ``apop``
 - ``H-CM`` (Classical + Traditional ML): ``allopred``
 - ``H-CD`` (Classical + Deep Learning): ``deeppocket``
 - ``H-MD`` (Traditional ML + Deep Learning, incl. 3-way C+M+D): ``mef_allosite``, ``deepallo``, ``ifsite``
 
-Uses certified ``evalpipe 0.4.0`` / Protocol v3.3 (``mode="full"``, ``seed=42``,
-``beta=0.5``, ``timeout_sec=900.0``, ``verify_invariance=True``), native
+Uses certified ``evalpipe`` (``mode="full"``, ``seed=42``, ``beta=0.5``,
+``timeout_sec=7200.0``, ``stall_timeout_sec=300.0``, ``verify_invariance=True``), native
 ``evalpipe.runner.evaluate_specificity`` (Within-Protein ``Z_spatial`` for unseeded +
 ``N/A`` primary & pseudo-seed diagnostic for seeded solvers), synthetic ``R1 -> R3``
 ablation, and pre-registered ``compare_runs`` with both within-paradigm
-``holm_family_size=8`` (``m_paradigm``) and ``global_holm_family_size=50`` (``m_global``)
-on Full ``v1.1`` ``tier1_dev``, ``L2/L3``-clean Zero-Leakage, and ``L1``-homolog-clean
+``holm_family_size=7`` (``m_paradigm``) and ``global_holm_family_size=48`` (``m_global``)
+on Full ``tier1_dev``, ``L2/L3``-clean Zero-Leakage, and ``L1``-homolog-clean
 (``Strict-L0``) subsets.
 
 NEVER reads or evaluates ``tier2_holdout`` or ``tier3_challenge``.
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import inspect
 import json
 import subprocess
 import sys
@@ -58,16 +59,17 @@ LOCKED_TIER = "tier1_dev"
 RIGID_NEG_TIER = "aux_rigid_negatives"
 DEFAULT_SEED = 42
 DEFAULT_BETA = 0.5
-DEFAULT_TIMEOUT_SEC = 900.0
+DEFAULT_TIMEOUT_SEC = 7200.0
+DEFAULT_STALL_TIMEOUT_SEC = 300.0
 DEFAULT_OUT_DIR = REPO_ROOT / "outputs" / "benchmarks" / "hybrid"
 DEFAULT_CLASSICAL_RUNS_DIR = REPO_ROOT / "outputs" / "benchmarks" / "classical" / "runs"
 EXPERIMENTS_RESULTS_DIR = REPO_ROOT / "experiments" / "results"
 MAX_EXPERIMENT_JSON_BYTES = 250_000
 
-# Pre-registered multiplicity family sizes (Protocol v3.3, H-07):
-# 26 Pure Classical + 3 Traditional ML + 13 Pure Deep Learning + 8 Hybrid = 50 active solvers
-PARADIGM_HOLM_FAMILY_SIZE = len(HYBRID_ACTIVE_SOLVERS)  # m_paradigm = 8
-GLOBAL_HOLM_FAMILY_SIZE = 50  # m_global = 50
+# Pre-registered multiplicity family sizes (H-07):
+# 25 Pure Classical + 3 Traditional ML + 13 Pure Deep Learning + 7 Hybrid = 48 active non-control baselines (+ 2 Controls = 50 total)
+PARADIGM_HOLM_FAMILY_SIZE = len(HYBRID_ACTIVE_SOLVERS)  # m_paradigm = 7
+GLOBAL_HOLM_FAMILY_SIZE = 48  # m_global = 48
 
 SOLVER_SPECS: dict[str, str] = {
     name: f"allostery.hybrid:{HYBRID_SOLVER_REGISTRY[name].__name__}"
@@ -149,6 +151,12 @@ def _extract_metrics(ov: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _stall_kwargs(fn: Any, stall_timeout_sec: float) -> dict[str, Any]:
+    if "stall_timeout_sec" in inspect.signature(fn).parameters:
+        return {"stall_timeout_sec": stall_timeout_sec}
+    return {}
+
+
 def evaluate_solvers(
     solver_names: list[str],
     *,
@@ -157,10 +165,11 @@ def evaluate_solvers(
     seed: int = DEFAULT_SEED,
     beta: float = DEFAULT_BETA,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
     verify_invariance: bool = True,
     skip_existing: bool = False,
 ) -> list[dict[str, Any]]:
-    """Run evalpipe 0.4.0 evaluation sequentially across selected Hybrid solvers."""
+    """Run evalpipe 0.5.0 evaluation sequentially across selected Hybrid solvers."""
     summaries: list[dict[str, Any]] = []
     for solver_name in solver_names:
         spec = SOLVER_SPECS[solver_name]
@@ -202,6 +211,7 @@ def evaluate_solvers(
             solver_spec=spec,
             solver_sha256=solver_sha,
             output_path=rep_path,
+            **_stall_kwargs(evaluate_solver, stall_timeout_sec),
         )
         wall = time.perf_counter() - t0
         ov = rep.aggregate_summary.get("overall", {})
@@ -465,10 +475,11 @@ def run_specificity(
     seed: int = DEFAULT_SEED,
     beta: float = DEFAULT_BETA,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
     n_spatial_permutations: int = 50,
     skip_existing: bool = False,
 ) -> dict[str, Any]:
-    """Run native evalpipe 0.4.0 evaluate_specificity (Z_spatial + seed-honest N/A/pseudo-seed)."""
+    """Run native evalpipe 0.5.0 evaluate_specificity (Z_spatial + seed-honest N/A/pseudo-seed)."""
     rows: list[dict[str, Any]] = []
     for solver_name in solver_names:
         spec = SOLVER_SPECS[solver_name]
@@ -491,6 +502,7 @@ def run_specificity(
                 solver_spec=spec,
                 solver_sha256=solver_sha,
                 output_path=sp_path,
+                **_stall_kwargs(evaluate_specificity, stall_timeout_sec),
             )
             gc.collect()
 
@@ -557,6 +569,7 @@ def distill_compact_results(
             "uses_orthosteric_seed": rep.solver_metadata.uses_orthosteric_seed,
             "uses_external_ml": rep.solver_metadata.uses_external_ml,
             "r3_policy": rep.solver_metadata.r3_policy,
+            "checkpoint_sha256": rep.solver_metadata.hyperparameters.get("checkpoint_sha256"),
             "n_evaluated": rep.n_evaluated,
             "n_failed": rep.n_failed,
             "invariance_passed": inv.get("passed"),
@@ -598,7 +611,7 @@ def distill_compact_results(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run Formal Hybrid Paradigm (D2) benchmarks on v1.1 tier1_dev.")
+    parser = argparse.ArgumentParser(description="Run Formal Hybrid Paradigm (D2) benchmarks on v1.2 tier1_dev.")
     parser.add_argument(
         "--stage",
         type=str,
@@ -615,6 +628,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--beta", type=float, default=DEFAULT_BETA)
     parser.add_argument("--timeout-sec", type=float, default=DEFAULT_TIMEOUT_SEC)
+    parser.add_argument("--stall-timeout-sec", type=float, default=DEFAULT_STALL_TIMEOUT_SEC)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--classical-runs-dir", type=Path, default=DEFAULT_CLASSICAL_RUNS_DIR)
     parser.add_argument("--classical-leader", type=str, default=None)
@@ -636,6 +650,7 @@ def main(argv: list[str] | None = None) -> int:
             seed=args.seed,
             beta=args.beta,
             timeout_sec=args.timeout_sec,
+            stall_timeout_sec=args.stall_timeout_sec,
             verify_invariance=not args.no_verify_invariance,
             skip_existing=args.skip_existing,
         )
@@ -663,6 +678,7 @@ def main(argv: list[str] | None = None) -> int:
             seed=args.seed,
             beta=args.beta,
             timeout_sec=args.timeout_sec,
+            stall_timeout_sec=args.stall_timeout_sec,
             skip_existing=args.skip_existing,
         )
     if "distill" in stages:

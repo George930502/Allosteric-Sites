@@ -1,6 +1,6 @@
 # Teammate Solver Sandbox (`submissions/`)
 
-Welcome to the `submissions/` sandbox! This directory is where collaborators and researchers develop, test, and benchmark allosteric site discovery methods against the locked `evalpipe 0.4.0` (Protocol v3.3, Dataset `v1.1`) evaluation harness—without ever touching `src/evalpipe/` or `data/benchmarks/*.json`.
+Welcome to the `submissions/` sandbox! This directory is where collaborators and researchers develop, test, and benchmark allosteric site discovery methods against the locked `evalpipe 0.5.0` (Protocol v3.4, Dataset `v1.2`) evaluation harness—without ever touching `src/evalpipe/` or `data/benchmarks/*.json`.
 
 > **Golden Rule:** Keep all of your method code, helper modules, and unit tests inside `submissions/<your_method>/`. **Never modify `src/evalpipe/` or `data/benchmarks/*.json` in a method PR.**
 
@@ -18,7 +18,7 @@ To guarantee fair, apples-to-apples scientific comparisons across classical phys
 | **Algorithm (`solve()`)** | **FLEXIBLE** | Any algorithm on the canonical `GraphBundle` (e.g., ENM, PRS, CTQW, heat kernel, QAOA) | Any algorithm, custom graph, external ML prior, or quantum/GPU backend |
 | **Output Contract (`SolverOutput`)** | **FIXED** | Finite per-residue `residue_scores` + optional finite `N x N` `connectivity_matrix` | Finite per-residue `residue_scores` + optional finite `N x N` `connectivity_matrix` |
 | **Projection Layer & Metrics** | **FIXED** | Size-invariant distal surface masking (`beta = 0.5`), tie-averaged `PR-AUC`, `AUROC`, `EF@5%/10%`, `max-JI@Top-5`, `Top-K (JI >= 0.25)` | Identical Projection Layer & metrics |
-| **Controls & Statistical Gate (`evalpipe compare`)** | **FIXED** | Control 1 (orthosteric leak), surface-patch Control 2A (distance-matched anti-proximity), Nulls `N1`/`N2`/`N4`, Neutral Superiority Gate (Protocol v3.3, two-pass Holm-Bonferroni + `m_global` co-reporting), and `Z_spatial` specificity | Identical controls & statistical gate across all 4 symmetric Policy D2 paradigms (`classical`, `traditional_ml`, `deep_learning`, `hybrid`); cross-track A vs. B and seeded vs. unseeded comparisons block superiority, while Track B physics vs. ML comparisons carry an explicit `ml_vs_physics_warning` flag |
+| **Controls & Statistical Gate (`evalpipe compare`)** | **FIXED** | Control 1 (orthosteric leak), single-patch symmetry-preserving Control 2A null (distance-matched anti-proximity), Nulls `N1`/`N2`/`N4`, Neutral Superiority Gate (Protocol v3.4, one-sided superiority + dual `m_paradigm` / `m_global = 48` Holm-Bonferroni), CPU-progress watchdog (`300 s` stall / `7,200 s` compute ceiling), and `Z_spatial` specificity | Identical controls & statistical gate across all 4 symmetric Policy D2 paradigms (`classical`, `traditional_ml`, `deep_learning`, `hybrid`); cross-track A vs. B and seeded vs. unseeded comparisons block superiority, while Track B physics vs. ML comparisons carry an explicit `ml_vs_physics_warning` flag |
 
 > **Schema Enforcement:** `SolverMetadata` enforces Track A parity automatically. Declaring `track="A"` with `uses_custom_graph=True` or `uses_external_ml=True` raises a Pydantic `ValidationError`.
 
@@ -53,7 +53,7 @@ Run your solver on `tier1_dev` (default safe development tier) and compare again
 # Run built-in sanity baselines first (optional, creates outputs/demo/*.json)
 make demo-eval
 
-# Evaluate your solver on v1.1 tier1_dev (fast mode: ~10-25s across all 25 targets)
+# Evaluate your solver on v1.2 tier1_dev (fast mode: ~10-25s across all 25 targets)
 uv run evalpipe evaluate \
   --solver submissions/my_method/solver.py:MyMethodSolver \
   --tier tier1_dev \

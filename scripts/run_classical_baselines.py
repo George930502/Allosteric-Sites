@@ -1,13 +1,13 @@
-"""Classical Physics Baselines benchmark runner on v1.1 tier1_dev (n=25) & aux_rigid_negatives (n=14).
+"""Classical Physics Baselines benchmark runner on tier1_dev (n=25) & aux_rigid_negatives (n=14).
 
-Executes all 28 classical baseline solvers (2 sanity controls + 11 Track A + 15 Track B
-Pure Classical; ``bio3d_nma_cna`` moved to Hybrid ``H-CC`` [M1-D5]) strictly on locked ``v1.1``
-``tier1_dev`` with certified ``evalpipe`` 0.4.0 / Protocol v3.3 (``seed=42``,
-``beta=0.5``, ``mode="full"``, ``verify_invariance=True``, ``timeout_sec=900.0``).
+Executes all 27 classical/control baseline solvers (2 sanity controls + 11 Track A + 14 Track B
+Pure Classical) strictly on locked ``tier1_dev`` with certified ``evalpipe`` (``seed=42``,
+``beta=0.5``, ``mode="full"``, ``verify_invariance=True``, ``timeout_sec=7200.0``,
+``stall_timeout_sec=300.0``).
 
 Uses native ``evalpipe.runner.evaluate_specificity`` (Within-Protein ``Z_spatial`` for
 unseeded + ``N/A`` primary & pseudo-seed diagnostic for seeded solvers) and passes both
-within-paradigm ``holm_family_size`` and ``global_holm_family_size=50`` on all
+within-paradigm ``holm_family_size`` and ``global_holm_family_size=48`` on all
 ``compare_runs`` calls.
 
 Writes bulky raw evaluation reports strictly to gitignored ``outputs/benchmarks/classical/``
@@ -20,6 +20,7 @@ NEVER reads or evaluates ``tier2_holdout.json`` or ``tier3_challenge.json``.
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import subprocess
 import sys
@@ -58,8 +59,9 @@ LOCKED_TIER = "tier1_dev"
 RIGID_NEG_TIER = "aux_rigid_negatives"
 DEFAULT_SEED = 42
 DEFAULT_BETA = 0.5
-DEFAULT_TIMEOUT_SEC = 900.0
-GLOBAL_HOLM_FAMILY_SIZE = 50  # 26 Classical + 3 Trad ML + 13 Pure DL + 8 Hybrid
+DEFAULT_TIMEOUT_SEC = 7200.0
+DEFAULT_STALL_TIMEOUT_SEC = 300.0
+GLOBAL_HOLM_FAMILY_SIZE = 48  # 25 Classical + 3 Trad ML + 13 Pure DL + 7 Hybrid (+ 2 Controls = 50 total)
 
 RAW_OUT_DIR = REPO_ROOT / "outputs" / "benchmarks" / "classical"
 RAW_RUNS_DIR = RAW_OUT_DIR / "runs"
@@ -70,7 +72,6 @@ R3_FALLBACK_SOLVERS: frozenset[str] = frozenset(
         "bond_to_bond_bagpype",
         "essa_prody",
         "ohm",
-        "encom_nrgten",
     }
 )
 
@@ -135,15 +136,22 @@ def _compute_auroc_binary(pos_scores: list[float], neg_scores: list[float]) -> f
     return wins / float(pos.size * neg.size)
 
 
+def _stall_kwargs(fn: Any, stall_timeout_sec: float) -> dict[str, Any]:
+    if "stall_timeout_sec" in inspect.signature(fn).parameters:
+        return {"stall_timeout_sec": stall_timeout_sec}
+    return {}
+
+
 def _evaluate_one_solver(
     solver_name: str,
     *,
     seed: int = DEFAULT_SEED,
     beta: float = DEFAULT_BETA,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
     skip_existing: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate a single solver on v1.1 tier1_dev (mode='full', verify_invariance=True)."""
+    """Evaluate a single solver on v1.2 tier1_dev (mode='full', verify_invariance=True)."""
     full_path = _full_report_path(solver_name)
     full_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -180,6 +188,7 @@ def _evaluate_one_solver(
         solver_spec=spec,
         solver_sha256=solver_sha,
         output_path=full_path,
+        **_stall_kwargs(evaluate_solver, stall_timeout_sec),
     )
     wall_sec = time.perf_counter() - t0
     ov = report.aggregate_summary.get("overall", {})
@@ -472,7 +481,7 @@ def run_r1_to_r3_ablation(
     seed: int = DEFAULT_SEED,
     beta: float = DEFAULT_BETA,
 ) -> dict[str, Any]:
-    """Protocol §3.6 synthetic R1 -> R3 dev ablation on v1.1 tier1_dev (n=25)."""
+    """Protocol §3.6 synthetic R1 -> R3 dev ablation on v1.2 tier1_dev (n=25)."""
     manifest, manifest_sha, _ = _load_and_verify_tier_manifest(REPO_ROOT, LOCKED_TIER)
 
     degraded_targets: list[tuple[Any, Any, Any]] = []
@@ -630,9 +639,10 @@ def run_rigid_negatives_calibration(
     seed: int = DEFAULT_SEED,
     beta: float = DEFAULT_BETA,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
     n_spatial_permutations: int = 50,
 ) -> dict[str, Any]:
-    """Evaluate classical standard solvers + controls via native evalpipe 0.4.0 evaluate_specificity (H-02)."""
+    """Evaluate classical standard solvers + controls via native evalpipe evaluate_specificity (H-02)."""
     _, rn_sha, _ = _load_and_verify_tier_manifest(REPO_ROOT, RIGID_NEG_TIER)
     solvers_to_eval = ("random_noise", "naive_proximity", *CLASSICAL_STANDARD_SOLVERS)
     rows: list[dict[str, Any]] = []
@@ -655,6 +665,7 @@ def run_rigid_negatives_calibration(
             solver_spec=spec,
             solver_sha256=solver_sha,
             output_path=rn_path,
+            **_stall_kwargs(evaluate_specificity, stall_timeout_sec),
         )
 
         row = {
@@ -893,14 +904,14 @@ def distill_compact_results(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run Pure Classical Baselines on v1.1 tier1_dev (n=25) & aux_rigid_negatives (n=14)."
+        description="Run Pure Classical Baselines on v1.2 tier1_dev (n=25) & aux_rigid_negatives (n=14)."
     )
     parser.add_argument(
         "--solvers",
         nargs="+",
         choices=list(ALL_SOLVER_ORDER),
         default=list(ALL_SOLVER_ORDER),
-        help="Subset of solvers to evaluate (default: all 28).",
+        help=f"Subset of solvers to evaluate (default: all {len(ALL_SOLVER_ORDER)}).",
     )
     parser.add_argument(
         "--workers",
@@ -924,7 +935,13 @@ def main(argv: list[str] | None = None) -> int:
         "--timeout-sec",
         type=float,
         default=DEFAULT_TIMEOUT_SEC,
-        help="Uniform per-target solver timeout in seconds (default: 900.0).",
+        help="Uniform per-target compute ceiling in seconds (default: 7200.0).",
+    )
+    parser.add_argument(
+        "--stall-timeout-sec",
+        type=float,
+        default=DEFAULT_STALL_TIMEOUT_SEC,
+        help="CPU-progress stall liveness timeout in seconds (default: 300.0).",
     )
     parser.add_argument(
         "--skip-existing",
@@ -968,7 +985,7 @@ def main(argv: list[str] | None = None) -> int:
     if run_all_stages:
         solvers_to_run = list(args.solvers)
         print(
-            f"=== Pure Classical Baselines v1.1 tier1_dev (n=25, seed={args.seed}, "
+            f"=== Pure Classical Baselines v1.2 tier1_dev (n=25, seed={args.seed}, "
             f"beta={args.beta}, mode=full, timeout={args.timeout_sec}s) ===",
             flush=True,
         )
@@ -979,6 +996,7 @@ def main(argv: list[str] | None = None) -> int:
                     seed=args.seed,
                     beta=args.beta,
                     timeout_sec=args.timeout_sec,
+                    stall_timeout_sec=args.stall_timeout_sec,
                     skip_existing=args.skip_existing,
                 )
                 print(
@@ -999,6 +1017,7 @@ def main(argv: list[str] | None = None) -> int:
                         seed=args.seed,
                         beta=args.beta,
                         timeout_sec=args.timeout_sec,
+                        stall_timeout_sec=args.stall_timeout_sec,
                         skip_existing=args.skip_existing,
                     ): name
                     for name in solvers_to_run
@@ -1031,6 +1050,7 @@ def main(argv: list[str] | None = None) -> int:
             seed=args.seed,
             beta=args.beta,
             timeout_sec=args.timeout_sec,
+            stall_timeout_sec=args.stall_timeout_sec,
         )
         print("Rigid-negatives calibration written.", flush=True)
 

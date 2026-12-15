@@ -130,7 +130,7 @@ def _make_synthetic_structure(
 @pytest.mark.parametrize(
     ("solver_cls", "expected_name", "expected_source", "expected_r3", "expected_r3_policy"),
     [
-        (BindEmbed21Solver, "bindembed21", "PLM_Pretrained", True, "sequence_only"),
+        (BindEmbed21Solver, "bindembed21", "PLM_ProtT5_BioLiP_DevSet1014", True, "sequence_only"),
         (CryptoBenchSolver, "cryptobench", "CryptoBench_ApoHolo", True, "sequence_only"),
         (UniSite1DSolver, "unisite_1d", "UniSite_DS_UniProt_CrossStructure", True, "sequence_only"),
         (Seq2PocketSolver, "seq2pocket", "scPDB_enhanced_CryptoBench_Seq2Pocket", True, "native_ca"),
@@ -157,6 +157,9 @@ def test_plm_solver_metadata_and_protocol(
     assert meta.training_source == expected_source
     assert meta.r3_policy == expected_r3_policy
     assert meta.hyperparameters["R3_ca_compatible"] is expected_r3
+    assert "checkpoint_sha256" in meta.hyperparameters
+    assert isinstance(meta.hyperparameters["checkpoint_sha256"], dict)
+    assert len(meta.hyperparameters["checkpoint_sha256"]) >= 1
 
 
 def test_af2bind_metadata_r3_rejection_and_offline_parser(tmp_path: Path) -> None:
@@ -177,7 +180,7 @@ def test_af2bind_metadata_r3_rejection_and_offline_parser(tmp_path: Path) -> Non
     assert meta.uses_external_ml is True
     assert meta.r3_policy == "unsupported"
     assert meta.uses_se3_canonicalization is True
-    assert solver._timeout_sec == pytest.approx(900.0)
+    assert solver._timeout_sec is None
 
     struct, _graph = _make_synthetic_structure()
     r3_struct, r3_graph = degrade_structure_to_r3(struct)

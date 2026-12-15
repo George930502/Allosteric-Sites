@@ -807,7 +807,7 @@ def classify_resolution_tier(
     title: str,
     sidechain_heavy_fraction: float,
 ) -> ResolutionTier:
-    """Classify structure into Resolution Tier R1, R2, or R3 (Protocol v3.3, H-01).
+    """Classify structure into Resolution Tier R1, R2, or R3 (Protocol v3.4, H-01).
 
     Homology models, Cα-only / incomplete side-chain structures (``sc_frac < 0.50``),
     and low-resolution structures (``> 5.0 Å``) are classified as Tier R3.
@@ -1008,7 +1008,7 @@ def load_and_clean_structure(
     heavy_atoms_by_idx: list[list[tuple[str, str, np.ndarray]]] = [
         entry["heavy_atoms"] for _, entry in ordered_items
     ]
-    # Protocol v3.3 (F-RT-07): heavy-atom rSASA is physically undefined on Tier R3
+    # Protocol v3.4 (F-RT-07): heavy-atom rSASA is physically undefined on Tier R3
     # (C-alpha-only / low-res EM); zeroing rsasa_array prevents C-alpha-sphere rSASA
     # hallucination and forces burial-safe C-alpha neighbor masking in projection.
     if resolution_tier == ResolutionTier.R3:
@@ -1397,7 +1397,7 @@ def compute_preprocessing_covariates(
     entry_notes: str | None = None,
     homolog_cluster: str | None = None,
 ) -> dict[str, Any]:
-    """Compute structural preprocessing & confounding covariates for a cleaned apo structure (Protocol v3.3).
+    """Compute structural preprocessing & confounding covariates for a cleaned apo structure (Protocol v3.4).
 
     Detects assembly truncation, stripped metals/cofactors, apo organic cosolvents vs.
     inorganic ions within 4.5 Å of the allosteric pocket, chain breaks and proximity
@@ -1521,7 +1521,7 @@ def downgrade_structure_to_r3_synthetic(
     *,
     beta: float = 0.5,
 ) -> tuple[CleanedStructure, GraphBundle]:
-    """Downgrade an R1/R2 CleanedStructure to a synthetic Cα-only Tier R3 structure and graph (Protocol v3.3).
+    """Downgrade an R1/R2 CleanedStructure to a synthetic Cα-only Tier R3 structure and graph (Protocol v3.4).
 
     Enables zero-leakage synthetic ``R1 -> R3`` resolution ablations on ``tier1_dev``
     without touching Tier 3 challenge targets: strips all side-chain heavy atoms,
@@ -1537,7 +1537,7 @@ def downgrade_structure_to_r3_synthetic(
     heavy_atoms_ca_only: list[list[tuple[str, str, np.ndarray]]] = [
         [("CA", "C", ca_coords[i].copy())] for i in range(n)
     ]
-    # Protocol v3.3 (F-RT-07): C-alpha-sphere rSASA hallucinates 100% surface exposure
+    # Protocol v3.4 (F-RT-07): C-alpha-sphere rSASA hallucinates 100% surface exposure
     # (flipping 739 buried residues across tier1_dev); set rsasa_array=0.0 on Tier R3
     # so projection relies purely on burial-safe C-alpha neighbor counts.
     rsasa_array = np.zeros(n, dtype=np.float64)
@@ -1577,3 +1577,96 @@ def downgrade_structure_to_r3_synthetic(
     )
     r3_graph = build_structural_graph(r3_struct, beta=beta)
     return r3_struct, r3_graph
+
+
+R2_KEPT_ATOMS: frozenset[str] = frozenset({"N", "CA", "C", "O", "CB"})
+
+
+def degrade_structure_to_r2(structure: CleanedStructure) -> CleanedStructure:
+    """Degrade an R1 ``CleanedStructure`` to a coarse-grained backbone + Cβ Tier R2 structure (Protocol v3.4).
+
+    Strips all side-chain heavy atoms beyond Cβ while retaining backbone atoms
+    (``N``, ``CA``, ``C``, ``O``) and ``CB`` (using ``CA`` for ``GLY`` or when
+    ``CB`` is absent). Recomputes residue-level rSASA on the retained backbone+Cβ
+    atoms, sets ``resolution_tier = ResolutionTier.R2``, zeroes B-factors
+    (``b_factor_valid = False``), and sets ``cif_path = "<in-memory-r2>"`` so
+    disk mmCIF side-chain coordinates cannot leak.
+    """
+    n = len(structure.residues)
+    ca_coords = structure.ca_coords.copy()
+    cb_coords = np.empty_like(ca_coords)
+    z_b_array = np.zeros(n, dtype=np.float64)
+    ca_dmat = structure.ca_dmat.copy()
+    ca_neighbors_10a = structure.ca_neighbors_10a_array.copy()
+
+    heavy_atoms_r2: list[list[tuple[str, str, np.ndarray]]] = []
+    comps: list[str] = []
+    for i, res in enumerate(structure.residues):
+        comps.append(res.comp)
+        src_atoms = structure.heavy_atoms_by_idx[i] if i < len(structure.heavy_atoms_by_idx) else []
+        kept: list[tuple[str, str, np.ndarray]] = [
+            (name, elem, np.asarray(xyz, dtype=np.float64).copy())
+            for name, elem, xyz in src_atoms
+            if name in R2_KEPT_ATOMS
+        ]
+        if not kept:
+            kept = [("CA", "C", ca_coords[i].copy())]
+        heavy_atoms_r2.append(kept)
+
+        cb_xyz: np.ndarray | None = None
+        if res.comp != "GLY":
+            for name, _elem, xyz in kept:
+                if name == "CB":
+                    cb_xyz = xyz
+                    break
+        cb_coords[i] = cb_xyz.copy() if cb_xyz is not None else ca_coords[i].copy()
+
+    rsasa_array = compute_rsasa(comps, heavy_atoms_r2) if n > 0 else np.zeros(0, dtype=np.float64)
+    r2_residues = [
+        r.model_copy(
+            update={
+                "cb_or_centroid_xyz": (
+                    float(cb_coords[i, 0]),
+                    float(cb_coords[i, 1]),
+                    float(cb_coords[i, 2]),
+                ),
+                "ca_b": None,
+                "z_b": 0.0,
+                "rsasa": float(rsasa_array[i]),
+            }
+        )
+        for i, r in enumerate(structure.residues)
+    ]
+
+    return CleanedStructure(
+        pdb_id=structure.pdb_id,
+        cif_path="<in-memory-r2>",
+        chains=list(structure.chains),
+        method=structure.method,
+        resolution_A=structure.resolution_A,
+        title=structure.title,
+        resolution_tier=ResolutionTier.R2,
+        b_factor_valid=False,
+        b_factor_reason="Synthetic R1->R2 downgrade: hard ban on PDB B-factors (backbone + Cbeta only)",
+        stripped_het_counts=dict(structure.stripped_het_counts),
+        residues=r2_residues,
+        ca_coords=ca_coords,
+        cb_coords=cb_coords,
+        rsasa_array=rsasa_array,
+        ca_neighbors_10a_array=ca_neighbors_10a,
+        z_b_array=z_b_array,
+        ca_dmat=ca_dmat,
+        key_to_idx=dict(structure.key_to_idx),
+        heavy_atoms_by_idx=heavy_atoms_r2,
+    )
+
+
+def downgrade_structure_to_r2_synthetic(
+    structure: CleanedStructure,
+    *,
+    beta: float = 0.5,
+) -> tuple[CleanedStructure, GraphBundle]:
+    """Downgrade an R1 ``CleanedStructure`` to a synthetic backbone+Cβ Tier R2 structure and graph (Protocol v3.4)."""
+    r2_struct = degrade_structure_to_r2(structure)
+    r2_graph = build_structural_graph(r2_struct, beta=beta)
+    return r2_struct, r2_graph

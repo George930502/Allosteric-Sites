@@ -145,8 +145,18 @@ def evaluate_cmd(
     ] = 42,
     timeout_sec: Annotated[
         float,
-        typer.Option("--timeout-sec", help="Uniform per-target wall-clock timeout in seconds (default 900.0)."),
-    ] = 900.0,
+        typer.Option(
+            "--timeout-sec",
+            help="Hard per-target compute ceiling in seconds (default 7200.0).",
+        ),
+    ] = 7200.0,
+    stall_timeout_sec: Annotated[
+        float,
+        typer.Option(
+            "--stall-timeout-sec",
+            help="CPU-progress liveness stall timeout in seconds (default 300.0).",
+        ),
+    ] = 300.0,
     verify_invariance: Annotated[
         bool,
         typer.Option("--verify-invariance", help="Run SE(3) + permutation invariance spot-check."),
@@ -178,6 +188,7 @@ def evaluate_cmd(
             beta=beta,
             seed=seed,
             timeout_sec=timeout_sec,
+            stall_timeout_sec=stall_timeout_sec,
             verify_invariance=verify_invariance,
             confirm_one_shot_holdout=confirm_one_shot_holdout,
             unlock_tier3=unlock_tier3,
@@ -384,6 +395,13 @@ def export_inputs_cmd(
         float,
         typer.Option("--beta", help="Inverse temperature beta for canonical GraphBundle."),
     ] = 0.5,
+    unseeded: Annotated[
+        bool,
+        typer.Option(
+            "--unseeded",
+            help="Strip orthosteric_keys to [] for blind unseeded external solvers.",
+        ),
+    ] = False,
     confirm_one_shot_holdout: Annotated[
         bool,
         typer.Option("--confirm-one-shot-holdout", help="Explicitly confirm one-shot export on tier2_holdout."),
@@ -400,6 +418,7 @@ def export_inputs_cmd(
             tier=tier,
             output_dir=output_dir,
             beta=beta,
+            include_orthosteric_keys=not unseeded,
             confirm_one_shot_holdout=confirm_one_shot_holdout,
             unlock_tier3=unlock_tier3,
             base_dir=root,
@@ -433,6 +452,13 @@ def evaluate_predictions_cmd(
         int,
         typer.Option("--seed", help="Deterministic random seed."),
     ] = 42,
+    require_invariance: Annotated[
+        bool,
+        typer.Option(
+            "--require-invariance",
+            help="Require passing SE(3)+permutation invariance_check metadata in predictions JSON.",
+        ),
+    ] = False,
     confirm_one_shot_holdout: Annotated[
         bool,
         typer.Option("--confirm-one-shot-holdout", help="Explicitly confirm one-shot evaluation on tier2_holdout."),
@@ -455,6 +481,7 @@ def evaluate_predictions_cmd(
             mode=mode,
             beta=beta,
             seed=seed,
+            require_invariance=require_invariance,
             confirm_one_shot_holdout=confirm_one_shot_holdout,
             unlock_tier3=unlock_tier3,
             base_dir=root,
@@ -505,8 +532,18 @@ def specificity_cmd(
     ] = 42,
     timeout_sec: Annotated[
         float,
-        typer.Option("--timeout-sec", help="Uniform per-target wall-clock timeout in seconds (default 900.0)."),
-    ] = 900.0,
+        typer.Option(
+            "--timeout-sec",
+            help="Hard per-target compute ceiling in seconds (default 7200.0).",
+        ),
+    ] = 7200.0,
+    stall_timeout_sec: Annotated[
+        float,
+        typer.Option(
+            "--stall-timeout-sec",
+            help="CPU-progress liveness stall timeout in seconds (default 300.0).",
+        ),
+    ] = 300.0,
     n_spatial_permutations: Annotated[
         int,
         typer.Option("--n-spatial-permutations", help="Spatial permutation replicates per protein for Z_spatial (default 50)."),
@@ -528,7 +565,7 @@ def specificity_cmd(
         typer.Option("--output", "-o", help="Optional JSON path to save SpecificityReport."),
     ] = None,
 ) -> None:
-    """Evaluate size-invariant, seed-honest specificity on tier1_dev + aux_rigid_negatives (Protocol v3.3, H-02)."""
+    """Evaluate size-invariant, seed-honest specificity on tier1_dev + aux_rigid_negatives (Protocol v3.4, H-02)."""
     root = default_repo_root()
     try:
         solver_obj, solver_sha = load_solver(solver, base_dir=root)
@@ -539,6 +576,7 @@ def specificity_cmd(
             beta=beta,
             seed=seed,
             timeout_sec=timeout_sec,
+            stall_timeout_sec=stall_timeout_sec,
             n_spatial_permutations=n_spatial_permutations,
             pseudo_patch_size=pseudo_patch_size,
             confirm_one_shot_holdout=confirm_one_shot_holdout,
