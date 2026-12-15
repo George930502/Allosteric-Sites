@@ -1,7 +1,7 @@
 # First-Principles Bio-Chemical & Ensemble Framework for Protein Allostery
 ## Global Quantum + AI Challenge 2026 — Domain Foundation for Non-Biology Researchers
 
-> **Evidence Base:** Grounded in the `47`-paper physics/biochemistry core slice (`P1–P4`: `29` + `B1–B4`: `18`) of our **`200`-entry canonical bibliography** ([references.bib](../references.bib)), live multi-database profiling across **UniProt, InterPro, AlphaFold v6, STRING, Reactome, and RCSB PDB** ([biochemical_profiles.json](../../data/structures/biochemical_profiles.json)), and local atomic-chemistry & exact Kirchhoff thermostatistics computations ([biochemical_analysis.json](../../data/structures/biochemical_analysis.json), zero classical MD inputs). For `Q1–Q4` mechanistic determinants, the zero-leakage `v1.1` `tier1_dev` (`n = 25`) 4-way empirical atlas, and the 6 Stage 2–5 modeling design rules, see the companion dossier [allostery_first_principles_atlas.md](allostery_first_principles_atlas.md).
+> **Evidence Base:** Grounded in the `47`-paper physics/biochemistry core slice (`P1–P4`: `29` + `B1–B4`: `18`) of our **`240`-entry canonical bibliography** ([references.bib](../references.bib)), live multi-database profiling across **UniProt, InterPro, AlphaFold v6, STRING, Reactome, and RCSB PDB** ([biochemical_profiles.json](../../data/structures/biochemical_profiles.json)), and local atomic-chemistry & exact Kirchhoff thermostatistics computations ([biochemical_analysis.json](../../data/structures/biochemical_analysis.json), zero classical MD inputs). For `Q1–Q4` mechanistic determinants, the zero-leakage **`v1.2` `tier1_dev` (`n = 25`)** 4-way empirical atlas (`evalpipe 0.5.0` / Protocol `v3.4` across `50` active baselines), and the 6 Stage 2–5 modeling design rules, see the companion dossier [allostery_first_principles_atlas.md](allostery_first_principles_atlas.md).
 
 ---
 
@@ -58,7 +58,7 @@ Because absolute B-factors vary across crystals (different resolutions and latti
 | **BCR-ABL1** (`1OPL` A → `5MO4` A) | Orthosteric ATP site (26 aa) | `-0.1661` | `-0.1268` | `+0.0393` | Well-ordered active cleft in both states |
 | **BCR-ABL1** (`1OPL` A → `5MO4` A) | **Distal Myristoyl Pocket (20 aa)** | `-0.4650` | `-0.1830` | **`+0.2820`** | Pre-formed hydrophobic C-lobe pocket remains comparatively well-ordered |
 
-> **Resolution Guardrail on B-Factors (`evalpipe.hygiene`):** B-factor $z$-scores are enabled **only** for Tier `R1` X-ray crystal structures (`b_factor_valid = True`). All Tier `R2`/`R3` Cryo-EM/EM structures (`5TBY`, `6C1H`, `9GZ2`) enforce `b_factor_valid = False` and `z_b = 0.0` (the historical pre-`R3` `mean = 2.34` B-factor diagnostic on 20.0 Å EM model `5TBY` was an unphysical modeling artifact that directly triggered the Tier `R3` hard ban).
+> **Resolution Guardrail on B-Factors (`evalpipe 0.5.0` / `evalpipe.hygiene`):** B-factor $z$-scores are enabled **only** for Tier `R1` X-ray crystal structures (`b_factor_valid = True`). All Cryo-EM (`9GZ2` and `v1.2` `tier1_dev` Cryo-EM entries `9SHM`, `8EMS`, `7PZR`) and Tier `R2`/`R3` structures (`6C1H`, `5TBY`, plus synthetic `R1 -> R2` Cβ and `R1 -> R3` Cα-only ablations) enforce `b_factor_valid = False` and `z_b = 0.0` (the historical pre-`R3` `mean = 2.34` B-factor diagnostic on 20.0 Å EM model `5TBY` was an unphysical modeling artifact that directly triggered the Tier `R3` hard ban).
 
 ### 2.2 Thermal Tuning ($\beta$), Heat Capacity ($C_V$), and Cryptic/Mutation Remodeling
 In a finite-temperature Boltzmann-weighted protein network ($w_{ij}(\beta) = e^{-\beta \varepsilon_{ij}}$):

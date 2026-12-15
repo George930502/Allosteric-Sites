@@ -20,9 +20,9 @@
 
 - [ ] **Zero Harness / Manifest Edits:** I confirm that `src/evalpipe/` and `data/benchmarks/*.json` were **NOT** modified in this PR (or this is an explicitly scoped infrastructure PR with full `make check-ci` and `make test` passing).
 - [ ] **Zero Ground-Truth Leakage:** My solver consumes ONLY `CleanedStructure`, `GraphBundle`, `orthosteric_keys`, and `seed`—no holo structures, no `allosteric_residues`, and no target-ID hardcoding.
-- [ ] **Holdout Anti-Peeking (`v1.1` Suite):** All development and hyperparameter tuning were performed strictly on `tier1_dev` (`n = 25`), with specificity calibration optionally on `aux_rigid_negatives` (`n = 14`). I did NOT inspect or tune on `tier2_holdout` (`n = 25`) or `tier3_challenge` (`n = 7`).
-- [ ] **Day-1 Fidelity Proof (`evalpipe 0.4.0` / Protocol `v3.3`):** Equations, signs, default parameters, and `SE(3)` + residue-permutation invariance (`max |delta| <= 1e-6`, monomer + oligomer) are verified against primary literature/upstream reference; solver respects `structure.resolution_tier` (`R1`/`R2`/`R3`), declares `r3_policy`, and checks `structure.b_factor_valid`.
-- [ ] **ML/DL/Hybrid Leakage Audit *(if `uses_external_ml=True`)*:** Declared `training_source`, `taxonomy_group` (plus `hybrid_subtype` if `hybrid`), and `leakage_clean_targets` in `SolverMetadata` and co-reported Full `v1.1` `tier1_dev` (`n = 25`) alongside Zero-Leakage (`L2/L3` and `Strict-L0` via `evalpipe compare --target-ids`) metrics.
+- [ ] **Holdout Anti-Peeking (`v1.2` Suite):** All development and hyperparameter tuning were performed strictly on `tier1_dev` (`n = 25`), with specificity calibration optionally on `aux_rigid_negatives` (`n = 14`). I did NOT inspect or tune on `tier2_holdout` (`n = 25`) or `tier3_challenge` (`n = 7`).
+- [ ] **Day-1 Fidelity Proof (`evalpipe 0.5.0` / Protocol `v3.4`):** Equations, signs, default parameters, and `SE(3)` + residue-permutation invariance (`max |delta| <= 1e-6`, monomer + oligomer) are verified against primary literature/upstream reference; solver respects `structure.resolution_tier` (`R1`/`R2`/`R3`), declares `r3_policy`, and checks `structure.b_factor_valid`.
+- [ ] **ML/DL/Hybrid Leakage Audit *(if `uses_external_ml=True`)*:** Declared `training_source`, `taxonomy_group` (plus `hybrid_subtype` if `hybrid`), and `leakage_clean_targets` in `SolverMetadata` and co-reported Full `v1.2` `tier1_dev` (`n = 25`) alongside Zero-Leakage (`L2/L3` and `Strict-L0` via `evalpipe compare --target-ids`) metrics.
 
 ---
 

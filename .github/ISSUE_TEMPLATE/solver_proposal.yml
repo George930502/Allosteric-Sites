@@ -32,7 +32,7 @@ body:
     id: hypothesis
     attributes:
       label: Scientific Hypothesis & Literature Grounding
-      description: State the biophysical mechanism, primary paper(s) (cite keys in `docs/references.bib` if present), and why it should improve on current `v1.1` `tier1_dev` (`n = 25`) ceilings under `evalpipe 0.4.0` / Protocol `v3.3`.
+      description: State the biophysical mechanism, primary paper(s) (cite keys in `docs/references.bib` if present), and why it should improve on current `v1.2` `tier1_dev` (`n = 25`) ceilings under `evalpipe 0.5.0` / Protocol `v3.4`.
     validations:
       required: true
   - type: textarea
@@ -47,7 +47,7 @@ body:
     attributes:
       label: Protocol & Governance Compliance
       options:
-        - label: Development and tuning will occur strictly on `v1.1` `tier1_dev` (`n = 25`), with zero holdout peeking into `tier2_holdout` (`n = 25`) or `tier3_challenge` (`n = 7`).
+        - label: Development and tuning will occur strictly on `v1.2` `tier1_dev` (`n = 25`), with zero holdout peeking into `tier2_holdout` (`n = 25`) or `tier3_challenge` (`n = 7`).
           required: true
         - label: Any external binaries or heavy weights will stay in gitignored `.tools/` or `outputs/`, and unit tests will remain structure-free for `make check-ci`.
           required: true
