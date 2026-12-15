@@ -4,6 +4,29 @@ All notable changes to **Allosteric Sites** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-16
+
+### Added
+- **`evalpipe 0.5.0` (`Protocol v3.4`) Fairness, Watchdog & Resolution Upgrades (`src/evalpipe/`):** Replaced the hard `900 s` wall-clock timeout with a **CPU-progress liveness watchdog** (`300 s` zero-CPU stall timeout / `7,200 s` active compute ceiling, tracking `failed_stall` and `failed_compute_ceiling` separately and propagating timeouts via `resolve_solver_timeout_sec()`), upgraded superiority testing to one-sided Wilcoxon superiority $p$-values with dual `m_paradigm` + `m_global = 48` Holm–Bonferroni and cluster-collapsed `n_eff = 24` reporting, added homo-oligomer **symmetry-collapsed `Top-5`** pocket projection (`project_symmetry_collapsed_top5_sites`), native discrete pocket level-set extraction (`extract_native_discrete_pocket_sites`), Hazen midpoint probit normal-scores, synthetic **`R1 -> R2` backbone+Cβ degradation** (`degrade_structure_to_r2`) alongside `R1 -> R3`, and single-patch symmetry-preserving Control 2A null with `ortho_buffer_A = 0.0`.
+- **Locked `v1.2` 4-Tier Benchmark Suite (`71` Entries, `4/4` SHA-256 Locked, `data/benchmarks/`):** Upgraded all 4 manifests to `v1.2` with `0 / 1,773` cross-tier leakage (`max_seq_id = 0.2727 < 0.30`, `max_tm_score = 0.4199 < 0.50`): `tier1_dev` (`n = 25`: `16` preformed, `9` cryptic `36.0%`, `14` oligomeric `56.0%`, `24` effective CATH/Pfam clusters, med `612 aa`, SHA-256 `72a21818...`), `tier2_holdout` (`n = 25`: `17` preformed, `8` cryptic `32.0%`, `13` oligomeric `52.0%`, med `549.0 aa`, SHA-256 `5098f311...`; sealed one-shot), `tier3_challenge` (`n = 7`), and upgraded `aux_rigid_negatives` (`n = 14`: `12/14 = 85.7%` `Asm1` oligomers, med `776.0 aa`, max RMSD `0.4394 Å`, SHA-256 `735dfc79...`).
+- **Complete 50-Solver Wave 3 `v1.2` Benchmark Certification & `NR-007`:** Achieved **`1,250 / 1,250 ok` (`0` failures)** and **`50 / 50` `SE(3) + Permutation` invariance PASS (`<= 6.28e-11`)** across all `50` active baselines (`25` Classical [`11` Track A + `14` Track B] + `2` Sanity Controls + `3` Traditional ML + `13` Pure DL + `7` Formal Hybrid; `48` non-control -> `m_global = 48`). Confirmed **`0 / 48 SUPERIOR`** against Track B Classical #1 (`pykvfinder = 0.1468`) on Full, `L2/L3-clean`, and `Strict-L0` subsets, with **`af2bind`** (`0.1933`, highest `AUROC = 0.7452`, `22/25` `L2/L3 = 0.1820`, `Size-Resid SepAUROC = 0.7714`) earning the sole within-paradigm `SUPERIOR` verdict against secondary Voronoi reference `fpocket_volume` (`p_Holm = 0.0271`, `p_Holm_global = 0.1002`). Refreshed all 4 living reports in `experiments/benchmarks/`, 13 compact `<= 250 KB` JSONs in `experiments/results/`, and permanent falsification entry **`NR-007`** in [experiments/negative_results.md](experiments/negative_results.md).
+
+### Changed
+- **`allopred` (`H-CM`) Option A Parallelization (`src/allostery/hybrid/learned_hybrid.py`):** Parallelized per-pocket ProDy ANM perturbation scoring via `ProcessPoolExecutor` with single-threaded BLAS/OpenMP worker pinning (`ALLOPRED_WORKERS`) and parent ANM release, eliminating all large-assembly timeouts (`25/25 ok`, `PR-AUC = 0.1189`, `Top-5 = 28.0%`).
+- **Full `v0.6.0` / `v1.2` / Protocol `v3.4` Documentation, Bibliography & Governance Sync:** Expanded [docs/references.bib](docs/references.bib) to `240` verified entries (`0` duplicates), corrected `apop` citation (Kumar, Kaynak, Dorman, Doruker & Jernigan 2023, *Bioinformatics* `btad275`), and synchronized [README.md](README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [CONTRIBUTING.md](CONTRIBUTING.md), [CITATION.cff](CITATION.cff), [data/DATA_MANIFEST.md](data/DATA_MANIFEST.md), `.github/` templates, `submissions/`, `experiments/`, and all `docs/` files to `v0.6.0` / `evalpipe 0.5.0` / Protocol `v3.4` / `v1.2`.
+
+### Fixed
+- **`A-D2` Four Wrapper Fidelity Fixes (`src/allostery/`):**
+  1. **`vn_egnn` (`dl/geometric_gnn.py`):** Emitted raw DiceLoss segmentation logits matching official `BindingSitesWrapper.forward()` instead of `float32` `torch.sigmoid()`, eliminating `< -88.72` underflow collapses (`9/25` failures in `v1.1` -> `25/25 ok`, `PR-AUC = 0.1294`).
+  2. **`frustratometer_awsem` (`classical/percolation_rigidity.py`):** Inverted upstream `write_5adens` placeholder chain IDs (`PDB_CHAIN_IDS[k] -> sorted_pdb_chains[k]`) on non-sequential multi-chain assemblies.
+  3. **`fpocket` (`ml/pocket_descriptors.py`):** Added negative-PLS background sentinel (`min(pocket_scores) - 1.0` when any pocket has `p_score <= 0.0`) so negative `HEADER 0` PLS pockets are not clipped into non-pocket `0.0` background.
+  4. **`ifsite` (`hybrid/learned_hybrid.py`) & `bindembed21` (`dl/plm_foundation.py`):** Enforced strict `reconstruct_missing_nc=False` backbone guard for `ifsite` `R3` compliance and updated explicit `training_source="PLM_ProtT5_BioLiP_DevSet1014"` on `bindembed21`.
+
+### Removed
+- **`A-D3` Option C Retirements (`bio3d_nma_cna` & `encom_nrgten`, `NR-007`):** Permanently retired `Bio3DNMACNASolver` (`bio3d_nma_cna`) and `EnCoMNRGTENSolver` (`encom_nrgten`) from `src/allostery/` under Option C strict methodological purity because neither upstream package publishes an allosteric site scoring formula (reducing active solvers from `52` to `50` and non-control `m_global` from `50` to `48`; full forensic post-mortem recorded in [experiments/negative_results.md](experiments/negative_results.md) `NR-007`).
+
+---
+
 ## [0.5.0] - 2026-12-14
 
 ### Added
@@ -92,6 +115,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Initial `evalpipe` Harness (`src/evalpipe/`):** Blind evaluation runner, canonical `AllostericSolver` Dual-Track contract, holdout anti-peeking guards, resolution-tier hygiene (`R1`/`R2`/`R3`), size-invariant projection, statistical comparison CLI, and collaborator sandbox (`submissions/_template/`).
 - **First-Principles Scientific Documentation (`docs/`):** Challenge scope, target structural dossier, biochemical first principles, allostery structural atlas, literature synthesis, quantum biophysics roadmap, benchmark design SOP, discovery workflow, and evaluation protocol.
 
+[0.6.0]: https://github.com/George930502/Allosteric-Sites/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/George930502/Allosteric-Sites/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/George930502/Allosteric-Sites/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/George930502/Allosteric-Sites/compare/v0.2.0...v0.3.0
