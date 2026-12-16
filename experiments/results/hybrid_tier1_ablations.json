@@ -1,10 +1,10 @@
 {
   "schema_version": "2.1.0",
   "dataset_version": "1.2",
-  "harness_version": "0.5.0",
+  "harness_version": "0.5.1",
   "protocol_version": "3.4",
-  "git_commit_sha": "d8ebf9e",
-  "timestamp_utc": "2026-12-15T20:10:18Z",
+  "git_commit_sha": "bbd416b",
+  "timestamp_utc": "2026-12-16T05:46:32Z",
   "dataset_tier": "tier1_dev",
   "manifest_sha256": "72a218183cef192e684a582fd614271b61991bcd00f2d393e0952a1e43a3cb4c",
   "eval_mode": "full",

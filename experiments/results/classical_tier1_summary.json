@@ -1,10 +1,10 @@
 {
   "schema_version": "2.1.0",
   "dataset_version": "1.2",
-  "harness_version": "0.5.0",
+  "harness_version": "0.5.1",
   "protocol_version": "3.4",
-  "git_commit_sha": "d8ebf9e",
-  "timestamp_utc": "2026-12-15T20:10:18Z",
+  "git_commit_sha": "bbd416b",
+  "timestamp_utc": "2026-12-16T05:46:32Z",
   "dataset_tier": "tier1_dev",
   "manifest_sha256": "72a218183cef192e684a582fd614271b61991bcd00f2d393e0952a1e43a3cb4c",
   "eval_mode": "full",
@@ -19,30 +19,13 @@
   "n_oligomeric": 14,
   "n_monomeric": 11,
   "taxonomy_group": "classical",
+  "global_holm_family_size": 48,
   "n_solvers": 27,
-  "n_classical": 25,
-  "n_controls": 2,
-  "track_a_leader": {
-    "solver_name": "essa_track_a",
-    "mean_pr_auc": 0.076975,
-    "mean_auroc": 0.588702,
-    "mean_max_ji_top5": 0.103618,
-    "top5_hit_rate": 0.16,
-    "symmetry_collapsed_top5_hit_rate": 0.16
-  },
-  "track_b_pure_classical_leader": {
-    "solver_name": "pykvfinder",
-    "mean_pr_auc": 0.146804,
-    "mean_auroc": 0.697664,
-    "mean_max_ji_top5": 0.170553,
-    "top5_hit_rate": 0.28,
-    "symmetry_collapsed_top5_hit_rate": 0.28
-  },
+  "external_worker_provenance": null,
   "solvers": [
     {
       "solver_name": "pykvfinder",
       "family": "geometry_pockets",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -53,7 +36,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -62,6 +45,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.146804,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -190,12 +174,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "fpocket_volume",
       "family": "geometry_pockets",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -206,7 +191,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -215,6 +200,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.130396,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -343,12 +329,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "autosite",
       "family": "affinity_grid_pockets",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -359,7 +346,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -368,6 +355,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.116866,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -496,12 +484,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "ghecom",
       "family": "geometry_pockets",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -512,7 +501,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -521,6 +510,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.112342,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -649,12 +639,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "enm_prs_anm_detrended",
       "family": "elastic_network",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -665,7 +656,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -674,6 +665,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.091188,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -802,12 +794,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "sbsmma",
       "family": "elastic_network",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -818,7 +811,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -827,6 +820,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.088279,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -955,12 +949,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "essa_prody",
       "family": "elastic_network",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -971,7 +966,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -980,6 +975,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.078352,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1108,12 +1104,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "essa_track_a",
       "family": "elastic_network",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "A",
@@ -1124,7 +1121,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -1133,6 +1130,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.076975,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1261,12 +1259,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "rin_betweenness",
       "family": "kirchhoff_graph",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "A",
@@ -1277,7 +1276,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -1286,6 +1285,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.075748,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1414,12 +1414,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "gnm_markov_detrended",
       "family": "kirchhoff_graph",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "A",
@@ -1430,7 +1431,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -1439,6 +1440,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.073051,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1567,12 +1569,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "bond_to_bond_track_a",
       "family": "kirchhoff_graph",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "A",
@@ -1583,7 +1586,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -1592,6 +1595,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.071257,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1720,12 +1724,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "stt_kirchhoff_detrended",
       "family": "kirchhoff_graph",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "A",
@@ -1736,7 +1741,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -1745,6 +1750,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.069363,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1873,12 +1879,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "bond_to_bond_bagpype",
       "family": "kirchhoff_graph",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -1889,7 +1896,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -1898,6 +1905,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.067818,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -2026,12 +2034,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "enm_prs_anm",
       "family": "elastic_network",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -2042,7 +2051,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -2051,6 +2060,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.06248,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -2179,12 +2189,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "frustratometer_awsem",
       "family": "percolation_modes",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -2195,7 +2206,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -2204,6 +2215,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.057238,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -2332,12 +2344,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "gnm_markov",
       "family": "kirchhoff_graph",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "A",
@@ -2348,7 +2361,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -2357,6 +2370,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.056221,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -2485,12 +2499,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "bond_to_bond_track_a_detrended",
       "family": "kirchhoff_graph",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "A",
@@ -2501,7 +2516,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -2510,6 +2525,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.051177,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -2638,12 +2654,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "enm_prs_track_a_detrended",
       "family": "elastic_network",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "A",
@@ -2654,7 +2671,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -2663,6 +2680,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.048291,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -2791,12 +2809,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "stt_kirchhoff",
       "family": "kirchhoff_graph",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "A",
@@ -2807,7 +2826,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -2816,6 +2835,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.046927,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -2944,12 +2964,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "gnm_transfer_entropy",
       "family": "elastic_network",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -2960,7 +2981,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -2969,6 +2990,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.046383,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -3097,12 +3119,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "ohm_detrended",
       "family": "percolation_modes",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -3113,7 +3136,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -3122,6 +3145,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.044384,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -3250,12 +3274,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "stt_kirchhoff_compliance",
       "family": "kirchhoff_graph",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "A",
@@ -3266,7 +3291,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -3275,6 +3300,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.043499,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -3403,12 +3429,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "proflex_rigidity",
       "family": "rigidity_percolation",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -3419,7 +3446,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -3428,6 +3455,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.039404,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -3556,12 +3584,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "enm_prs_track_a",
       "family": "elastic_network",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "A",
@@ -3572,7 +3601,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -3581,6 +3610,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.035071,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -3709,12 +3739,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "ohm",
       "family": "percolation_modes",
-      "paradigm": "classical_physics",
       "taxonomy_group": "classical",
       "hybrid_subtype": null,
       "track": "B",
@@ -3725,7 +3756,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -3734,6 +3765,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.034755,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -3862,12 +3894,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "naive_proximity",
       "family": "sanity_control",
-      "paradigm": "sanity_control",
       "taxonomy_group": "sanity_control",
       "hybrid_subtype": null,
       "track": "A",
@@ -3878,7 +3911,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -3887,6 +3920,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.087866,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -4015,12 +4049,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "random_noise",
       "family": "sanity_control",
-      "paradigm": "sanity_control",
       "taxonomy_group": "sanity_control",
       "hybrid_subtype": null,
       "track": "A",
@@ -4031,7 +4066,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -4040,6 +4075,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.05464,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -4168,7 +4204,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     }
-  ]
+  ],
+  "n_classical": 25,
+  "n_controls": 2,
+  "track_a_leader": "essa_track_a",
+  "track_b_pure_classical_leader": "pykvfinder"
 }

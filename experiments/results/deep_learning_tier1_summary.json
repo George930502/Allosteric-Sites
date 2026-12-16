@@ -1,10 +1,10 @@
 {
   "schema_version": "2.1.0",
   "dataset_version": "1.2",
-  "harness_version": "0.5.0",
+  "harness_version": "0.5.1",
   "protocol_version": "3.4",
-  "git_commit_sha": "d8ebf9e",
-  "timestamp_utc": "2026-12-15T20:10:18Z",
+  "git_commit_sha": "bbd416b",
+  "timestamp_utc": "2026-12-16T05:46:32Z",
   "dataset_tier": "tier1_dev",
   "manifest_sha256": "72a218183cef192e684a582fd614271b61991bcd00f2d393e0952a1e43a3cb4c",
   "eval_mode": "full",
@@ -19,20 +19,19 @@
   "n_oligomeric": 14,
   "n_monomeric": 11,
   "taxonomy_group": "deep_learning",
+  "global_holm_family_size": 48,
   "n_solvers": 13,
-  "remote_gpu_provenance": {
-    "host": "lab-pro6000",
-    "gpu": "NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition (96 GiB VRAM, sm_120)",
+  "external_worker_provenance": {
+    "worker": "external_gpu_worker",
     "solvers": [
       "af2bind"
     ],
-    "scoring_harness": "evalpipe 0.5.0 local (4/4 manifest SHA-256 verified, 0 holdout files synced)"
+    "scoring_harness": "evalpipe 0.5.1 local (4/4 manifest SHA-256 verified, 0 holdout files synced)"
   },
   "solvers": [
     {
       "solver_name": "grasp",
       "family": "gatv2_surface_graph",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -43,7 +42,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "Crystal_Holo_scPDB2017",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "train_full/cv_0/epoch_49": "9aa17c8dca594f44a44a3fe4d0dcef35978fc4454abf229d342c0b6ec63da9fe"
       },
@@ -54,6 +53,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.245228,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -213,7 +213,6 @@
     {
       "solver_name": "unisite_3d",
       "family": "set_prediction_gnn",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -224,7 +223,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "UniSite_DS_UniProt_CrossStructure",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "uniste_3d_all.pth": "7032624ee4fe3d142c367e9b751c6cc6828f3596c71a1d5f062bd9ad29ff6006",
         "esm2_t33_650M_UR50D.pt": "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c"
@@ -236,6 +235,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.232157,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -395,7 +395,6 @@
     {
       "solver_name": "af2bind",
       "family": "structure_foundation",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -406,7 +405,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "AF2BIND_BindingMOAD_2k_ZeroMSA_AF2_model_1_ptm",
-      "compute_host": "lab-pro6000 (RTX PRO 6000 Blackwell Max-Q, 96 GiB VRAM; scored locally via evalpipe 0.5.0)",
+      "compute_host": "external_gpu_worker (scored locally via evalpipe 0.5.1)",
       "checkpoint_sha256": {
         "attempt_7_2k_lam0-03.zip": "c4e063047d7974e24a087dcbc1a72091b9435f42e20e4feab6e45f1a43983144",
         "attempt_8_2k_lam0-03.zip": "5da0f9bcecd1922eda40c24b3253351cef83cff92d43c4f3dff11bf5e3c03978",
@@ -419,6 +418,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.193281,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -581,7 +581,6 @@
     {
       "solver_name": "seq2pocket",
       "family": "plm_foundation",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -592,7 +591,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "scPDB_enhanced_CryptoBench_Seq2Pocket",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "gbs-model-650M.pt": "68ea770bc55a32003eb5ee4a54b28e3db58942a7f709aa1aa09892b36f7b3e00",
         "smoother-650M.pt": "647decfe7f559868f57e8f0fc11b034c68ffd484fe0c314f15ca7e1df61bf31a",
@@ -605,6 +604,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.192259,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -764,7 +764,6 @@
     {
       "solver_name": "seq2pocket_cbs",
       "family": "plm_foundation",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -775,7 +774,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "CryptoBench_ApoHolo_Seq2Pocket_CBS",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "cbs-model-650M.pt": "485460245109faa2fca4706f42d1b3743c65542ca3d6a63a6eed4dbc0015b0f0",
         "smoother-650M.pt": "647decfe7f559868f57e8f0fc11b034c68ffd484fe0c314f15ca7e1df61bf31a",
@@ -788,6 +787,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.173197,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -947,7 +947,6 @@
     {
       "solver_name": "unisite_1d",
       "family": "plm_foundation",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -958,7 +957,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "UniSite_DS_UniProt_CrossStructure",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "uniste_1d_all.pth": "b6e45aaa1d7856a46e74e4146ad39d968feb53f0c4b500c905f59f969eaac80e",
         "esm2_t33_650M_UR50D.pt": "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c"
@@ -970,6 +969,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.158251,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1129,7 +1129,6 @@
     {
       "solver_name": "bindembed21",
       "family": "plm_foundation",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -1140,7 +1139,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": 0.0,
       "training_source": "PLM_ProtT5_BioLiP_DevSet1014",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "checkpoint1.pt": "1b94d617e40699950154ab3aee4db779681389c647d5f4115905be070e632996",
         "checkpoint2.pt": "84595f802d12dc6ce809d64ee613b74e98e2f509e7ee57656ae7f17960542ad0",
@@ -1156,6 +1155,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.145494,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1315,7 +1315,6 @@
     {
       "solver_name": "vn_egnn",
       "family": "virtual_node_egnn",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -1326,7 +1325,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "Crystal_Holo_scPDB2017",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "best_model.ckpt": "56df1ef808c85e686cabb590f4e8b1e952fecfa248ac284c73c817de2c89defd",
         "esm2_t33_650M_UR50D.pt": "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c"
@@ -1338,6 +1337,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.12942,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1497,7 +1497,6 @@
     {
       "solver_name": "cryptobench",
       "family": "plm_foundation",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -1508,7 +1507,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": 0.0,
       "training_source": "CryptoBench_ApoHolo",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "best_trained/saved_model.pb": "7e21232169b9a66fd17f7fafdf533dc1d7c5d05a022cacba842e91ae2fb15a6e",
         "best_trained/variables/variables.data-00000-of-00001": "a004b4f7fd928caaf0efbadd7f0197a077fd51119115d5dd238481713f47ff02",
@@ -1523,6 +1522,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.116345,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1682,7 +1682,6 @@
     {
       "solver_name": "puresnet_v1",
       "family": "voxel_cnn",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -1693,7 +1692,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "Crystal_Holo_scPDB_PUResNet_5020",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "whole_trained_model1.hdf": "63f3f3321ab6fe58d824518185b821380ee2674369209d025c52489f29c18466"
       },
@@ -1704,6 +1703,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.114069,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1863,7 +1863,6 @@
     {
       "solver_name": "pocketminer",
       "family": "gvp_cryptic_pocket",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -1874,7 +1873,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "MD_Trajectory_Labels",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "pocketminer.data-00000-of-00001": "6f5ab62b9fb38b54040053ac321f3362d616bae9b31569249a032dbb50890b70",
         "pocketminer.index": "09e36a62a987b14bc49cf7a1fa53fa734f85d85d088777f98c6aca253b47bf46"
@@ -1886,6 +1885,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.112401,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -2045,7 +2045,6 @@
     {
       "solver_name": "kalasanty",
       "family": "voxel_cnn",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -2056,7 +2055,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "Crystal_Holo_scPDB2017",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "model_scpdb2017.hdf": "abed128aa6a31ee220387d5838c3792fba369fdfc98c57b92762724a5286be17"
       },
@@ -2067,6 +2066,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.109997,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -2226,7 +2226,6 @@
     {
       "solver_name": "pesto",
       "family": "geometric_transformer_interface",
-      "paradigm": "ml_dl",
       "taxonomy_group": "deep_learning",
       "hybrid_subtype": null,
       "track": "B",
@@ -2237,7 +2236,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "BioLiP_PDB_114k",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "i_v4_1/model.pt": "b16332284675a0c08fc13ddc783255e46b8d9c9f7ab4306b6908e5009b5b2d1a"
       },
@@ -2248,6 +2247,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.093076,
       "overall": {
         "n": 25,
         "n_ok": 25,

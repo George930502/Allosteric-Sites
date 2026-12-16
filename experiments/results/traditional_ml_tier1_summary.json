@@ -1,10 +1,10 @@
 {
   "schema_version": "2.1.0",
   "dataset_version": "1.2",
-  "harness_version": "0.5.0",
+  "harness_version": "0.5.1",
   "protocol_version": "3.4",
-  "git_commit_sha": "d8ebf9e",
-  "timestamp_utc": "2026-12-15T20:10:18Z",
+  "git_commit_sha": "bbd416b",
+  "timestamp_utc": "2026-12-16T05:46:32Z",
   "dataset_tier": "tier1_dev",
   "manifest_sha256": "72a218183cef192e684a582fd614271b61991bcd00f2d393e0952a1e43a3cb4c",
   "eval_mode": "full",
@@ -19,12 +19,13 @@
   "n_oligomeric": 14,
   "n_monomeric": 11,
   "taxonomy_group": "traditional_ml",
+  "global_holm_family_size": 48,
   "n_solvers": 3,
+  "external_worker_provenance": null,
   "solvers": [
     {
       "solver_name": "fpocket_drug_score",
       "family": "pocket_descriptors",
-      "paradigm": "ml_dl",
       "taxonomy_group": "traditional_ml",
       "hybrid_subtype": null,
       "track": "B",
@@ -38,7 +39,7 @@
         "3CHY": 0.0236
       },
       "training_source": "Crystal_Holo_DCD_NRDD_GLM",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "fpocket_bin": "a79058e4d727a798212e8deb3a47587b7c9915451b5f70c7b56bd62e15252894"
       },
@@ -49,6 +50,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.161784,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -208,7 +210,6 @@
     {
       "solver_name": "p2rank",
       "family": "pocket_descriptors",
-      "paradigm": "ml_dl",
       "taxonomy_group": "traditional_ml",
       "hybrid_subtype": null,
       "track": "B",
@@ -222,7 +223,7 @@
         "3CHY": 0.2405
       },
       "training_source": "Crystal_Holo_CHEN11",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "p2rank_2.5.1.tar.gz": "d243f2d9036ac053fefb9407b5fe1c85f4fe077c519fd975ac585e995feab274"
       },
@@ -233,6 +234,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.144793,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -392,7 +394,6 @@
     {
       "solver_name": "fpocket",
       "family": "pocket_descriptors",
-      "paradigm": "ml_dl",
       "taxonomy_group": "traditional_ml",
       "hybrid_subtype": null,
       "track": "B",
@@ -403,7 +404,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "LeGuilloux2009_PLS_LigandPockets",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "fpocket_bin": "a79058e4d727a798212e8deb3a47587b7c9915451b5f70c7b56bd62e15252894"
       },
@@ -414,6 +415,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.079153,
       "overall": {
         "n": 25,
         "n_ok": 25,

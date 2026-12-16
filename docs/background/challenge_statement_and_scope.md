@@ -9,7 +9,7 @@
 
 - **The Problem ("Undruggable" Proteome):** Over **85%** of disease-causing proteins are currently considered undruggable because their active sites are flat, featureless, solvent-exposed, or sit at Protein-Protein Interfaces (PPIs), making classical small-molecule docking ineffective.
 - **Therapeutic Strategy (Allostery):** Identify hidden distal regulatory ("cryptic" / allosteric) pockets on the protein surface that, when bound by a small molecule, transmit a mechanical/conformational/dynamic signal across the protein structure to modulate or shut down the active site from a distance.
-- **Pharmaceutical R&D Bottleneck:** Addresses **Eroom's Law** (inflation-adjusted drug development cost doubling roughly every 9 years since the 1950s, driven heavily by clinical trial attrition from poor target validation). High-throughput screening (HTS) of millions of compounds is prohibitively expensive if performed blindly.
+- **Pharmaceutical R&D Bottleneck:** Addresses **Eroom's Law** (inflation-adjusted drug development cost doubling roughly every 9 years since the 1950s, driven heavily by clinical trial attrition from poor target validation; Scannell et al. 2012). High-throughput screening (HTS) of millions of compounds is prohibitively expensive if performed blindly.
 - **Operational Workflow Role:** Insert a quantum-enabled **"allosteric scanner"** directly upstream of classical screening. Given static PDB structures of historically "failed" targets, it outputs a **dynamic probability map of cryptic/allosteric binding sites**, guiding medicinal chemists to mechanistically validated surface regions before library design or physical screening.
 - **Why Classical Methods Struggle:** Detecting hidden allosteric channels classically requires months of Molecular Dynamics (MD) simulations to sample rare signal-transmitting fluctuations; faster classical approximations are often too linear to capture complex, non-linear signal propagation.
 - **Quantum Hypothesis:** Quantum computers naturally simulate **non-local correlations and interference effects**, analogous to biological signal propagation through a complex protein network. Participants must hypothesize and demonstrate that quantum information propagation can identify allosteric pathways more accurately or efficiently than classical diffusive models.
@@ -70,38 +70,38 @@ Participants must take the **unbound (apo)** PDB structure as input and **blind-
 
 - **Additional Generalizability Targets (Highly Encouraged):** Select additional validated allosteric proteins from the **Allosteric Database (ASD)** [25] to demonstrate generalizability and scalability.
 
-> **Locked `v1.2` Benchmark Alignment:** Beyond the 4 minimum challenge targets above, our locked evaluation & team comparison suite (`evalpipe 0.5.0` / Protocol `v3.4`, [evaluation_protocol.md](../protocol/evaluation_protocol.md)) comprises **`71` total targets** (`0 / 1,773` cross-tier leakage, `max_seq_id = 0.2727 < 0.30`, `max_tm_score = 0.4199 < 0.50`, `0` CATH/Pfam/ECOD overlaps): **`50` primary `VERIFIED_ALLOSTERIC` pairs** (`tier1_dev = 25` [`16` preformed / `9` cryptic `36.0%`, `14` oligomeric `56.0%`, `24` effective CATH/Pfam clusters, med `612 aa`], `tier2_holdout = 25` [`17` preformed / `8` cryptic `32.0%`, `13` oligomeric `52.0%`, med `549.0 aa`; sealed one-shot]), **`7` `tier3_challenge` entries** — adding atomic-resolution paired controls (`2G1T` truly myristoyl-empty BCR-ABL1 + `1OPL` kinase-only `242–513`; `9I8P → 9GZ2` atomic human β-cardiac myosin) and strict Tier `R3` Cα-only guardrails for `5TBY` (see [target_structural_dossier.md](target_structural_dossier.md)) — and **`14` size-matched `aux_rigid_negatives`** (`12/14 = 85.7%` `Asm1` oligomers, med `776.0 aa`, max RMSD `0.4394 Å`) inter-protein specificity controls.
+> **Locked `v1.2` Benchmark Alignment:** Beyond the 4 minimum Challenge targets above, our evaluation suite (`evalpipe 0.5.1` / Protocol `v3.4`, [evaluation_protocol.md](../protocol/evaluation_protocol.md)) expands to **`71` SHA-256 locked targets** (`25` `tier1_dev`, `25` sealed `tier2_holdout`, `7` `tier3_challenge` adding atomic/empty-apo paired controls, and `14` size-matched `aux_rigid_negatives` with `0 / 1,773` cross-tier homology violations). Full target inventories, curation gates, and SHA-256 digests live in [benchmark_target_catalog.md](benchmark_target_catalog.md), [benchmark_design_sop.md](../protocol/benchmark_design_sop.md), and [data/DATA_MANIFEST.md](../../data/DATA_MANIFEST.md).
 
 ---
 
 ## 6. Seed References from `Challenge-Statement.pdf` (25 Papers)
 
-| # | Authors (Year) | Title | Venue | DOI | Pillar |
+| # | Authors (Year) | Title | Venue | DOI | Domain |
 | :-: | :--- | :--- | :--- | :--- | :---: |
-| 1 | Zheng W (2023) | Predicting allosteric sites using fast conformational sampling as guided by coarse-grained normal modes | J Chem Phys 158:124127 | `10.1063/5.0141630` | P1 |
-| 2 | Koseki J et al. (2025) | CrypToth: Cryptic Pocket Detection through Mixed-Solvent Molecular Dynamics Simulations-Based Topological Data Analysis | J Chem Inf Model 65:5567–5575 | `10.1021/acs.jcim.4c02111` | P1 |
-| 3 | Nussinov R, Tsai C-J (2013) | Allostery in disease and in drug discovery | Cell 153:293–305 | `10.1016/j.cell.2013.03.034` | P1 |
-| 4 | Motlagh HN et al. (2014) | The ensemble nature of allostery | Nature 508:331–339 | `10.1038/nature13001` | P1 |
-| 5 | Changeux J-P, Edelstein SJ (2005) | Allosteric Mechanisms of Signal Transduction | Science | `10.1126/science.1108595` | P1 |
-| 6 | Tsai C-J, Nussinov R (2014) | A unified view of "how allostery works." | PLoS Comput Biol 10:e1003394 | `10.1371/journal.pcbi.1003394` | P1 |
-| 7 | Stock G, Hamm P (2018) | A non-equilibrium approach to allosteric communication | Philos Trans R Soc Lond B 373 | `10.1098/rstb.2017.0187` | P1 |
-| 8 | Chennubhotla C, Bahar I (2007) | Signal propagation in proteins and relation to equilibrium fluctuations | PLoS Comput Biol 3:1716–1726 | `10.1371/journal.pcbi.0030172` | P1 |
-| 9 | Gunasekaran K, Ma B, Nussinov R (2004) | Is allostery an intrinsic property of all dynamic proteins? | Proteins 57:433–443 | `10.1002/prot.20232` | P1 |
-| 10 | Mitarai K, Fujii K (2021) | Overhead for simulating a non-local channel with local channels by quasiprobability sampling | Quantum 5:388 | `10.22331/q-2021-01-28-388` | P2 |
-| 11 | Oh EK, Krogmeier TJ, Schlimgen AW, Head-Marsden K (2024) | Singular Value Decomposition Quantum Algorithm for Quantum Biology | ACS Phys Chem Au 4:393–399 | `10.1021/acsphyschemau.4c00018` | P2 |
-| 12 | Scannell JW et al. (2012) | Diagnosing the decline in pharmaceutical R&D efficiency | Nat Rev Drug Discov 11:191–200 | `10.1038/nrd3681` | Context |
-| 13 | wwPDB consortium / Burley SK et al. (2018) | Protein Data Bank: the single global archive for 3D macromolecular structure data | Nucleic Acids Res 47:D520–D528 | `10.1093/nar/gky949` | P3 |
-| 14 | Lu S, Li S, Zhang J (2014) | Harnessing allostery: a novel approach to drug discovery | Med Res Rev 34:1242–1285 | `10.1002/med.21317` | P1 |
-| 15 | Das A, Gur M, Cheng MH, Jo S, Bahar I, Roux B (2014) | Exploring the conformational transitions of biomolecular systems using a simple two-state anisotropic network model | PLoS Comput Biol 10:e1003521 | `10.1371/journal.pcbi.1003521` | P1 |
-| 16 | Erman B (2006) | The gaussian network model: precise prediction of residue fluctuations and application to binding problems | Biophys J 91:3589–3599 | `10.1529/biophysj.106.090803` | P1 |
-| 17 | Javadi-Abhari A et al. (2024) | Quantum computing with Qiskit | arXiv [quant-ph] | `10.48550/ARXIV.2405.08810` | P2 |
-| 18 | Ostrem JM et al. (2013) | K-Ras(G12C) inhibitors allosterically control GTP affinity and effector interactions | Nature 503:548–551 | `10.1038/nature12796` | P3 |
-| 19 | Canon J et al. (2019) | The clinical KRAS(G12C) inhibitor AMG 510 drives anti-tumour immunity | Nature 575:217–223 | `10.1038/s41586-019-1694-1` | P3 |
-| 20 | Wylie AA et al. (2017) | The allosteric inhibitor ABL001 enables dual targeting of BCR–ABL1 | Nature 543:733–737 | `10.1038/nature21702` | P3 |
-| 21 | Schoepfer J et al. (2018) | Discovery of Asciminib (ABL001), an Allosteric Inhibitor of the Tyrosine Kinase Activity of BCR-ABL1 | J Med Chem | `10.1021/acs.jmedchem.8b01040` | P3 |
-| 22 | Green EM et al. (2016) | A small-molecule inhibitor of sarcomere contractility suppresses hypertrophic cardiomyopathy in mice | Science | `10.1126/science.aad3456` | P3 |
-| 23 | Anderson RL et al. (2018) | Deciphering the super relaxed state of human β-cardiac myosin and the mode of action of mavacamten from myosin molecules to muscle fibers | PNAS 115:E8143–E8152 | `10.1073/pnas.1809540115` | P3 |
-| 24 | Dang CV, Reddy EP, Shokat KM, Soucek L (2017) | Drugging the "undruggable" cancer targets | Nat Rev Cancer 17:502–508 | `10.1038/nrc.2017.36` | P3 |
-| 25 | Shen Q et al. (2016) | ASD v3.0: unraveling allosteric regulation with structural mechanisms and biological networks | Nucleic Acids Res 44:D527–D535 | `10.1093/nar/gkv902` | P3 |
+| 1 | Zheng W (2023) | Predicting allosteric sites using fast conformational sampling as guided by coarse-grained normal modes | J Chem Phys 158:124127 | `10.1063/5.0141630` | Allostery / ENM |
+| 2 | Koseki J et al. (2025) | CrypToth: Cryptic Pocket Detection through Mixed-Solvent Molecular Dynamics Simulations-Based Topological Data Analysis | J Chem Inf Model 65:5567–5575 | `10.1021/acs.jcim.4c02111` | Allostery / Cryptic |
+| 3 | Nussinov R, Tsai C-J (2013) | Allostery in disease and in drug discovery | Cell 153:293–305 | `10.1016/j.cell.2013.03.034` | Allostery |
+| 4 | Motlagh HN et al. (2014) | The ensemble nature of allostery | Nature 508:331–339 | `10.1038/nature13001` | Allostery |
+| 5 | Changeux J-P, Edelstein SJ (2005) | Allosteric Mechanisms of Signal Transduction | Science 308:1424–1428 | `10.1126/science.1108595` | Allostery |
+| 6 | Tsai C-J, Nussinov R (2014) | A unified view of "how allostery works." | PLoS Comput Biol 10:e1003394 | `10.1371/journal.pcbi.1003394` | Allostery |
+| 7 | Stock G, Hamm P (2018) | A non-equilibrium approach to allosteric communication | Philos Trans R Soc Lond B 373 | `10.1098/rstb.2017.0187` | Allostery |
+| 8 | Chennubhotla C, Bahar I (2007) | Signal propagation in proteins and relation to equilibrium fluctuations | PLoS Comput Biol 3:1716–1726 | `10.1371/journal.pcbi.0030172` | ENM / Markov |
+| 9 | Gunasekaran K, Ma B, Nussinov R (2004) | Is allostery an intrinsic property of all dynamic proteins? | Proteins 57:433–443 | `10.1002/prot.20232` | Allostery |
+| 10 | Mitarai K, Fujii K (2021) | Overhead for simulating a non-local channel with local channels by quasiprobability sampling | Quantum 5:388 | `10.22331/q-2021-01-28-388` | Quantum Circuits |
+| 11 | Oh EK, Krogmeier TJ, Schlimgen AW, Head-Marsden K (2024) | Singular Value Decomposition Quantum Algorithm for Quantum Biology | ACS Phys Chem Au 4:393–399 | `10.1021/acsphyschemau.4c00018` | Open Quantum |
+| 12 | Scannell JW et al. (2012) | Diagnosing the decline in pharmaceutical R&D efficiency | Nat Rev Drug Discov 11:191–200 | `10.1038/nrd3681` | R&D Context |
+| 13 | wwPDB consortium / Burley SK et al. (2019) | Protein Data Bank: the single global archive for 3D macromolecular structure data | Nucleic Acids Res 47:D520–D528 | `10.1093/nar/gky949` | Structural Data |
+| 14 | Lu S, Li S, Zhang J (2014) | Harnessing allostery: a novel approach to drug discovery | Med Res Rev 34:1242–1285 | `10.1002/med.21317` | Allostery |
+| 15 | Das A, Gur M, Cheng MH, Jo S, Bahar I, Roux B (2014) | Exploring the conformational transitions of biomolecular systems using a simple two-state anisotropic network model | PLoS Comput Biol 10:e1003521 | `10.1371/journal.pcbi.1003521` | ENM |
+| 16 | Erman B (2006) | The gaussian network model: precise prediction of residue fluctuations and application to binding problems | Biophys J 91:3589–3599 | `10.1529/biophysj.106.090803` | ENM |
+| 17 | Javadi-Abhari A et al. (2024) | Quantum computing with Qiskit | arXiv [quant-ph] | `10.48550/arXiv.2405.08810` | Quantum SDK |
+| 18 | Ostrem JM et al. (2013) | K-Ras(G12C) inhibitors allosterically control GTP affinity and effector interactions | Nature 503:548–551 | `10.1038/nature12796` | Target: KRAS |
+| 19 | Canon J et al. (2019) | The clinical KRAS(G12C) inhibitor AMG 510 drives anti-tumour immunity | Nature 575:217–223 | `10.1038/s41586-019-1694-1` | Target: KRAS |
+| 20 | Wylie AA et al. (2017) | The allosteric inhibitor ABL001 enables dual targeting of BCR–ABL1 | Nature 543:733–737 | `10.1038/nature21702` | Target: BCR-ABL1 |
+| 21 | Schoepfer J et al. (2018) | Discovery of Asciminib (ABL001), an Allosteric Inhibitor of the Tyrosine Kinase Activity of BCR-ABL1 | J Med Chem 61:8120–8135 | `10.1021/acs.jmedchem.8b01040` | Target: BCR-ABL1 |
+| 22 | Green EM et al. (2016) | A small-molecule inhibitor of sarcomere contractility suppresses hypertrophic cardiomyopathy in mice | Science 351:617–621 | `10.1126/science.aad3456` | Target: Myosin |
+| 23 | Anderson RL et al. (2018) | Deciphering the super relaxed state of human β-cardiac myosin and the mode of action of mavacamten from myosin molecules to muscle fibers | PNAS 115:E8143–E8152 | `10.1073/pnas.1809540115` | Target: Myosin |
+| 24 | Dang CV, Reddy EP, Shokat KM, Soucek L (2017) | Drugging the "undruggable" cancer targets | Nat Rev Cancer 17:502–508 | `10.1038/nrc.2017.36` | Target: c-Myc |
+| 25 | Shen Q et al. (2016) | ASD v3.0: unraveling allosteric regulation with structural mechanisms and biological networks | Nucleic Acids Res 44:D527–D535 | `10.1093/nar/gkv902` | Benchmark DB |
 
-*(From these 25 seed references, our consolidated canonical bibliography expands to **`240` BibTeX entries** — `0` duplicates — cataloged in [references.bib](../references.bib).)*
+*(Full BibTeX records for all 25 seed references and the broader literature corpus are maintained in [references.bib](../references.bib).)*

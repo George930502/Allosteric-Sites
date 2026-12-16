@@ -1,10 +1,10 @@
 {
   "schema_version": "2.1.0",
   "dataset_version": "1.2",
-  "harness_version": "0.5.0",
+  "harness_version": "0.5.1",
   "protocol_version": "3.4",
-  "git_commit_sha": "d8ebf9e",
-  "timestamp_utc": "2026-12-15T20:10:18Z",
+  "git_commit_sha": "bbd416b",
+  "timestamp_utc": "2026-12-16T05:46:32Z",
   "dataset_tier": "tier1_dev",
   "manifest_sha256": "72a218183cef192e684a582fd614271b61991bcd00f2d393e0952a1e43a3cb4c",
   "eval_mode": "full",
@@ -19,128 +19,24 @@
   "n_oligomeric": 14,
   "n_monomeric": 11,
   "taxonomy_group": "hybrid",
-  "hybrid_subtypes": [
-    "H-CC",
-    "H-CM",
-    "H-CD",
-    "H-MD"
-  ],
+  "global_holm_family_size": 48,
   "n_solvers": 7,
-  "disqualified_solvers": [
-    {
-      "solver_name": "STRESS",
-      "hybrid_subtype": "H-CC",
-      "disposition": "disqualified_d3_nr006",
-      "reason": "Private rewrite diverged from official heavy-atom MC + MMTK Hinsen CalphaForceField(2.5); logged permanently in experiments/negative_results.md NR-006."
-    },
-    {
-      "solver_name": "retired_wrapper_readouts_nr007",
-      "hybrid_subtype": null,
-      "disposition": "retired_a_d3_option_c_nr007",
-      "reason": "Two wrapper-defined DCCM readout baselines were retired under Option C strict methodological purity (zero published allosteric site scoring formula); full post-mortem logged in experiments/negative_results.md NR-007."
-    }
-  ],
-  "remote_gpu_provenance": {
-    "host": "lab-pro6000",
-    "gpu": "NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition (96 GiB VRAM, sm_120)",
-    "solvers": [
+  "external_worker_provenance": {
+    "gpu_worker": "external_gpu_worker",
+    "gpu_solvers": [
       "deeppocket",
       "mef_allosite"
     ],
-    "allopred_option_a_host": "local-mac-fpocket-4.2.3 + lab-pro6000-official (20-core Option A, 0.000e+00 cross-host parity)",
-    "scoring_harness": "evalpipe 0.5.0 local (4/4 manifest SHA-256 verified, 0 holdout files on both remote workstations)"
-  },
-  "four_paradigm_ceilings": {
-    "classical_track_a": {
-      "solver_name": "essa_track_a",
-      "mean_pr_auc": 0.076975,
-      "mean_auroc": 0.588702,
-      "mean_max_ji_top5": 0.103618,
-      "top5_hit_rate": 0.16,
-      "symmetry_collapsed_top5_hit_rate": 0.16
-    },
-    "classical_track_b": {
-      "solver_name": "pykvfinder",
-      "mean_pr_auc": 0.146804,
-      "mean_auroc": 0.697664,
-      "mean_max_ji_top5": 0.170553,
-      "top5_hit_rate": 0.28,
-      "symmetry_collapsed_top5_hit_rate": 0.28
-    },
-    "traditional_ml": {
-      "solver_name": "fpocket_drug_score",
-      "mean_pr_auc": 0.161784,
-      "mean_auroc": 0.654717,
-      "mean_max_ji_top5": 0.193597,
-      "top5_hit_rate": 0.32,
-      "symmetry_collapsed_top5_hit_rate": 0.32
-    },
-    "traditional_ml_secondary": {
-      "solver_name": "p2rank",
-      "mean_pr_auc": 0.144793,
-      "mean_auroc": 0.701695,
-      "mean_max_ji_top5": 0.176843,
-      "top5_hit_rate": 0.44,
-      "symmetry_collapsed_top5_hit_rate": 0.44
-    },
-    "deep_learning": {
-      "solver_name": "grasp",
-      "mean_pr_auc": 0.245228,
-      "mean_auroc": 0.687559,
-      "mean_max_ji_top5": 0.158829,
-      "top5_hit_rate": 0.32,
-      "symmetry_collapsed_top5_hit_rate": 0.32
-    },
-    "deep_learning_zero_leakage_leader": {
-      "solver_name": "af2bind",
-      "mean_pr_auc": 0.193281,
-      "mean_auroc": 0.745186,
-      "mean_max_ji_top5": 0.151234,
-      "top5_hit_rate": 0.28,
-      "symmetry_collapsed_top5_hit_rate": 0.32
-    },
-    "hybrid": {
-      "solver_name": "deepallo",
-      "mean_pr_auc": 0.237158,
-      "mean_auroc": 0.688174,
-      "mean_max_ji_top5": 0.197887,
-      "top5_hit_rate": 0.4,
-      "symmetry_collapsed_top5_hit_rate": 0.4,
-      "hybrid_subtype": "H-MD"
-    },
-    "hybrid_zero_ml": {
-      "solver_name": "apop",
-      "mean_pr_auc": 0.15709,
-      "mean_auroc": 0.660483,
-      "mean_max_ji_top5": 0.172219,
-      "top5_hit_rate": 0.28,
-      "symmetry_collapsed_top5_hit_rate": 0.28,
-      "hybrid_subtype": "H-CC"
-    },
-    "hybrid_h_cd": {
-      "solver_name": "deeppocket",
-      "mean_pr_auc": 0.169197,
-      "mean_auroc": 0.652173,
-      "mean_max_ji_top5": 0.204071,
-      "top5_hit_rate": 0.4,
-      "symmetry_collapsed_top5_hit_rate": 0.4,
-      "hybrid_subtype": "H-CD"
-    },
-    "hybrid_h_md_remote": {
-      "solver_name": "mef_allosite",
-      "mean_pr_auc": 0.128704,
-      "mean_auroc": 0.650938,
-      "mean_max_ji_top5": 0.153368,
-      "top5_hit_rate": 0.28,
-      "symmetry_collapsed_top5_hit_rate": 0.28,
-      "hybrid_subtype": "H-MD"
-    }
+    "cpu_worker": "local_cpu + external_cpu_worker (0.000e+00 cross-host parity)",
+    "cpu_worker_solvers": [
+      "allopred"
+    ],
+    "scoring_harness": "evalpipe 0.5.1 local (4/4 manifest SHA-256 verified, 0 holdout files synced)"
   },
   "solvers": [
     {
       "solver_name": "deepallo",
       "family": "plm_foundation",
-      "paradigm": "hybrid_prior",
       "taxonomy_group": "hybrid",
       "hybrid_subtype": "H-MD",
       "track": "B",
@@ -151,7 +47,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": 0.011627,
       "training_source": "ASD2023_ProtBert_BFD_AutoGluon",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "prot-bert-deepallo-mtl.bin": "0538eb1cce014a86c7880135aad9b097454592d0db62f3f0e144973f3c588ce5",
         "automl/predictor.pkl": "01501f3537480b5c75811d42310602d79922b1ed2baf76abaf89b63a2aceb6e0",
@@ -164,6 +60,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.237158,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -323,7 +220,6 @@
     {
       "solver_name": "deeppocket",
       "family": "geometry_dl_hybrid",
-      "paradigm": "hybrid_prior",
       "taxonomy_group": "hybrid",
       "hybrid_subtype": "H-CD",
       "track": "B",
@@ -334,7 +230,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "scPDB_v2017_DeepPocket_CNN_UNet",
-      "compute_host": "lab-pro6000 (RTX PRO 6000 Blackwell Max-Q, 96 GiB VRAM; scored locally via evalpipe 0.5.0)",
+      "compute_host": "external_gpu_worker (scored locally via evalpipe 0.5.1)",
       "checkpoint_sha256": {
         "first_model_fold1_best_test_auc_85001.pth.tar": "d166c8a36b2475297193dbe31e5a88ff9b853e343281ef21df537029ba053f9a",
         "seg0_best_test_IOU_91.pth.tar": "aa6d29beda70e79b39504c3bdaf5b42380e9c1e5bc6b0557cb81e9075243faee"
@@ -346,6 +242,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.169197,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -508,7 +405,6 @@
     {
       "solver_name": "apop",
       "family": "elastic_cavity_hybrid",
-      "paradigm": "hybrid_prior",
       "taxonomy_group": "hybrid",
       "hybrid_subtype": "H-CC",
       "track": "B",
@@ -519,7 +415,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -528,6 +424,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.15709,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -656,12 +553,13 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
     },
     {
       "solver_name": "ifsite",
       "family": "plm_foundation",
-      "paradigm": "hybrid_prior",
       "taxonomy_group": "hybrid",
       "hybrid_subtype": "H-MD",
       "track": "B",
@@ -672,7 +570,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": 0.116378,
       "training_source": "Inverse_Folding_ESM_IF1_BindingMOAD_LightGBM",
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": {
         "esm_if1_gvp4_t16_142M_UR50.pt": "be4ba36edec22a9bfaa4946ff6b2815f1f19d8a3d7e0eada8b796d5a0eae9fd4",
         "lgbm_if1_0.pkl": "9fe6227ba9ffb032b02ca7129400231d989dbb9f1e5481da87bde01fd6ce9913",
@@ -686,6 +584,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.131557,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -845,7 +744,6 @@
     {
       "solver_name": "mef_allosite",
       "family": "automl_feature_hybrid",
-      "paradigm": "hybrid_prior",
       "taxonomy_group": "hybrid",
       "hybrid_subtype": "H-MD",
       "track": "B",
@@ -856,7 +754,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": "ASD_Huang90_FPocket_SeqDesc_AutoGluon_0_6_2",
-      "compute_host": "lab-pro6000 (RTX PRO 6000 Blackwell Max-Q, 96 GiB VRAM; scored locally via evalpipe 0.5.0)",
+      "compute_host": "external_gpu_worker (scored locally via evalpipe 0.5.1)",
       "checkpoint_sha256": {
         "provided_0_adaboosting": "83c8982d7f446ffc639a70df872795a30fecfb87579a44679c639dafd59e1f64",
         "provided_0_gradient_boosting": "2def4f0049cdd9ff624a4b317e79d975321d69855e39292cffc67946ad094735",
@@ -878,6 +776,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.128704,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1040,7 +939,6 @@
     {
       "solver_name": "allopred",
       "family": "physics_ml_hybrid",
-      "paradigm": "hybrid_prior",
       "taxonomy_group": "hybrid",
       "hybrid_subtype": "H-CM",
       "track": "B",
@@ -1054,7 +952,7 @@
         "3CHY": 0.000468
       },
       "training_source": "Crystal_Holo_ASD",
-      "compute_host": "local-mac-fpocket-4.2.3 + lab-pro6000-official (20-core Option A; 0.000e+00 parity; scored locally via evalpipe 0.5.0)",
+      "compute_host": "local_cpu + external_cpu_worker (0.000e+00 cross-host parity; scored locally via evalpipe 0.5.1)",
       "checkpoint_sha256": {
         "svm_model.txt": "43df7296eaf4a5a9dec6befd769f2f32d8297045e0ece233f734b6fbd7a44bdc",
         "svm_classify_arm64": "636a7add102ebb37dda08b2fb7259db108a99b334169eb34ea6cce2c7029abe7"
@@ -1066,6 +964,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.118884,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1225,7 +1124,6 @@
     {
       "solver_name": "essa_fpocket",
       "family": "elastic_cavity_hybrid",
-      "paradigm": "hybrid_prior",
       "taxonomy_group": "hybrid",
       "hybrid_subtype": "H-CC",
       "track": "B",
@@ -1236,7 +1134,7 @@
       "uses_se3_canonicalization": false,
       "raw_native_se3_drift": null,
       "training_source": null,
-      "compute_host": "local_macos_arm64",
+      "compute_host": "local_cpu",
       "checkpoint_sha256": null,
       "n_targets": 25,
       "n_ok": 25,
@@ -1245,6 +1143,7 @@
       "n_failed_compute_ceiling": 0,
       "n_failed_crash": 0,
       "n_failed_degenerate": 0,
+      "mean_pr_auc": 0.098931,
       "overall": {
         "n": 25,
         "n_ok": 25,
@@ -1373,7 +1272,29 @@
           "1XTT_1VST_GTP",
           "2HIG_6QU3_JJ5"
         ]
-      }
+      },
+      "leakage_l2_l3": null,
+      "leakage_strict_l0": null
+    }
+  ],
+  "hybrid_subtypes": [
+    "H-CC",
+    "H-CM",
+    "H-CD",
+    "H-MD"
+  ],
+  "disqualified_solvers": [
+    {
+      "solver_name": "STRESS",
+      "hybrid_subtype": "H-CC",
+      "disposition": "disqualified_implementation_divergence_nr006",
+      "reason": "Private rewrite diverged from official heavy-atom MC + MMTK Hinsen CalphaForceField(2.5); logged permanently in experiments/negative_results.md NR-006."
+    },
+    {
+      "solver_name": "retired_wrapper_readouts_nr007",
+      "hybrid_subtype": null,
+      "disposition": "retired_no_published_site_formula_nr007",
+      "reason": "Two wrapper-defined DCCM readout baselines were retired for lacking a published allosteric site scoring formula; full post-mortem logged in experiments/negative_results.md NR-007."
     }
   ]
 }
