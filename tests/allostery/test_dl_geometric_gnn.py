@@ -1,24 +1,22 @@
-"""Unit and Layer-B fidelity tests for ``allostery.dl.geometric_gnn`` (3D GNN solvers).
-
-Offline tests verify registry completeness, metadata honesty, leakage-clean target
-declarations, tensor/parser invariants, multi-chain mapping, and R3 rejection without
-requiring external checkpoints or mmCIF downloads (runs in ``make check-ci``).
-Real-model tests are marked ``@pytest.mark.requires_structures``.
-"""
+"""Unit and integration tests mirroring ``src/allostery/dl/geometric_gnn.py`` 1-to-1."""
 
 from __future__ import annotations
 
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+
 import numpy as np
 import pytest
-from scipy.spatial.distance import cdist
 
 from allostery._learned_shared import (
-    REPO_ROOT,
-    degrade_structure_to_r3,
     measure_raw_vs_canonical_se3_drift,
     ml_env_python,
+    ml_tool_path,
 )
+from allostery._shared import degrade_structure_to_r3
 from allostery.dl import DEEP_LEARNING_SOLVER_REGISTRY, DEEP_LEARNING_SOLVERS
+from allostery.dl import geometric_gnn as ggnn
 from allostery.dl.geometric_gnn import (
     PESTO_LIGAND_CHANNEL,
     GrASPSolver,
@@ -32,93 +30,8 @@ from allostery.dl.geometric_gnn import (
     group_chains_for_vnegnn,
 )
 from allostery.interface import AllostericSolver
-from evalpipe.hygiene import CleanedStructure, build_structural_graph, load_and_clean_structure
-from evalpipe.models import ResidueInfo, ResolutionTier, format_residue_key
-
-
-def _make_synthetic_structure(
-    *,
-    r3_ca_only: bool = False,
-    multichain: bool = False,
-) -> CleanedStructure:
-    """Create a small deterministic synthetic CleanedStructure for offline unit tests."""
-    specs = [
-        ("A", 10, "ALA", np.array([0.0, 0.0, 0.0])),
-        ("A", 11, "GLY", np.array([3.8, 0.2, 0.1])),
-        ("A", 12, "SER", np.array([7.5, -0.3, 0.5])),
-    ]
-    if multichain:
-        specs.extend(
-            [
-                ("B", 10, "LEU", np.array([0.0, 10.0, 0.0])),
-                ("B", 11, "ASP", np.array([3.8, 10.2, 0.1])),
-            ]
-        )
-
-    residues: list[ResidueInfo] = []
-    ca_coords: list[np.ndarray] = []
-    cb_coords: list[np.ndarray] = []
-    heavy_atoms_by_idx: list[list[tuple[str, str, np.ndarray]]] = []
-
-    for chain, seq_id, comp, ca in specs:
-        key = format_residue_key(chain, seq_id, "")
-        cb = ca + np.array([0.0, 1.5, 0.0])
-        residues.append(
-            ResidueInfo(
-                key=key,
-                chain=chain,
-                auth_seq_id=seq_id,
-                ins_code="",
-                comp=comp,
-                ca_xyz=(float(ca[0]), float(ca[1]), float(ca[2])),
-                cb_or_centroid_xyz=(float(cb[0]), float(cb[1]), float(cb[2])),
-            )
-        )
-        ca_coords.append(ca)
-        cb_coords.append(cb)
-        if r3_ca_only:
-            heavy_atoms_by_idx.append([("CA", "C", ca.copy())])
-        else:
-            heavy_atoms_by_idx.append(
-                [
-                    ("N", "N", ca + np.array([-1.2, 0.3, 0.0])),
-                    ("CA", "C", ca.copy()),
-                    ("C", "C", ca + np.array([1.2, -0.2, 0.1])),
-                    ("O", "O", ca + np.array([1.5, -1.1, 0.2])),
-                    ("CB", "C", cb.copy()),
-                ]
-            )
-
-    ca_arr = np.asarray(ca_coords, dtype=np.float64)
-    cb_arr = np.asarray(cb_coords, dtype=np.float64)
-    dmat = cdist(ca_arr, ca_arr)
-    n = len(residues)
-    return CleanedStructure(
-        pdb_id="SYNTH",
-        cif_path="synthetic.cif",
-        chains=sorted({r.chain for r in residues}),
-        method="X-RAY DIFFRACTION",
-        resolution_A=1.8 if not r3_ca_only else 4.2,
-        title="Synthetic test protein",
-        resolution_tier=ResolutionTier.R3 if r3_ca_only else ResolutionTier.R1,
-        b_factor_valid=True,
-        b_factor_reason="synthetic",
-        stripped_het_counts={},
-        residues=residues,
-        ca_coords=ca_arr,
-        cb_coords=cb_arr,
-        rsasa_array=np.full(n, 0.5, dtype=np.float64),
-        ca_neighbors_10a_array=(dmat < 10.0).sum(axis=1).astype(np.int64),
-        z_b_array=np.zeros(n, dtype=np.float64),
-        ca_dmat=dmat,
-        key_to_idx={r.key: i for i, r in enumerate(residues)},
-        heavy_atoms_by_idx=heavy_atoms_by_idx,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Offline metadata & contract tests (run in make check-ci)
-# ---------------------------------------------------------------------------
+from evalpipe.hygiene import CleanedStructure, GraphBundle
+from evalpipe.models import ResolutionTier
 
 
 def test_deep_learning_registry_completeness() -> None:
@@ -161,26 +74,26 @@ def test_geometric_gnn_solver_metadata_contract(
     assert "checkpoint_sha256" in meta.hyperparameters
     assert isinstance(meta.hyperparameters["checkpoint_sha256"], dict)
     assert len(meta.hyperparameters["checkpoint_sha256"]) >= 1
+    if expected_name == "pocketminer":
+        assert "implementation_note" in meta.hyperparameters
+        assert all("lf09" not in k for k in meta.hyperparameters)
 
 
-def test_pocketminer_backbone_tensors_units_and_r3_fallback() -> None:
-    struct_r1 = _make_synthetic_structure(r3_ca_only=False)
+def test_pocketminer_backbone_tensors_units_and_r3_rejection(
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+) -> None:
+    struct_r1, _ = make_synthetic_structure(n_residues=4, tier=ResolutionTier.R1)
     x_nm, seq_ids, mask, order = build_pocketminer_backbone_tensors(struct_r1)
-    assert x_nm.shape == (1, 3, 4, 3)
-    assert seq_ids.shape == (1, 3)
-    assert mask.shape == (1, 3)
+    assert x_nm.shape == (1, 4, 4, 3)
+    assert seq_ids.shape == (1, 4)
+    assert mask.shape == (1, 4)
     assert np.all(mask == 1.0)
-    assert order == [0, 1, 2]
-    # Verify Angstrom -> nanometer conversion on CA (slot 1)
+    assert order == [0, 1, 2, 3]
     np.testing.assert_allclose(x_nm[0, 1, 1, :], struct_r1.ca_coords[1] / 10.0, atol=1e-6)
 
-    # R3 Cα-only: N/C/O slots safely fall back to CA with finite mask=1
-    struct_r3 = _make_synthetic_structure(r3_ca_only=True)
-    x_r3, _, mask_r3, _ = build_pocketminer_backbone_tensors(struct_r3)
-    assert np.all(np.isfinite(x_r3))
-    assert np.all(mask_r3 == 1.0)
-    for slot in (0, 2, 3):
-        np.testing.assert_allclose(x_r3[0, :, slot, :], x_r3[0, :, 1, :], atol=1e-7)
+    struct_r3, _ = make_synthetic_structure(n_residues=4, tier=ResolutionTier.R3)
+    with pytest.raises(RuntimeError, match="Tier R3"):
+        build_pocketminer_backbone_tensors(struct_r3)
 
 
 def test_extract_pesto_ligand_scores_sink_stripping() -> None:
@@ -189,7 +102,6 @@ def test_extract_pesto_ligand_scores_sink_stripping() -> None:
     out_exact = extract_pesto_ligand_scores(probs_exact, expected_n_residues=5)
     np.testing.assert_allclose(out_exact, probs_exact[:, PESTO_LIGAND_CHANNEL])
 
-    # Trailing sink row (N_res + 1) stripped cleanly
     probs_with_sink = np.vstack([probs_exact, np.full((1, 5), 0.99)])
     out_stripped = extract_pesto_ligand_scores(probs_with_sink, expected_n_residues=5)
     np.testing.assert_allclose(out_stripped, probs_exact[:, PESTO_LIGAND_CHANNEL])
@@ -203,12 +115,11 @@ def test_extract_pesto_ligand_scores_sink_stripping() -> None:
         extract_pesto_ligand_scores(bad, expected_n_residues=5)
 
 
-def test_aggregate_grasp_surface_probs_multichain_collision_free() -> None:
-    struct = _make_synthetic_structure(multichain=True)
-    all_coords = []
-    for atoms in struct.heavy_atoms_by_idx:
-        for _an, _el, xyz in atoms:
-            all_coords.append(xyz)
+def test_aggregate_grasp_surface_probs_multichain_collision_free(
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+) -> None:
+    struct, _ = make_synthetic_structure(n_residues=6, tier=ResolutionTier.R1, multichain=True)
+    all_coords = [xyz for atoms in struct.heavy_atoms_by_idx for _an, _el, xyz in atoms]
     coords_arr = np.vstack(all_coords)
 
     surf_idx = np.array([0, 4, 15], dtype=np.int64)
@@ -217,41 +128,38 @@ def test_aggregate_grasp_surface_probs_multichain_collision_free() -> None:
     res_scores = aggregate_grasp_surface_probs_to_residues(
         coords_arr, surf_idx, surf_probs, struct
     )
-    assert res_scores.shape == (5,)
+    assert res_scores.shape == (6,)
     assert res_scores[0] == pytest.approx(0.82)
     assert res_scores[1] == pytest.approx(0.0)
     assert res_scores[3] == pytest.approx(0.61)
 
 
-def test_group_chains_for_vnegnn_multichain() -> None:
-    struct = _make_synthetic_structure(multichain=True)
+def test_group_chains_for_vnegnn_multichain(
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+) -> None:
+    struct, _ = make_synthetic_structure(n_residues=6, tier=ResolutionTier.R1, multichain=True)
     chains, ca_coords, order = group_chains_for_vnegnn(struct, canonical_order=True)
     assert len(chains) == 2
-    assert chains[0][0] == "A" and chains[0][1] == "AGS"
-    assert chains[1][0] == "B" and chains[1][1] == "LD"
-    assert ca_coords.shape == (5, 3)
-    assert order == [0, 1, 2, 3, 4]
+    assert chains[0][0] == "A" and len(chains[0][1]) == 3
+    assert chains[1][0] == "B" and len(chains[1][1]) == 3
+    assert ca_coords.shape == (6, 3)
+    assert order == [0, 1, 2, 3, 4, 5]
 
 
 def test_vnegnn_raw_seg_logits_no_float32_sigmoid_underflow(
     monkeypatch: pytest.MonkeyPatch,
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
 ) -> None:
     """Regression test: extreme negative DiceLoss seg_logits must NOT underflow to 0.0."""
-    import subprocess
-
-    from allostery.dl import geometric_gnn as ggnn
-
-    # Verify worker script emits raw seg_logits without float32 torch.sigmoid underflow
     assert "torch.sigmoid(seg_logits" not in ggnn._VNEGNN_WORKER_SCRIPT
 
-    struct = _make_synthetic_structure(r3_ca_only=False)
-    graph = build_structural_graph(struct)
+    struct, graph = make_synthetic_structure(n_residues=3, tier=ResolutionTier.R1)
     extreme_logits = np.array([-450.0, -200.0, 10.0], dtype=np.float64)
 
     def _fake_run_script(
         python_exe: object,
         script_source: str,
-        tmpdir: object,
+        tmpdir: Path,
         *,
         env: object,
         timeout: float | None = None,
@@ -259,9 +167,8 @@ def test_vnegnn_raw_seg_logits_no_float32_sigmoid_underflow(
     ) -> subprocess.CompletedProcess[str]:
         del python_exe, script_source, env, timeout, label
         np.savez(
-            REPO_ROOT / str(tmpdir) / "vnegnn_out.npz",
+            Path(tmpdir) / "vnegnn_out.npz",
             seg_logits=extreme_logits,
-            seg_probs=extreme_logits,
             vn_conf=np.full(8, 0.5, dtype=np.float64),
         )
         return subprocess.CompletedProcess(["python"], 0, "", "")
@@ -275,47 +182,42 @@ def test_vnegnn_raw_seg_logits_no_float32_sigmoid_underflow(
     assert float(np.ptp(scores)) > 400.0
 
 
-def test_all_atom_solvers_reject_r3_cleanly_offline() -> None:
-    struct_r3 = _make_synthetic_structure(r3_ca_only=True)
-    graph_r3 = build_structural_graph(struct_r3)
-    with pytest.raises(RuntimeError, match="all-atom"):
-        PeSToSolver().solve(struct_r3, graph_r3, [], seed=42)
-    with pytest.raises(RuntimeError, match="all-atom"):
-        GrASPSolver().solve(struct_r3, graph_r3, [], seed=42)
-
-
-# ---------------------------------------------------------------------------
-# Real-model Layer B & SE(3) invariance tests (require local structures + envs)
-# ---------------------------------------------------------------------------
-
-
-def _load_1btl_or_skip() -> CleanedStructure:
-    cif = REPO_ROOT / "outputs" / "adversarial_audit" / "cb1_cb2" / "ref_structures" / "1BTL.cif"
-    if not cif.exists():
-        pytest.skip("Layer B 1BTL.cif not present locally")
-    return load_and_clean_structure(cif)
+@pytest.mark.parametrize(
+    "solver_cls",
+    [PocketMinerSolver, PeSToSolver, GrASPSolver, UniSite3DSolver],
+)
+def test_all_atom_solvers_reject_r3_cleanly_offline(
+    solver_cls: type[AllostericSolver],
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+) -> None:
+    struct_r3, graph_r3 = make_synthetic_structure(n_residues=4, tier=ResolutionTier.R3)
+    with pytest.raises(RuntimeError, match=r"R3|all-atom|backbone"):
+        solver_cls().solve(struct_r3, graph_r3, [], seed=42)
 
 
 @pytest.mark.requires_structures
 @pytest.mark.parametrize(
-    ("cls", "env_name", "r3_ok"),
+    ("cls", "env_name", "r3_ok", "prob_bounded", "extra_path"),
     [
-        (PocketMinerSolver, "ml_tf2", False),
-        (PeSToSolver, "ml_torch", False),
-        (GrASPSolver, "ml_torch", False),
-        (VNEGNNSolver, "ml_torch", True),
+        (PocketMinerSolver, "ml_tf2", False, True, "repos/pocketminer/src"),
+        (PeSToSolver, "ml_torch", False, True, "repos/PeSTo"),
+        (GrASPSolver, "ml_torch", False, True, "repos/GrASP"),
+        (VNEGNNSolver, "ml_torch", True, False, "models/vnegnn/best_model.ckpt"),
+        (UniSite3DSolver, "ml_torch", False, True, "models/unisite/uniste_3d_all.pth"),
     ],
 )
-def test_geometric_gnn_real_model_1btl_se3_and_r3(
+def test_geometric_gnn_real_model_reference_se3_and_r3(
     cls: type[AllostericSolver],
     env_name: str,
     r3_ok: bool,
+    prob_bounded: bool,
+    extra_path: str,
+    reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
 ) -> None:
-    if not ml_env_python(env_name).exists():
-        pytest.skip(f"ML environment {env_name} not provisioned")
+    if not ml_env_python(env_name).exists() or not ml_tool_path(extra_path).exists():
+        pytest.skip(f"ML environment {env_name} or {extra_path} not provisioned")
 
-    struct = _load_1btl_or_skip()
-    graph = build_structural_graph(struct)
+    struct, graph, _ortho = reference_structure_r1
 
     raw_solver = cls(canonicalize_se3=False)
     canon_solver = cls(canonicalize_se3=True)
@@ -324,7 +226,8 @@ def test_geometric_gnn_real_model_1btl_se3_and_r3(
     arr = np.asarray(out.residue_scores, dtype=np.float64)
     assert arr.shape == (len(struct.residues),)
     assert np.all(np.isfinite(arr))
-    assert float(np.min(arr)) >= 0.0 and float(np.max(arr)) <= 1.0
+    if prob_bounded:
+        assert float(np.min(arr)) >= 0.0 and float(np.max(arr)) <= 1.0
     assert float(np.std(arr)) > 1e-3
 
     drift = measure_raw_vs_canonical_se3_drift(

@@ -342,3 +342,13 @@ def test_real_mmcif_5tby_and_6c1h_bfactors_finite() -> None:
             for k, v in ch_stats.items():
                 if isinstance(v, float):
                     assert math.isfinite(v), f"Non-finite B-factor stat {pid}.{k}={v}"
+
+
+def test_cli_help_exits_zero_without_writing(tmp_path: Path) -> None:
+    out_file = tmp_path / "should_not_exist.json"
+    parser = ab.build_parser()
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["--help"])
+    assert exc.value.code == 0
+    assert not out_file.exists()
+

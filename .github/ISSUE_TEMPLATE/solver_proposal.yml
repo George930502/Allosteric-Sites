@@ -18,13 +18,13 @@ body:
   - type: dropdown
     id: track
     attributes:
-      label: Evaluation Track & Policy D2 Paradigm
+      label: Evaluation Track & 4-Paradigm Taxonomy Group
       options:
         - "Track A (Strict Canonical GraphBundle Parity: uses_custom_graph=False, uses_external_ml=False)"
         - "Track B-Classical (Custom Graph / 3D Physics Representation: src/allostery/classical/, uses_external_ml=False)"
         - "Track B-ML (Traditional ML Pocket/Tabular Model: src/allostery/ml/, uses_external_ml=True)"
         - "Track B-DL (Deep Learning GNN / PLM / 3D-CNN / Foundation Probe: src/allostery/dl/, uses_external_ml=True)"
-        - "Track B-Hybrid (Formal 4th Paradigm H-CC / H-CM / H-CD / H-MD: src/allostery/hybrid/)"
+        - "Track B-Hybrid (Formal Hybrid Paradigm H-CC / H-CM / H-CD / H-MD: src/allostery/hybrid/)"
         - "Track A/B/C-Quantum (Quantum Propagator / Coarse-Grained / NISQ-FTQC)"
     validations:
       required: true
@@ -32,7 +32,7 @@ body:
     id: hypothesis
     attributes:
       label: Scientific Hypothesis & Literature Grounding
-      description: State the biophysical mechanism, primary paper(s) (cite keys in `docs/references.bib` if present), and why it should improve on current `v1.2` `tier1_dev` (`n = 25`) ceilings under `evalpipe 0.5.0` / Protocol `v3.4`.
+      description: State the biophysical mechanism, primary paper(s) (cite keys in `docs/references.bib` if present), and why it should improve on current `tier1_dev` (`n = 25`) ceilings under the active evaluation protocol.
     validations:
       required: true
   - type: textarea
@@ -47,7 +47,7 @@ body:
     attributes:
       label: Protocol & Governance Compliance
       options:
-        - label: Development and tuning will occur strictly on `v1.2` `tier1_dev` (`n = 25`), with zero holdout peeking into `tier2_holdout` (`n = 25`) or `tier3_challenge` (`n = 7`).
+        - label: Development and tuning will occur strictly on `tier1_dev` (`n = 25`), with zero holdout peeking into `tier2_holdout` (`n = 25`) or `tier3_challenge` (`n = 7`).
           required: true
         - label: Any external binaries or heavy weights will stay in gitignored `.tools/` or `outputs/`, and unit tests will remain structure-free for `make check-ci`.
           required: true

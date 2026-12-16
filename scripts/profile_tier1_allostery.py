@@ -1,7 +1,7 @@
-"""Zero-Leakage Empirical Allostery Atlas on v1.1 tier1_dev (n=25).
+"""Zero-Leakage Empirical Allostery Atlas on v1.2 tier1_dev (n=25).
 
-Strictly operates on ``data/benchmarks/tier1_dev.json`` (18 preformed + 7 cryptic;
-5 Cryo-EM + 20 X-ray; 100% superfamily-unique intact biological assemblies).
+Strictly operates on ``data/benchmarks/tier1_dev.json`` (16 preformed + 9 cryptic;
+3 Cryo-EM + 22 X-ray; 100% superfamily-unique intact biological assemblies).
 NEVER reads ``tier2_holdout.json`` or ``tier3_challenge.json``.
 
 Computes a 4-way comparative biophysical, chemical, structural, and dynamic atlas:
@@ -30,6 +30,7 @@ Stratified by Preformed vs. Cryptic, with:
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import time
@@ -61,6 +62,8 @@ from evalpipe.hygiene import (
     load_and_clean_structure,
 )
 from evalpipe.manifests import AA3_TO_1, align_sequences_nw
+from evalpipe.models import BenchmarkEntry
+from evalpipe.runner import _entry_seq_bounds
 from evalpipe.stats import cliffs_delta
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -82,12 +85,6 @@ def _safe_mean(arr: np.ndarray | list[float]) -> float | None:
     a = np.asarray(arr, dtype=float)
     a = a[np.isfinite(a)]
     return float(np.mean(a)) if a.size > 0 else None
-
-
-def _safe_median(arr: np.ndarray | list[float]) -> float | None:
-    a = np.asarray(arr, dtype=float)
-    a = a[np.isfinite(a)]
-    return float(np.median(a)) if a.size > 0 else None
 
 
 def _zscore(arr: np.ndarray) -> np.ndarray:
@@ -434,6 +431,8 @@ def _compute_apo_holo_remodeling(
     holo_cif_path: Path,
     apo_chains: list[str],
     holo_chains: list[str],
+    *,
+    holo_resolution_A: float | None = None,
 ) -> dict[str, Any]:
     """Align homologous holo chains onto apo via NW + per-chain Kabsch alignment.
 
@@ -441,7 +440,11 @@ def _compute_apo_holo_remodeling(
     (e.g., 9FJF -> 5LVX, 8JXS -> 7LJC), and symmetry-mate Assembly 1 oligomers
     (e.g., 1A8I, 1U7C, 5J71) without cross-protein mismatches or rigid-body artifacts.
     """
-    holo_struct = load_and_clean_structure(holo_cif_path, chains=holo_chains)
+    holo_struct = load_and_clean_structure(
+        holo_cif_path,
+        chains=holo_chains,
+        fallback_resolution_A=holo_resolution_A,
+    )
     holo_gbundle = build_structural_graph(holo_struct, beta=1.0)
 
     apo_by_ch = {c: [(i, r) for i, r in enumerate(apo_struct.residues) if r.chain == c] for c in apo_chains}
@@ -855,7 +858,28 @@ def _unpaired_strata_comparison(
     return out
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
+    """Build CLI parser for the Tier 1 allostery atlas profiler."""
+    parser = argparse.ArgumentParser(
+        description="Compute the v1.2 tier1_dev empirical allostery atlas."
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=OUTPUT_JSON,
+        help="Output JSON path (default: data/structures/tier1_allostery_atlas.json).",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Reuse cached external annotations from existing output JSON instead of querying live APIs.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    output_json: Path = args.output.resolve()
     manifest = json.loads(TIER1_MANIFEST.read_text(encoding="utf-8"))
     if manifest.get("tier") != "tier1_dev":
         raise RuntimeError(f"Zero-leakage violation guard: expected tier1_dev, got {manifest.get('tier')}")
@@ -863,13 +887,20 @@ def main() -> None:
     print(f"Loaded {len(entries)} entries from {TIER1_MANIFEST.name} (v{manifest.get('version')}, strictly tier1_dev).")
 
     live_cache: dict[str, dict[str, Any]] = {}
-    with httpx.Client(headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
-        for e in entries:
-            uid = e["uniprot_id"]
-            if uid not in live_cache:
-                print(f"  [Live API] Fetching UniProt/InterPro/AlphaFold/RCSB/STRING for {uid} ({e['apo_pdb']})...")
-                live_cache[uid] = _fetch_live_annotations(uid, e["apo_pdb"], client)
-                time.sleep(0.1)
+    if args.offline and output_json.is_file():
+        existing = json.loads(output_json.read_text(encoding="utf-8"))
+        for row in existing.get("targets", []):
+            uid = row.get("uniprot_id")
+            if uid and isinstance(row.get("annotations"), dict):
+                live_cache[uid] = row["annotations"]
+    if not args.offline:
+        with httpx.Client(headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
+            for e in entries:
+                uid = e["uniprot_id"]
+                if uid not in live_cache:
+                    print(f"  [Live API] Fetching UniProt/InterPro/AlphaFold/RCSB/STRING for {uid} ({e['apo_pdb']})...")
+                    live_cache[uid] = _fetch_live_annotations(uid, e["apo_pdb"], client)
+                    time.sleep(0.1)
 
     target_records: list[dict[str, Any]] = []
     for idx_e, e in enumerate(entries, 1):
@@ -878,9 +909,17 @@ def main() -> None:
         holo_path = ROOT / e["holo_cif_path"]
         apo_chains = e["apo_chains"]
         holo_chains = e["holo_chains"]
+        entry_model = BenchmarkEntry.model_validate(e)
+        min_seq, max_seq = _entry_seq_bounds(entry_model)
         print(f"[{idx_e:2d}/{len(entries)}] Profiling {tid} ({e['stratum']}, {e['archetype']})...")
 
-        apo_struct = load_and_clean_structure(apo_path, chains=apo_chains)
+        apo_struct = load_and_clean_structure(
+            apo_path,
+            chains=apo_chains,
+            min_seq=min_seq,
+            max_seq=max_seq,
+            fallback_resolution_A=e.get("apo_resolution_A"),
+        )
         gb05 = build_structural_graph(apo_struct, beta=0.5)
         gb10 = build_structural_graph(apo_struct, beta=1.0)
         gb20 = build_structural_graph(apo_struct, beta=2.0)
@@ -915,9 +954,16 @@ def main() -> None:
         bonds = _classify_residue_bonds(apo_struct, gb10)
         co_frust = _compute_contact_order_and_frustration(apo_struct, gb10)
         kirch = _compute_kirchhoff_and_coupling(apo_struct, gb05, gb10, gb20, ortho_idx)
-        remod = _compute_apo_holo_remodeling(apo_struct, gb10, holo_path, apo_chains, holo_chains)
+        remod = _compute_apo_holo_remodeling(
+            apo_struct,
+            gb10,
+            holo_path,
+            apo_chains,
+            holo_chains,
+            holo_resolution_A=e.get("holo_resolution_A"),
+        )
 
-        ann = live_cache[e["uniprot_id"]]
+        ann = live_cache.get(e["uniprot_id"], {})
         plddt_map = ann.get("alphafold_plddt_by_seq", {})
 
         regions = {
@@ -1117,11 +1163,11 @@ def main() -> None:
     ctrl2a_tol_counts = Counter(r["control2a_meta"]["tolerance_level_used"] for r in target_records)
 
     payload = {
-        "schema_version": "tier1_allostery_atlas_v1.1",
+        "schema_version": "tier1_allostery_atlas_v1.2",
         "generated_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "zero_leakage_attestation": {
             "manifest_used": "data/benchmarks/tier1_dev.json",
-            "manifest_version": str(manifest.get("version", "1.1")),
+            "manifest_version": str(manifest.get("version", "1.2")),
             "n_targets": len(target_records),
             "tier2_holdout_read": False,
             "tier3_challenge_read": False,
@@ -1143,12 +1189,13 @@ def main() -> None:
         "targets": target_records,
     }
 
-    OUTPUT_JSON.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT_JSON.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    print(f"\nWrote empirical atlas to {OUTPUT_JSON} ({len(target_records)} targets, AF coverage={af_avail}/{len(target_records)}).")
+    output_json.parent.mkdir(parents=True, exist_ok=True)
+    output_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    print(f"\nWrote empirical atlas to {output_json} ({len(target_records)} targets, AF coverage={af_avail}/{len(target_records)}).")
     print(f"Preformed exemplar: {exemplars['preformed_exemplar']['target_id']}")
     print(f"Cryptic exemplar:   {exemplars['cryptic_exemplar']['target_id']}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

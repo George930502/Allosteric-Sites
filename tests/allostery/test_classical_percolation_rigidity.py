@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
-from allostery.classical._shared import (
+from allostery._shared import (
+    REPO_ROOT,
     biophys_python_path,
     degrade_structure_to_r3,
     resolve_tool,
@@ -25,164 +27,9 @@ from allostery.classical.percolation_rigidity import (
     parse_frustratometer_configurational_file,
     parse_proflex_flex_pdb,
 )
-from evalpipe.contract import AllostericSolver, SolverOutput
+from allostery.interface import AllostericSolver, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle, build_structural_graph, load_and_clean_structure
-from evalpipe.models import ResidueInfo, ResolutionTier
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _make_synthetic_structure(
-    n_residues: int = 12,
-    *,
-    tier: ResolutionTier = ResolutionTier.R1,
-    chain_id: str = "AAA",
-) -> tuple[CleanedStructure, GraphBundle]:
-    """Build a deterministic synthetic helical protein structure + GraphBundle."""
-    residues: list[ResidueInfo] = []
-    heavy_atoms_by_idx: list[list[tuple[str, str, np.ndarray]]] = []
-    ca_list: list[np.ndarray] = []
-    cb_list: list[np.ndarray] = []
-
-    comps = ["ALA", "LEU", "VAL", "PHE", "GLU", "LYS", "ASP", "ARG", "SER", "THR", "TYR", "TRP"]
-    for i in range(n_residues):
-        theta = i * 1.75
-        ca = np.array([2.3 * np.cos(theta), 2.3 * np.sin(theta), 1.5 * i], dtype=np.float64)
-        cb = ca + np.array([1.2 * np.cos(theta), 1.2 * np.sin(theta), 0.2], dtype=np.float64)
-        n_atom = ca + np.array([-0.7, 0.4, -0.5], dtype=np.float64)
-        c_atom = ca + np.array([0.7, -0.4, 0.5], dtype=np.float64)
-        o_atom = c_atom + np.array([0.0, 0.9, 0.3], dtype=np.float64)
-        comp = comps[i % len(comps)]
-        key = f"{chain_id}:{i + 10}"
-        residues.append(
-            ResidueInfo(
-                key=key,
-                chain=chain_id,
-                auth_seq_id=i + 10,
-                ins_code="",
-                comp=comp,
-                ca_xyz=(float(ca[0]), float(ca[1]), float(ca[2])),
-                cb_or_centroid_xyz=(float(cb[0]), float(cb[1]), float(cb[2])),
-                rsasa=0.4,
-                ca_neighbors_10a=4,
-            )
-        )
-        ca_list.append(ca)
-        cb_list.append(cb)
-        if tier == ResolutionTier.R3:
-            heavy_atoms_by_idx.append([("CA", "C", ca)])
-        else:
-            heavy_atoms_by_idx.append(
-                [
-                    ("N", "N", n_atom),
-                    ("CA", "C", ca),
-                    ("C", "C", c_atom),
-                    ("O", "O", o_atom),
-                    ("CB", "C", cb),
-                ]
-            )
-
-    ca_coords = np.vstack(ca_list)
-    cb_coords = np.vstack(cb_list)
-    diff = ca_coords[:, None, :] - ca_coords[None, :, :]
-    ca_dmat = np.sqrt(np.sum(diff * diff, axis=-1))
-
-    struct = CleanedStructure(
-        pdb_id="SYN1",
-        cif_path="synthetic.cif",
-        chains=[chain_id],
-        method="X-RAY DIFFRACTION",
-        resolution_A=1.8 if tier != ResolutionTier.R3 else 5.0,
-        title="Synthetic test helix",
-        resolution_tier=tier,
-        b_factor_valid=tier != ResolutionTier.R3,
-        b_factor_reason="synthetic",
-        stripped_het_counts={},
-        residues=residues,
-        ca_coords=ca_coords,
-        cb_coords=cb_coords,
-        rsasa_array=np.full(n_residues, 0.4, dtype=np.float64),
-        ca_neighbors_10a_array=np.full(n_residues, 4, dtype=np.int64),
-        z_b_array=np.zeros(n_residues, dtype=np.float64),
-        ca_dmat=ca_dmat,
-        key_to_idx={r.key: idx for idx, r in enumerate(residues)},
-        heavy_atoms_by_idx=heavy_atoms_by_idx,
-    )
-    graph = build_structural_graph(struct)
-    return struct, graph
-
-
-def _se3_permute(
-    structure: CleanedStructure,
-    graph: GraphBundle,
-    *,
-    seed: int = 123,
-) -> tuple[CleanedStructure, GraphBundle, np.ndarray]:
-    """Apply a random proper SO(3) rotation + translation + residue permutation."""
-    n = len(structure.residues)
-    rng = np.random.default_rng(seed)
-    q, _ = np.linalg.qr(rng.normal(size=(3, 3)))
-    if np.linalg.det(q) < 0:
-        q[:, 0] *= -1.0
-    trans = np.array([15.2, -9.8, 22.4], dtype=np.float64)
-    perm = rng.permutation(n)
-    inv_perm = np.empty(n, dtype=np.int64)
-    inv_perm[perm] = np.arange(n)
-
-    def _xf(pt: np.ndarray) -> np.ndarray:
-        return pt @ q.T + trans
-
-    new_res = []
-    for old_i in perm:
-        r = structure.residues[int(old_i)]
-        ca_n = _xf(np.asarray(r.ca_xyz, dtype=np.float64))
-        cb_n = _xf(np.asarray(r.cb_or_centroid_xyz, dtype=np.float64))
-        new_res.append(
-            r.model_copy(
-                update={
-                    "ca_xyz": (float(ca_n[0]), float(ca_n[1]), float(ca_n[2])),
-                    "cb_or_centroid_xyz": (float(cb_n[0]), float(cb_n[1]), float(cb_n[2])),
-                }
-            )
-        )
-    new_heavy = [
-        [(a, el, _xf(xyz)) for a, el, xyz in structure.heavy_atoms_by_idx[int(old_i)]]
-        for old_i in perm
-    ]
-    new_struct = CleanedStructure(
-        pdb_id=structure.pdb_id,
-        cif_path=structure.cif_path,
-        chains=list(structure.chains),
-        method=structure.method,
-        resolution_A=structure.resolution_A,
-        title=structure.title,
-        resolution_tier=structure.resolution_tier,
-        b_factor_valid=structure.b_factor_valid,
-        b_factor_reason=structure.b_factor_reason,
-        stripped_het_counts=dict(structure.stripped_het_counts),
-        residues=new_res,
-        ca_coords=_xf(structure.ca_coords[perm]),
-        cb_coords=_xf(structure.cb_coords[perm]),
-        rsasa_array=structure.rsasa_array[perm].copy(),
-        ca_neighbors_10a_array=structure.ca_neighbors_10a_array[perm].copy(),
-        z_b_array=structure.z_b_array[perm].copy(),
-        ca_dmat=structure.ca_dmat[np.ix_(perm, perm)].copy(),
-        key_to_idx={r.key: idx for idx, r in enumerate(new_res)},
-        heavy_atoms_by_idx=new_heavy,
-    )
-    new_graph = GraphBundle(
-        resolution_tier=graph.resolution_tier,
-        n_residues=graph.n_residues,
-        beta=graph.beta,
-        backbone_mask=graph.backbone_mask[np.ix_(perm, perm)].copy(),
-        noncovalent_mask=graph.noncovalent_mask[np.ix_(perm, perm)].copy(),
-        eps_matrix=graph.eps_matrix[np.ix_(perm, perm)].copy(),
-        weight_matrix=graph.weight_matrix[np.ix_(perm, perm)].copy(),
-        heavy_atom_edge_count=graph.heavy_atom_edge_count,
-        edge_class_counts=dict(graph.edge_class_counts),
-    )
-    return new_struct, new_graph, inv_perm
-
+from evalpipe.models import ResolutionTier
 
 # ---------------------------------------------------------------------------
 # Structure-free unit tests
@@ -214,16 +61,21 @@ def test_percolation_rigidity_protocol_and_metadata_compliance() -> None:
     assert ProFlexRigiditySolver().metadata.hyperparameters["r3_compatible"] is False
 
 
-def test_percolation_rigidity_r3_incompatibility_raises_clean_runtime_error() -> None:
-    struct, graph = _make_synthetic_structure(n_residues=10, tier=ResolutionTier.R3)
+def test_percolation_rigidity_r3_incompatibility_raises_clean_runtime_error(
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+) -> None:
+    struct, graph = make_synthetic_structure(n_residues=10, tier=ResolutionTier.R3, chain_id="AAA")
     for solver in (FrustratometerSolver(), ProFlexRigiditySolver()):
         with pytest.raises(RuntimeError, match="R3"):
             solver.solve(struct, graph, ["AAA:10"], seed=42)
 
 
-def test_ohm_r3_native_fallback_and_invariance() -> None:
-    struct, graph = _make_synthetic_structure(n_residues=14, tier=ResolutionTier.R3)
-    xform_struct, xform_graph, inv_perm = _se3_permute(struct, graph, seed=99)
+def test_ohm_r3_native_fallback_and_invariance(
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+    se3_permute: Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarray]],
+) -> None:
+    struct, graph = make_synthetic_structure(n_residues=14, tier=ResolutionTier.R3, chain_id="AAA")
+    xform_struct, xform_graph, inv_perm = se3_permute(struct, graph, seed=99)
 
     for solver in (OhmSolver(rounds=300), OhmDetrendedSolver(rounds=300)):
         out1 = SolverOutput.model_validate(solver.solve(struct, graph, ["AAA:10", "AAA:11"], seed=42))
@@ -233,8 +85,12 @@ def test_ohm_r3_native_fallback_and_invariance() -> None:
         assert np.max(np.abs(s1 - s2)) <= 1e-6
 
 
-def test_ohm_solver_mocked_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    struct, graph = _make_synthetic_structure(n_residues=6, chain_id="AAA")
+def test_ohm_solver_mocked_subprocess(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+) -> None:
+    struct, graph = make_synthetic_structure(n_residues=6, chain_id="AAA")
 
     def fake_run(cmd: list[str], cwd: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         work = Path(cwd)
@@ -374,9 +230,11 @@ def test_frustratometer_5adens_non_alphabetical_multichain_remap(tmp_path: Path)
 
 
 def test_frustratometer_solver_mocked_subprocess_and_polarity(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
 ) -> None:
-    struct, graph = _make_synthetic_structure(n_residues=6, chain_id="AAA")
+    struct, graph = make_synthetic_structure(n_residues=6, chain_id="AAA")
 
     def fake_run(cmd: list[str], cwd: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         out_dir = Path(cmd[4])
@@ -421,8 +279,11 @@ def test_frustratometer_parsers_handle_missing_files_gracefully(tmp_path: Path) 
     assert np.all(f_scores == 0.0) and f_mat.shape == (4, 4)
 
 
-def test_proflex_parser_unit(tmp_path: Path) -> None:
-    struct, _ = _make_synthetic_structure(n_residues=6, chain_id="A")
+def test_proflex_parser_unit(
+    tmp_path: Path,
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+) -> None:
+    struct, _ = make_synthetic_structure(n_residues=6, chain_id="A")
     rmap = write_cleaned_pdb(struct, tmp_path / "syn2.pdb")
     n = len(struct.residues)
     # b = (f + 1) * 49.5 -> b=99.0 => +1.0, b=0.0 => -1.0, b=49.5 => 0.0
@@ -440,8 +301,12 @@ def test_proflex_parser_unit(tmp_path: Path) -> None:
     assert pytest.approx(scores_pf[2], abs=1e-6) == -1.0
 
 
-def test_proflex_solver_mocked_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    struct, graph = _make_synthetic_structure(n_residues=6, chain_id="A")
+def test_proflex_solver_mocked_subprocess(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+) -> None:
+    struct, graph = make_synthetic_structure(n_residues=6, chain_id="A")
     ortho = [struct.residues[0].key]
     fake_bin = tmp_path / "fake_tool"
     fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -534,22 +399,20 @@ def test_real_ohm_and_frustratometer_on_tier1_sample_with_invariance_and_r3() ->
 
 
 @pytest.mark.requires_structures
-def test_real_proflex_se3_permutation_invariance() -> None:
+def test_real_proflex_se3_permutation_invariance(
+    reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
+    se3_permute: Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarray]],
+) -> None:
     if not _proflex_available():
         pytest.skip("External ProFlex toolchain not installed in .tools/")
-    cif = REPO_ROOT / "outputs" / "adversarial_audit" / "cb1_cb2" / "ref_structures" / "1BTL.cif"
-    if not cif.exists():
-        pytest.skip("Layer B 1BTL.cif not present locally")
-    struct = load_and_clean_structure(cif)
-    graph = build_structural_graph(struct)
-    ortho = [k for k in ("A:70", "A:73", "A:130", "A:166", "A:234") if k in struct.key_to_idx]
+    struct, graph, ortho = reference_structure_r1
 
     solver = ProFlexRigiditySolver()
     out_orig = solver.solve(struct, graph, ortho, seed=42)
     assert len(out_orig.residue_scores) == len(struct.residues)
     assert float(np.std(out_orig.residue_scores)) > 0.0
 
-    struct_p, graph_p, inv_perm = _se3_permute(struct, graph, seed=2026)
+    struct_p, graph_p, inv_perm = se3_permute(struct, graph, seed=2026)
     out_perm = solver.solve(struct_p, graph_p, ortho, seed=42)
     realigned = np.asarray(out_perm.residue_scores, dtype=np.float64)[inv_perm]
     orig_arr = np.asarray(out_orig.residue_scores, dtype=np.float64)

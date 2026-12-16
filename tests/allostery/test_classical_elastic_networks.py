@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-import json
 import math
-from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 import pytest
+from scipy.linalg import eigh
 
-from allostery.classical._shared import (
+from allostery._shared import (
     DEFAULT_SOLVER_TIMEOUT_SEC,
     biophys_python_path,
     degrade_structure_to_r3,
     resolve_solver_timeout_sec,
 )
+from allostery.classical import CLASSICAL_SOLVER_REGISTRY
 from allostery.classical.elastic_networks import (
     ENMPRSANMDetrendedSolver,
     ENMPRSANMSolver,
@@ -23,177 +24,14 @@ from allostery.classical.elastic_networks import (
     ENMPRSTrackASolver,
     ESSAProDySolver,
     ESSATrackASolver,
+    GNMTransferEntropySolver,
     SBSMMASolver,
+    compute_gnm_transfer_entropy,
 )
-from evalpipe.contract import AllostericSolver, SolverOutput
-from evalpipe.hygiene import (
-    CleanedStructure,
-    GraphBundle,
-    build_structural_graph,
-    load_and_clean_structure,
-)
-from evalpipe.models import ResidueInfo, ResolutionTier, format_residue_key
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _make_synthetic_protein(
-    n_res: int = 24,
-    *,
-    tier: ResolutionTier = ResolutionTier.R1,
-    seed: int = 7,
-) -> tuple[CleanedStructure, GraphBundle, list[str]]:
-    """Build a deterministic 3D helical-like synthetic CleanedStructure & GraphBundle."""
-    rng = np.random.default_rng(seed)
-    coords = np.zeros((n_res, 3), dtype=np.float64)
-    for i in range(n_res):
-        theta = 0.85 * i
-        coords[i] = [
-            4.2 * math.cos(theta) + 0.15 * float(rng.normal()),
-            4.2 * math.sin(theta) + 0.15 * float(rng.normal()),
-            1.6 * i,
-        ]
-
-    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
-    residues: list[ResidueInfo] = []
-    heavy_atoms_by_idx: list[list[tuple[str, str, np.ndarray]]] = []
-    key_to_idx: dict[str, int] = {}
-
-    comps = ["ALA", "ARG", "ASP", "PHE", "LEU", "GLU", "LYS", "TYR"]
-    for i in range(n_res):
-        ch = "A"
-        seq_id = i + 10
-        key = format_residue_key(ch, seq_id, "")
-        key_to_idx[key] = i
-        ca = coords[i]
-        cb = ca + np.array([0.8, -0.5, 0.3], dtype=np.float64)
-        comp = comps[i % len(comps)]
-        residues.append(
-            ResidueInfo(
-                key=key,
-                chain=ch,
-                auth_seq_id=seq_id,
-                ins_code="",
-                comp=comp,
-                ca_xyz=(float(ca[0]), float(ca[1]), float(ca[2])),
-                cb_or_centroid_xyz=(float(cb[0]), float(cb[1]), float(cb[2])),
-                ca_b=25.0 + float(i),
-                z_b=0.1 * float(i - n_res / 2),
-                rsasa=0.35,
-                ca_neighbors_10a=int(np.sum((dmat[i] > 0.0) & (dmat[i] <= 10.0))),
-            )
-        )
-        if tier == ResolutionTier.R3:
-            heavy_atoms_by_idx.append([("CA", "C", ca.copy())])
-        else:
-            heavy_atoms_by_idx.append(
-                [
-                    ("N", "N", ca + np.array([-0.9, 0.2, 0.0], dtype=np.float64)),
-                    ("CA", "C", ca.copy()),
-                    ("C", "C", ca + np.array([0.9, 0.1, 0.2], dtype=np.float64)),
-                    ("O", "O", ca + np.array([1.2, 0.9, 0.2], dtype=np.float64)),
-                    ("CB", "C", cb.copy()),
-                ]
-            )
-
-    struct = CleanedStructure(
-        pdb_id="SYN1",
-        cif_path="synthetic.cif",
-        chains=["A"],
-        method="X-RAY DIFFRACTION",
-        resolution_A=1.8 if tier != ResolutionTier.R3 else 5.0,
-        title="SYNTHETIC TEST PROTEIN",
-        resolution_tier=tier,
-        b_factor_valid=tier != ResolutionTier.R3,
-        b_factor_reason="synthetic",
-        stripped_het_counts={"HOH": 10},
-        residues=residues,
-        ca_coords=coords,
-        cb_coords=coords + np.array([0.8, -0.5, 0.3], dtype=np.float64),
-        rsasa_array=np.full(n_res, 0.35, dtype=np.float64),
-        ca_neighbors_10a_array=np.sum((dmat > 0.0) & (dmat <= 10.0), axis=1).astype(np.int64),
-        z_b_array=np.linspace(-1.0, 1.0, n_res, dtype=np.float64),
-        ca_dmat=dmat,
-        key_to_idx=key_to_idx,
-        heavy_atoms_by_idx=heavy_atoms_by_idx,
-    )
-    graph = build_structural_graph(struct, beta=1.0)
-    ortho_keys = [residues[0].key, residues[1].key, residues[2].key]
-    return struct, graph, ortho_keys
-
-
-def _apply_se3_and_permutation(
-    structure: CleanedStructure,
-    graph: GraphBundle,
-    *,
-    seed: int = 123,
-) -> tuple[CleanedStructure, GraphBundle, np.ndarray]:
-    """Apply a random proper rotation+translation in SE(3) and residue-order permutation."""
-    n = len(structure.residues)
-    rng = np.random.default_rng(seed)
-    q, _ = np.linalg.qr(rng.normal(size=(3, 3)))
-    if np.linalg.det(q) < 0:
-        q[:, 0] *= -1.0
-    rot = q
-    trans = np.array([17.3, -11.9, 5.4], dtype=np.float64)
-    perm = rng.permutation(n)
-    inv_perm = np.empty(n, dtype=np.int64)
-    inv_perm[perm] = np.arange(n)
-
-    def _xform(pt: np.ndarray) -> np.ndarray:
-        return pt @ rot.T + trans
-
-    new_residues = []
-    for old_i in perm:
-        r = structure.residues[int(old_i)]
-        ca_n = _xform(np.asarray(r.ca_xyz, dtype=np.float64))
-        cb_n = _xform(np.asarray(r.cb_or_centroid_xyz, dtype=np.float64))
-        new_residues.append(
-            r.model_copy(
-                update={
-                    "ca_xyz": (float(ca_n[0]), float(ca_n[1]), float(ca_n[2])),
-                    "cb_or_centroid_xyz": (float(cb_n[0]), float(cb_n[1]), float(cb_n[2])),
-                }
-            )
-        )
-    new_heavy = [
-        [(a, el, _xform(xyz)) for a, el, xyz in structure.heavy_atoms_by_idx[int(old_i)]]
-        for old_i in perm
-    ]
-    new_struct = CleanedStructure(
-        pdb_id=structure.pdb_id,
-        cif_path=structure.cif_path,
-        chains=list(structure.chains),
-        method=structure.method,
-        resolution_A=structure.resolution_A,
-        title=structure.title,
-        resolution_tier=structure.resolution_tier,
-        b_factor_valid=structure.b_factor_valid,
-        b_factor_reason=structure.b_factor_reason,
-        stripped_het_counts=dict(structure.stripped_het_counts),
-        residues=new_residues,
-        ca_coords=_xform(structure.ca_coords[perm]),
-        cb_coords=_xform(structure.cb_coords[perm]),
-        rsasa_array=structure.rsasa_array[perm].copy(),
-        ca_neighbors_10a_array=structure.ca_neighbors_10a_array[perm].copy(),
-        z_b_array=structure.z_b_array[perm].copy(),
-        ca_dmat=structure.ca_dmat[np.ix_(perm, perm)].copy(),
-        key_to_idx={r.key: idx for idx, r in enumerate(new_residues)},
-        heavy_atoms_by_idx=new_heavy,
-    )
-    new_graph = GraphBundle(
-        resolution_tier=graph.resolution_tier,
-        n_residues=graph.n_residues,
-        beta=graph.beta,
-        backbone_mask=graph.backbone_mask[np.ix_(perm, perm)].copy(),
-        noncovalent_mask=graph.noncovalent_mask[np.ix_(perm, perm)].copy(),
-        eps_matrix=graph.eps_matrix[np.ix_(perm, perm)].copy(),
-        weight_matrix=graph.weight_matrix[np.ix_(perm, perm)].copy(),
-        heavy_atom_edge_count=graph.heavy_atom_edge_count,
-        edge_class_counts=dict(graph.edge_class_counts),
-    )
-    return new_struct, new_graph, inv_perm
-
+from allostery.hybrid import HYBRID_SOLVER_REGISTRY
+from allostery.interface import AllostericSolver, SolverOutput
+from evalpipe.hygiene import CleanedStructure, GraphBundle, build_structural_graph
+from evalpipe.models import ResidueInfo, ResolutionTier
 
 # ---------------------------------------------------------------------------
 # Pure-Python Elastic Network solver tests
@@ -204,16 +42,21 @@ PURE_PYTHON_ENM_SOLVERS: list[Any] = [
     ENMPRSTrackADetrendedSolver(),
     ESSATrackASolver(),
     SBSMMASolver(),
+    GNMTransferEntropySolver(),
 ]
 
 
 @pytest.mark.parametrize("solver", PURE_PYTHON_ENM_SOLVERS, ids=lambda s: s.metadata.solver_name)
-def test_elastic_networks_contract_and_se3_permutation_invariance(solver: Any) -> None:
+def test_elastic_networks_contract_and_se3_permutation_invariance(
+    solver: Any,
+    make_synthetic_protein: Callable[..., tuple[CleanedStructure, GraphBundle, list[str]]],
+    se3_permute: Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarray]],
+) -> None:
     assert isinstance(solver, AllostericSolver)
     assert solver.metadata.paradigm == "classical_physics"
     assert solver.metadata.uses_external_ml is False
 
-    struct, graph, ortho_keys = _make_synthetic_protein(n_res=24)
+    struct, graph, ortho_keys = make_synthetic_protein(n_res=24)
     out1 = solver.solve(struct, graph, ortho_keys, seed=42)
     validated1 = SolverOutput.model_validate(out1)
     scores1 = np.asarray(validated1.residue_scores, dtype=np.float64)
@@ -224,7 +67,7 @@ def test_elastic_networks_contract_and_se3_permutation_invariance(solver: Any) -
         assert np.allclose(C1, C1.T, atol=1e-10)
         assert np.allclose(np.diag(C1), 0.0, atol=1e-12)
 
-    x_struct, x_graph, inv_perm = _apply_se3_and_permutation(struct, graph, seed=99)
+    x_struct, x_graph, inv_perm = se3_permute(struct, graph, seed=99)
     out2 = solver.solve(x_struct, x_graph, ortho_keys, seed=42)
     validated2 = SolverOutput.model_validate(out2)
     scores2 = np.asarray(validated2.residue_scores, dtype=np.float64)[inv_perm]
@@ -233,8 +76,10 @@ def test_elastic_networks_contract_and_se3_permutation_invariance(solver: Any) -
     assert max_drift <= 1e-6, f"{solver.metadata.solver_name} SE(3)+perm drift={max_drift}"
 
 
-def test_essa_prody_r3_fallback_runs_without_subprocess() -> None:
-    struct, _, ortho_keys = _make_synthetic_protein(n_res=16)
+def test_essa_prody_r3_fallback_runs_without_subprocess(
+    make_synthetic_protein: Callable[..., tuple[CleanedStructure, GraphBundle, list[str]]],
+) -> None:
+    struct, _, ortho_keys = make_synthetic_protein(n_res=16)
     r3_struct, r3_graph = degrade_structure_to_r3(struct, beta=0.5)
     solver = ESSAProDySolver()
     assert solver.metadata.hyperparameters.get("r3_native") is False
@@ -245,8 +90,10 @@ def test_essa_prody_r3_fallback_runs_without_subprocess() -> None:
     assert np.allclose(out.residue_scores, ref.residue_scores, atol=1e-12)
 
 
-def test_sbsmma_signed_delta_h_and_metadata() -> None:
-    struct, graph, ortho_keys = _make_synthetic_protein(n_res=24)
+def test_sbsmma_signed_delta_h_and_metadata(
+    make_synthetic_protein: Callable[..., tuple[CleanedStructure, GraphBundle, list[str]]],
+) -> None:
+    struct, graph, ortho_keys = make_synthetic_protein(n_res=24)
     solver = SBSMMASolver()
     assert solver.metadata.hyperparameters["hessian_cutoff_A"] == 25.0
     assert solver.metadata.hyperparameters["local_pot_cutoff_A"] == 11.0
@@ -260,9 +107,6 @@ def test_sbsmma_signed_delta_h_and_metadata() -> None:
 def test_removed_wrapper_defined_solvers_absent_and_timeout_helper(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from allostery.classical import CLASSICAL_SOLVER_REGISTRY
-    from allostery.hybrid import HYBRID_SOLVER_REGISTRY
-
     assert "encom_nrgten" not in CLASSICAL_SOLVER_REGISTRY
     assert "bio3d_nma_cna" not in CLASSICAL_SOLVER_REGISTRY
     assert "bio3d_nma_cna" not in HYBRID_SOLVER_REGISTRY
@@ -289,31 +133,11 @@ def test_removed_wrapper_defined_solvers_absent_and_timeout_helper(
 # ---------------------------------------------------------------------------
 
 
-def _load_first_tier1_target() -> tuple[CleanedStructure, GraphBundle, list[str]]:
-    manifest_path = REPO_ROOT / "data" / "benchmarks" / "tier1_dev.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    entry = min(manifest["entries"], key=lambda e: int(e["n_residues_apo"]))
-    cif_path = REPO_ROOT / entry["apo_cif_path"]
-    if not cif_path.exists():
-        pytest.skip(f"Structure file not present locally: {cif_path}")
-    struct = load_and_clean_structure(cif_path, chains=entry["apo_chains"])
-    graph = build_structural_graph(struct, beta=1.0)
-    return struct, graph, list(entry["orthosteric_residues"])
-
-
-def _load_layer_b_1btl() -> tuple[CleanedStructure, GraphBundle, list[str]]:
-    cif = REPO_ROOT / "outputs" / "adversarial_audit" / "cb1_cb2" / "ref_structures" / "1BTL.cif"
-    if not cif.exists():
-        pytest.skip("Layer B 1BTL.cif not present locally")
-    struct = load_and_clean_structure(cif)
-    graph = build_structural_graph(struct)
-    ortho = [k for k in ("A:70", "A:73", "A:130", "A:166", "A:234") if k in struct.key_to_idx]
-    return struct, graph, ortho
-
-
 @pytest.mark.requires_structures
-def test_tier1_dev_elastic_networks_integration() -> None:
-    struct, graph, ortho_keys = _load_first_tier1_target()
+def test_tier1_dev_elastic_networks_integration(
+    reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
+) -> None:
+    struct, graph, ortho_keys = reference_structure_r1
     for solver in PURE_PYTHON_ENM_SOLVERS:
         out = solver.solve(struct, graph, ortho_keys, seed=42)
         validated = SolverOutput.model_validate(out)
@@ -322,13 +146,16 @@ def test_tier1_dev_elastic_networks_integration() -> None:
 
 
 @pytest.mark.requires_structures
-def test_tier1_dev_prody_integration() -> None:
+def test_tier1_dev_prody_integration(
+    reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
+    se3_permute: Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarray]],
+) -> None:
     py_exe = biophys_python_path()
     if not py_exe.exists():
         pytest.skip("Isolated .tools/envs/biophys/bin/python not installed")
 
-    struct, graph, ortho_keys = _load_first_tier1_target()
-    x_struct, x_graph, inv_perm = _apply_se3_and_permutation(struct, graph, seed=77)
+    struct, graph, ortho_keys = reference_structure_r1
+    x_struct, x_graph, inv_perm = se3_permute(struct, graph, seed=77)
 
     for solver in (
         ENMPRSANMSolver(),
@@ -348,19 +175,9 @@ def test_tier1_dev_prody_integration() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_gnm_transfer_entropy_matlab_equivalence_asymmetry_and_invariance() -> None:
-    import math
-
-    from scipy.linalg import eigh
-
-    from allostery.classical import CLASSICAL_SOLVER_REGISTRY
-    from allostery.classical.elastic_networks import (
-        GNMTransferEntropySolver,
-        compute_gnm_transfer_entropy,
-    )
-    from evalpipe.contract import AllostericSolver, SolverOutput
-    from evalpipe.models import ResolutionTier
-
+def test_gnm_transfer_entropy_matlab_equivalence_asymmetry_and_invariance(
+    se3_permute: Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarray]],
+) -> None:
     assert "gnm_transfer_entropy" in CLASSICAL_SOLVER_REGISTRY
     solver = GNMTransferEntropySolver()
     assert isinstance(solver, AllostericSolver)
@@ -456,3 +273,9 @@ def test_gnm_transfer_entropy_matlab_equivalence_asymmetry_and_invariance() -> N
     out1 = SolverOutput.model_validate(solver.solve(struct_r3, graph, [], seed=42))
     assert out1.connectivity_matrix is not None
     assert np.allclose(out1.residue_scores, net_te, atol=1e-12)
+
+    # Genuine SE(3) + permutation invariance check on Tier R3
+    x_r3, x_graph, inv_perm = se3_permute(struct_r3, graph, seed=101)
+    out2 = SolverOutput.model_validate(solver.solve(x_r3, x_graph, [], seed=42))
+    realigned = np.asarray(out2.residue_scores, dtype=np.float64)[inv_perm]
+    assert float(np.max(np.abs(realigned - np.asarray(out1.residue_scores)))) <= 1e-6

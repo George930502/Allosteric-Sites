@@ -3,9 +3,8 @@
 Checks (and optionally downloads) all required mmCIF and AlphaFold v6 files:
 - All apo/holo structures referenced by ``data/benchmarks/tier*.json`` and ``data/benchmarks/aux_*.json``
 - Offline structural calibration anchors (``1S1M``, ``2QLL``, ``31GZ``)
-- Tier 3 challenge structures (``4OBE``, ``6OIM``, ``1OPL``, ``5MO4``, ``5TBY``, ``6C1H``, ``1NKP``)
-- AlphaFold v6 model ``.cif`` and PAE ``.json`` for Tier 3 UniProts
-  (``P01116``, ``P00519``, ``P12883``, ``P01106``, ``P61244``)
+- AlphaFold v6 model ``.cif`` and PAE ``.json`` for Tier 3 challenge UniProts
+  (derived directly from the Tier 3 manifest)
 
 Never deletes existing local files. Exits 0 iff all required files are present.
 """
@@ -27,24 +26,6 @@ OFFLINE_ANCHORS: tuple[tuple[str, str], ...] = (
     ("data/benchmarks/structures/pdb_00001s1m.cif", "1S1M"),
     ("data/benchmarks/structures/pdb_00002qll.cif", "2QLL"),
     ("data/benchmarks/structures/pdb_000031gz.cif", "31GZ"),
-)
-
-TIER3_PDB_IDS: tuple[str, ...] = (
-    "4OBE",
-    "6OIM",
-    "1OPL",
-    "5MO4",
-    "5TBY",
-    "6C1H",
-    "1NKP",
-)
-
-ALPHAFOLD_UNIPROTS: tuple[str, ...] = (
-    "P01116",
-    "P00519",
-    "P12883",
-    "P01106",
-    "P61244",
 )
 
 RCSB_CIF_GZ_URL = "https://files.rcsb.org/download/{pdb_id}.cif.gz"
@@ -74,9 +55,17 @@ def collect_required_assets(repo_root: Path = REPO_ROOT) -> list[StructureAsset]
             f"Expected 4 v1.2 manifests (tier*.json + aux_*.json) in {benchmarks_dir}, found {len(manifest_paths)}"
         )
 
+    alphafold_uniprots: set[str] = set()
     for manifest_path in manifest_paths:
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        is_tier3 = payload.get("tier") == "tier3_challenge"
         for entry in payload.get("entries", []):
+            if is_tier3:
+                raw_uid = str(entry.get("uniprot_id") or "")
+                for tok in raw_uid.split("/"):
+                    uid = tok.strip().upper()
+                    if uid:
+                        alphafold_uniprots.add(uid)
             apo_path = entry.get("apo_cif_path")
             apo_pdb = str(entry.get("apo_pdb", "")).strip().upper()
             if apo_path and apo_pdb:
@@ -95,7 +84,7 @@ def collect_required_assets(repo_root: Path = REPO_ROOT) -> list[StructureAsset]
                     ),
                 )
                 if is_apo_asm1:
-                    # Also fetch companion asymmetric-unit .cif for G-E3 unobserved-loop auditing
+                    # Also fetch companion asymmetric-unit .cif for unobserved-loop auditing
                     au_path = str(apo_path).replace("_asm1.cif", ".cif")
                     assets.setdefault(
                         au_path,
@@ -132,18 +121,7 @@ def collect_required_assets(repo_root: Path = REPO_ROOT) -> list[StructureAsset]
             ),
         )
 
-    for pdb_id in TIER3_PDB_IDS:
-        rel_path = f"data/structures/pdb_0000{pdb_id.lower()}.cif"
-        assets.setdefault(
-            rel_path,
-            StructureAsset(
-                rel_path=rel_path,
-                url=RCSB_CIF_GZ_URL.format(pdb_id=pdb_id.upper()),
-                is_gzipped=True,
-            ),
-        )
-
-    for uniprot in ALPHAFOLD_UNIPROTS:
+    for uniprot in sorted(alphafold_uniprots):
         cif_name = f"AF-{uniprot}-F1-model_v6.cif"
         pae_name = f"AF-{uniprot}-F1-predicted_aligned_error_v6.json"
         for filename in (cif_name, pae_name):

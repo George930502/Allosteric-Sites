@@ -1,6 +1,6 @@
-"""Build and SHA-256 lock the v1.1 8-Gate hourglass allostery benchmark manifests.
+"""Build and SHA-256 lock the v1.2 8-Gate hourglass allostery benchmark manifests.
 
-Implements the reproducible v1.1 curation and locking pipeline producing 4 manifests:
+Implements the reproducible v1.2 curation and locking pipeline producing 4 manifests:
 - ``data/benchmarks/tier1_dev.json`` (Development set)
 - ``data/benchmarks/tier2_holdout.json`` (Sealed one-shot confirmatory holdout)
 - ``data/benchmarks/tier3_challenge.json`` (Challenge targets + dual-reporting controls, retained verbatim)
@@ -8,7 +8,7 @@ Implements the reproducible v1.1 curation and locking pipeline producing 4 manif
 - ``data/benchmarks/leakage_audit.json`` (Exhaustive pairwise cross-tier leakage audit)
 - ``data/benchmarks/manifest_hashes.json`` (Cryptographic SHA-256 lockfile)
 
-v1.1 8-Gate Hourglass Invariants (fixing all 7 v1.0 systemic curation bugs):
+v1.2 8-Gate Hourglass Invariants:
 1. Authoritative Provenance & Lipid Guard (G-E1): Rejects solvents, buffers, lipids/detergents
    (``MW > 1,000 Da`` or phospholipid/detergent class), passive carriers (e.g., serum albumin),
    and active-site inversions (zero UniProt ``ACT_SITE`` / M-CSA catalytic residues inside
@@ -68,17 +68,15 @@ import networkx as nx
 import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from evalpipe.hygiene import (  # noqa: E402
+from evalpipe.hygiene import (
     NUCLEIC_ACID_COMPS as HYGIENE_NUCLEIC_ACID_COMPS,
 )
 from evalpipe.hygiene import (
     extract_partner_contacts,
     parse_mmcif_header,
 )
-from evalpipe.manifests import (  # noqa: E402
+from evalpipe.manifests import (
     AA3_TO_1,
     align_sequences_nw,
     compute_sequence_identity,
@@ -87,7 +85,7 @@ from evalpipe.manifests import (  # noqa: E402
     extract_ca_and_sequence,
     load_manifest,
 )
-from evalpipe.models import BenchmarkEntry, TierManifest, format_residue_key  # noqa: E402
+from evalpipe.models import BenchmarkEntry, TierManifest, format_residue_key
 
 BENCH_DIR = REPO_ROOT / "data" / "benchmarks"
 STRUCT_DIR = BENCH_DIR / "structures"
@@ -286,8 +284,6 @@ CORROBORATED_R2_HOLO_ALLOWLIST: dict[str, str] = {
     "9SHM_4PCU_SAM": "4PCU (3.578 A R2) atomic SAM contacts independently corroborated by 1.71 A reg-domain SAM holo 4UUU; apo 9SHM is 2.00 A Cryo-EM R1.",
 }
 
-ALLO_HARD_BLOCKLIST: set[str] = SOLVENT_AND_BUFFERS | LIPIDS_AND_DETERGENTS
-
 
 def rel_str(path: Path, base_dir: Path = REPO_ROOT) -> str:
     """Return POSIX path relative to ``base_dir``."""
@@ -427,21 +423,6 @@ def fetch_rcsb_entry_metadata(pdb_ids: list[str]) -> dict[str, dict[str, Any]]:
             except Exception:
                 continue
     return out
-
-
-def fetch_rcsb_oligomeric_states(pdb_ids: list[str]) -> dict[str, str]:
-    """Query live RCSB GraphQL for biological Assembly 1 oligomeric_state of each PDB."""
-    meta = fetch_rcsb_entry_metadata(pdb_ids)
-    states: dict[str, str] = {}
-    for pid, e in meta.items():
-        asms = e.get("assemblies") or []
-        oligo = "Monomer"
-        if asms:
-            syms = asms[0].get("rcsb_struct_symmetry") or []
-            if syms:
-                oligo = syms[0].get("oligomeric_state") or "Monomer"
-        states[pid] = oligo
-    return states
 
 
 def fetch_uniprot_inherited_superfamilies(
@@ -1392,60 +1373,6 @@ def check_apo_loop_and_sidechain_completeness(
         "flanking_loops_5A": flanking_loops,
         "stubbed_sidechains": stubbed,
     }
-
-
-def check_assembly_fidelity(
-    pdb_meta: dict[str, Any],
-    apo_atoms: dict[str, dict[str, np.ndarray]],
-    apo_chains: list[str],
-    target_uniprot: str,
-    *,
-    holo_chain_len: int | None = None,
-    holo_is_interchain: bool = False,
-    max_assembly_residues: int = MAX_ASSEMBLY_RESIDUES,
-) -> tuple[bool, str]:
-    """Bug 5 fix (G-E5): Reject chaperones, low target-fraction complexes, and broken fragments."""
-    total_res = len(apo_atoms)
-    if total_res == 0:
-        return False, "G-E5_EMPTY_APO"
-    if total_res > max_assembly_residues:
-        return False, f"G-E5_SIZE({total_res}>{max_assembly_residues})"
-
-    # Check polymer entity descriptions for exogenous chaperones & verify target UniProt dominance
-    target_base_chains: set[str] = set()
-    for pe in pdb_meta.get("polymer_entities") or []:
-        desc = str((pe.get("rcsb_polymer_entity") or {}).get("pdbx_description") or "")
-        ids = pe.get("rcsb_polymer_entity_container_identifiers") or {}
-        u_ids = set(ids.get("uniprot_ids") or [])
-        ch_ids = set(ids.get("auth_asym_ids") or [])
-        poly_type = str((pe.get("entity_poly") or {}).get("type") or "").lower()
-        # Check only protein chains actually present in apo_chains
-        used_base_chains = {c.split("-", 1)[0] for c in apo_chains}
-        if not (ch_ids & used_base_chains):
-            continue
-        if "polypeptide" in poly_type and CHAPERONE_ENTITY_RE.search(desc):
-            return False, f"G-E5_CHAPERONE({desc[:50]})"
-        if target_uniprot in u_ids:
-            target_base_chains.update(ch_ids & used_base_chains)
-
-    # Check target fraction & fragment uniformity across target chains
-    chain_lens = {ch: sum(1 for k in apo_atoms if k.split(":", 1)[0] == ch) for ch in apo_chains}
-    if target_base_chains:
-        target_chains = [ch for ch in apo_chains if ch.split("-", 1)[0] in target_base_chains]
-        target_res = sum(chain_lens.get(ch, 0) for ch in target_chains)
-        if target_res / float(total_res) < 0.50:
-            return False, f"G-E5_LOW_TARGET_FRAC({target_res}/{total_res})"
-        t_lens = [chain_lens[ch] for ch in target_chains if chain_lens.get(ch, 0) > 0]
-        if t_lens:
-            if min(t_lens) / float(max(t_lens)) < 0.70:
-                return False, f"G-E5_FRAGMENT_CHAIN({min(t_lens)}/{max(t_lens)})"
-            if holo_chain_len is not None and holo_chain_len > 0 and min(t_lens) / float(holo_chain_len) < 0.60:
-                return False, f"G-E5_TRUNCATED_VS_HOLO({min(t_lens)}/{holo_chain_len})"
-
-    if holo_is_interchain and len(apo_chains) < 2:
-        return False, "G-E5_BROKEN_INTERCHAIN_MONOMER"
-
-    return True, "OK"
 
 
 def check_ligand_purity(
@@ -2989,7 +2916,7 @@ def _check_holo_catalytic_ligand_in_ortho(
     return False
 
 
-def _enforce_candidate_v11_gates(
+def _enforce_candidate_gates(
     cand: dict[str, Any],
     apo_path: Path,
     *,
@@ -3185,7 +3112,7 @@ def _enforce_candidate_v11_gates(
     return True, "OK"
 
 
-def build_v1_manifests(
+def build_manifests(
     *,
     candidate_pool_path: Path,
     rigid_negatives_paths: list[Path],
@@ -3193,7 +3120,7 @@ def build_v1_manifests(
     struct_dir: Path = STRUCT_DIR,
     cif_search_dirs: tuple[Path, ...] = (),
     asd_holo_index_path: Path | None = None,
-    max_rigid_negatives: int = 17,
+    max_rigid_negatives: int = 14,
     max_workers: int = 8,
     allow_download: bool = True,
     skip_rcsb_myosin_check: bool = False,
@@ -3202,7 +3129,7 @@ def build_v1_manifests(
     min_pooled_primary: int = 50,
     min_cryptic_per_split: int = 8,
 ) -> dict[str, TierManifest]:
-    """Run the complete v1.1 8-Gate hourglass manifest builder, weighted MIS deduplication, and SHA-256 lock.
+    """Run the complete v1.2 8-Gate hourglass manifest builder, weighted MIS deduplication, and SHA-256 lock.
 
     Holdout Privacy: NEVER prints individual ``tier2_holdout`` or ``tier3_challenge`` target IDs
     to stdout/stderr — reports ONLY aggregate counts, stratum balances, and leakage summaries.
@@ -3211,7 +3138,7 @@ def build_v1_manifests(
     output_dir.mkdir(parents=True, exist_ok=True)
     struct_dir.mkdir(parents=True, exist_ok=True)
 
-    # Step 1: Tier 3 Challenge Manifest (7 entries — retained verbatim by default in v1.1!)
+    # Step 1: Tier 3 Challenge Manifest (7 entries — retained verbatim by default)
     existing_t3_path = BENCH_DIR / "tier3_challenge.json"
     existing_t3_raw: str | None = None
     myosin_rcsb: dict[str, Any] = {}
@@ -3321,7 +3248,7 @@ def build_v1_manifests(
             search_dirs=cif_search_dirs,
             allow_download=allow_download,
         )
-        ok_gate, reason = _enforce_candidate_v11_gates(
+        ok_gate, reason = _enforce_candidate_gates(
             cand,
             apo_path,
             holo_path=holo_path,
@@ -3710,8 +3637,8 @@ def build_v1_manifests(
     audit = parallel_audit_cross_tier_leakage(
         manifests, max_seq_id=0.30, max_tm_score=0.50, base_dir=REPO_ROOT, max_workers=max_workers
     )
-    # Redact holdout/tier3 target IDs from max_seq_id_pair / max_tm_score_pair in leakage_audit.json?
-    # Keep audit schema compatible with evalpipe.manifests.audit_cross_tier_leakage!
+    audit["max_seq_id_pair"] = _redact_holdout_pair(audit.get("max_seq_id_pair"))
+    audit["max_tm_score_pair"] = _redact_holdout_pair(audit.get("max_tm_score_pair"))
     if myosin_rcsb:
         audit["rcsb_tier3_myosin_verification"] = myosin_rcsb
     (output_dir / "leakage_audit.json").write_text(json.dumps(audit, indent=2) + "\n", encoding="utf-8")
@@ -4264,10 +4191,10 @@ def lock_v12_plan(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parse CLI arguments for the v1.1/v1.2 8-Gate + 5-Root-Cause-Gate manifest builder."""
+    """Parse CLI arguments for the v1.2 8-Gate + 5-Root-Cause-Gate manifest builder."""
     parser = argparse.ArgumentParser(
         description=(
-            "Build, leakage-audit, and SHA-256 lock the v1.1/v1.2 benchmark manifests "
+            "Build, leakage-audit, and SHA-256 lock the v1.2 benchmark manifests "
             "(tier1_dev, tier2_holdout, tier3_challenge, aux_rigid_negatives)."
         )
     )
@@ -4332,8 +4259,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--max-rigid-negatives",
         type=int,
-        default=17,
-        help="Maximum number of superfamily-unique rigid negatives to retain (default: 17).",
+        default=14,
+        help="Maximum number of superfamily-unique rigid negatives to retain (default: 14).",
     )
     parser.add_argument(
         "--workers",
@@ -4421,7 +4348,7 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    build_v1_manifests(
+    build_manifests(
         candidate_pool_path=args.candidate_pool.resolve(),
         rigid_negatives_paths=[p.resolve() for p in args.rigid_negatives],
         output_dir=out_dir,

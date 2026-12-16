@@ -1,9 +1,10 @@
-"""Tests for evalpipe.models and evalpipe.hygiene deterministic structural preprocessing & guardrails."""
+"""Tests for evalpipe.hygiene deterministic structural preprocessing, degradation, and guardrails."""
 
 from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -11,31 +12,27 @@ from scipy.spatial.transform import Rotation
 
 from evalpipe.hygiene import (
     CleanedStructure,
+    _build_backbone_mask,
     align_to_canonical_sequence,
     build_structural_graph,
+    classify_resolution_tier,
     compute_preprocessing_covariates,
     compute_rsasa,
+    degrade_structure_to_r2,
+    degrade_structure_to_r3,
+    downgrade_structure_to_r2_synthetic,
     downgrade_structure_to_r3_synthetic,
     extract_partner_contacts,
     load_alphafold_plddt,
     load_and_clean_structure,
+    load_and_clean_structure_with_atoms,
     parse_mmcif_atoms,
 )
-from evalpipe.manifests import (
-    align_sequences_nw,
-    compute_sequence_identity,
-    compute_tm_score,
-    extract_ca_and_sequence,
-)
-from evalpipe.models import ResidueInfo, ResolutionTier, format_residue_key
-
-ROOT_DIR = Path(__file__).resolve().parents[2]
-STRUCT_DIR = ROOT_DIR / "data" / "structures"
-BENCH_STRUCT_DIR = ROOT_DIR / "data" / "benchmarks" / "structures"
-AF_DIR = STRUCT_DIR / "alphafold"
+from evalpipe.manifests import load_manifest
+from evalpipe.models import ResidueInfo, ResolutionTier
 
 
-def _assert_finite_structure_and_graph(struct, graph) -> None:
+def _assert_finite_structure_and_graph(struct: CleanedStructure, graph: Any) -> None:
     assert np.all(np.isfinite(struct.ca_coords))
     assert np.all(np.isfinite(struct.cb_coords))
     assert np.all(np.isfinite(struct.rsasa_array))
@@ -49,8 +46,8 @@ def _assert_finite_structure_and_graph(struct, graph) -> None:
 
 
 @pytest.mark.requires_structures
-def test_real_4obe_r1_xray_and_gdp_contacts() -> None:
-    cif = STRUCT_DIR / "pdb_00004obe.cif"
+def test_real_4obe_r1_xray_and_gdp_contacts(repo_paths: dict[str, Path]) -> None:
+    cif = repo_paths["struct_dir"] / "pdb_00004obe.cif"
     s = load_and_clean_structure(cif, chains=["B"])
     g = build_structural_graph(s, beta=0.5)
 
@@ -67,7 +64,6 @@ def test_real_4obe_r1_xray_and_gdp_contacts() -> None:
     assert g.edge_class_counts["hydrophobic"] > 0
     _assert_finite_structure_and_graph(s, g)
 
-    # GDP contacts
     gdp = extract_partner_contacts(cif, protein_chains=["B"], ligand_comps=["GDP"], cutoff=4.5)
     assert len(gdp["residue_keys"]) >= 15
     assert "B:12" in gdp["residue_keys"]
@@ -75,17 +71,15 @@ def test_real_4obe_r1_xray_and_gdp_contacts() -> None:
     assert gdp["partner_centroid"] is not None
     assert gdp["partner_coords"].shape[1] == 3
 
-    # Burial-safe surface filter retains 100% of KRAS Switch-II distal pocket
     sw2 = [f"B:{r}" for r in (58, 59, 60, 61, 62, 63, 68, 69, 72, 95, 96, 99, 100, 103)]
     p90 = float(np.percentile(s.ca_neighbors_10a_array, 90))
     surf_mask = (s.rsasa_array >= 0.05) | (s.ca_neighbors_10a_array <= p90)
-    retained = sum(bool(surf_mask[s.key_to_idx[k]]) for k in sw2)
-    assert retained == len(sw2)
+    assert sum(bool(surf_mask[s.key_to_idx[k]]) for k in sw2) == len(sw2)
 
 
 @pytest.mark.requires_structures
-def test_real_1opl_r1_xray_and_myristoyl_retention() -> None:
-    cif = STRUCT_DIR / "pdb_00001opl.cif"
+def test_real_1opl_r1_xray_and_myristoyl_retention(repo_paths: dict[str, Path]) -> None:
+    cif = repo_paths["struct_dir"] / "pdb_00001opl.cif"
     s = load_and_clean_structure(cif, chains=["A"])
     g = build_structural_graph(s, beta=0.5)
 
@@ -98,7 +92,6 @@ def test_real_1opl_r1_xray_and_myristoyl_retention() -> None:
     assert g.heavy_atom_edge_count > 500
     _assert_finite_structure_and_graph(s, g)
 
-    # Burial-safe surface filter retains >= 90% of BCR-ABL1 Myristoyl pocket
     myr = [
         f"A:{r}"
         for r in (
@@ -113,8 +106,8 @@ def test_real_1opl_r1_xray_and_myristoyl_retention() -> None:
 
 
 @pytest.mark.requires_structures
-def test_real_5tby_r3_guardrail_blocks_heavy_atoms_and_fake_bfactors() -> None:
-    cif = STRUCT_DIR / "pdb_00005tby.cif"
+def test_real_5tby_r3_guardrail_blocks_heavy_atoms_and_fake_bfactors(repo_paths: dict[str, Path]) -> None:
+    cif = repo_paths["struct_dir"] / "pdb_00005tby.cif"
     s = load_and_clean_structure(cif, chains=["A"], max_seq=780)
     g = build_structural_graph(s, beta=0.5)
 
@@ -136,8 +129,8 @@ def test_real_5tby_r3_guardrail_blocks_heavy_atoms_and_fake_bfactors() -> None:
 
 
 @pytest.mark.requires_structures
-def test_real_6c1h_r2_guardrail_cg_cbeta_and_bfactor_ban() -> None:
-    cif = STRUCT_DIR / "pdb_00006c1h.cif"
+def test_real_6c1h_r2_guardrail_cg_cbeta_and_bfactor_ban(repo_paths: dict[str, Path]) -> None:
+    cif = repo_paths["struct_dir"] / "pdb_00006c1h.cif"
     s = load_and_clean_structure(cif, chains=["A"])
     g = build_structural_graph(s, beta=0.5)
 
@@ -154,9 +147,8 @@ def test_real_6c1h_r2_guardrail_cg_cbeta_and_bfactor_ban() -> None:
 
 
 @pytest.mark.requires_structures
-def test_real_9gz2_r1_cryoem_disables_bfactors() -> None:
-    """High-resolution cryo-EM structure (9GZ2) runs at R1 geometry while disabling B-factors."""
-    cif = BENCH_STRUCT_DIR / "pdb_00009gz2.cif"
+def test_real_9gz2_r1_cryoem_disables_bfactors(repo_paths: dict[str, Path]) -> None:
+    cif = repo_paths["bench_struct_dir"] / "pdb_00009gz2.cif"
     s = load_and_clean_structure(cif, chains=["A"])
     g = build_structural_graph(s, beta=1.0)
 
@@ -169,8 +161,8 @@ def test_real_9gz2_r1_cryoem_disables_bfactors() -> None:
 
 
 @pytest.mark.requires_structures
-def test_real_1nkp_dna_contacts_stripping_and_sifts_mapping() -> None:
-    cif = STRUCT_DIR / "pdb_00001nkp.cif"
+def test_real_1nkp_dna_contacts_stripping_and_sifts_mapping(repo_paths: dict[str, Path]) -> None:
+    cif = repo_paths["struct_dir"] / "pdb_00001nkp.cif"
     s = load_and_clean_structure(cif, chains=["A", "B"])
     g = build_structural_graph(s, beta=0.5)
 
@@ -182,7 +174,6 @@ def test_real_1nkp_dna_contacts_stripping_and_sifts_mapping() -> None:
         assert nt in s.stripped_het_counts
     _assert_finite_structure_and_graph(s, g)
 
-    # SIFTS canonical mapping for shifted numbering
     res_a900 = s.residues[s.key_to_idx["A:900"]]
     assert res_a900.uniprot_id == "P01106"
     assert res_a900.canonical_seq_id == 353
@@ -190,7 +181,6 @@ def test_real_1nkp_dna_contacts_stripping_and_sifts_mapping() -> None:
     assert res_b202.uniprot_id == "P61244"
     assert res_b202.canonical_seq_id == 23
 
-    # Pre-stripping DNA contacts on chains F-J
     dna = extract_partner_contacts(
         cif,
         protein_chains=["A", "B"],
@@ -245,19 +235,15 @@ ATOM C  CA . ALA A 100 ? 50.0 50.0 50.0 1.00 35.0 2
     assert s.pdb_id == "9TST"
     assert [r.key for r in s.residues] == ["A:100", "A:100A", "A:101"]
     assert [r.comp for r in s.residues] == ["ALA", "VAL", "MET"]
-    # altLoc A (x=5.3) chosen over altLoc B (x=9.9); model 2 ignored; H ignored
     assert s.residues[1].ca_xyz == pytest.approx((5.3, 0.0, 0.0))
     assert "HOH" in s.stripped_het_counts
-    # Backbone connects A:100 -> A:100A -> A:101
     assert bool(g.backbone_mask[0, 1]) is True
     assert bool(g.backbone_mask[1, 2]) is True
-    # Cryo-EM at 2.90 A is Tier R1, but B-factor is HARD-BANNED!
     assert s.resolution_tier == ResolutionTier.R1
     assert s.b_factor_valid is False
     assert np.all(s.z_b_array == 0.0)
     _assert_finite_structure_and_graph(s, g)
 
-    # Needleman-Wunsch fallback when _struct_ref_seq is absent
     nw_map = align_to_canonical_sequence(cif_file, s.residues, canonical_sequences={"A": "GGAVMGG"})
     assert nw_map["A:100"][1] == 3
     assert nw_map["A:100A"][1] == 4
@@ -265,13 +251,13 @@ ATOM C  CA . ALA A 100 ? 50.0 50.0 50.0 1.00 35.0 2
 
 
 @pytest.mark.requires_structures
-def test_alphafold_plddt_and_determinism() -> None:
-    plddt_kras = load_alphafold_plddt("P01116", alphafold_dir=AF_DIR)
+def test_alphafold_plddt_and_determinism(repo_paths: dict[str, Path]) -> None:
+    plddt_kras = load_alphafold_plddt("P01116", alphafold_dir=repo_paths["af_dir"])
     assert len(plddt_kras) == 189
     assert 0.0 <= plddt_kras[1] <= 100.0
     assert plddt_kras[12] > 90.0
 
-    cif = STRUCT_DIR / "pdb_00004obe.cif"
+    cif = repo_paths["struct_dir"] / "pdb_00004obe.cif"
     s1 = load_and_clean_structure(cif, chains=["B"])
     s2 = load_and_clean_structure(cif, chains=["B"])
     g1 = build_structural_graph(s1, beta=0.5)
@@ -282,60 +268,39 @@ def test_alphafold_plddt_and_determinism() -> None:
     assert np.array_equal(s1.z_b_array, s2.z_b_array)
     assert np.array_equal(g1.eps_matrix, g2.eps_matrix)
     assert np.array_equal(g1.weight_matrix, g2.weight_matrix)
-    assert format_residue_key("A", 100, "A") == "A:100A"
-    assert format_residue_key("B", 61, "?") == "B:61"
+
+
+def test_alphafold_plddt_version_agnostic_glob_picks_latest_version(tmp_path: Path) -> None:
+    """load_alphafold_plddt resolves any AF-*-F1-model_vN.cif and prefers the highest version."""
+    base_cif = """data_AF
+loop_
+_atom_site.group_PDB
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.auth_comp_id
+_atom_site.auth_asym_id
+_atom_site.auth_seq_id
+_atom_site.pdbx_PDB_ins_code
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.pdbx_PDB_model_num
+ATOM C CA . ALA A 1 ? 0.0 0.0 0.0 1.00 {b1:.2f} 1
+ATOM C CA . GLY A 2 ? 3.8 0.0 0.0 1.00 {b2:.2f} 1
+"""
+    (tmp_path / "AF-Q99999-F1-model_v4.cif").write_text(base_cif.format(b1=70.0, b2=75.0), encoding="utf-8")
+    (tmp_path / "AF-Q99999-F1-model_v10.cif").write_text(base_cif.format(b1=92.5, b2=88.0), encoding="utf-8")
+    plddt = load_alphafold_plddt("Q99999", alphafold_dir=tmp_path)
+    assert plddt == {1: pytest.approx(92.5), 2: pytest.approx(88.0)}
 
 
 @pytest.mark.requires_structures
-def test_f02_tm_score_asymmetric_fold_and_1s1m_4obe() -> None:
-    """Permanent regression lock for F-02: multi-length dense fragment seeding + L_min DP + 12 iters."""
-    # Synthetic length-asymmetric fold homology: 120-aa 3D fold embedded in 650-aa multidomain chain
-    t = np.linspace(0.0, 12.0 * np.pi, 120)
-    small_fold = np.column_stack(
-        [
-            8.0 * np.cos(t) + 0.15 * t,
-            8.0 * np.sin(t) + 2.5 * np.sin(0.25 * t),
-            1.6 * t + 3.0 * np.cos(0.3 * t),
-        ]
-    )
-    rng = np.random.default_rng(7)
-    n_flank_l, n_flank_r = 310, 220
-    flank_l = np.cumsum(rng.normal(0.0, 2.2, size=(n_flank_l, 3)), axis=0) - np.array([120.0, 80.0, 60.0])
-    flank_r = np.cumsum(rng.normal(0.0, 2.2, size=(n_flank_r, 3)), axis=0) + np.array([140.0, 90.0, 110.0])
-    rot = Rotation.random(random_state=17).as_matrix()
-    shift = np.array([25.0, -40.0, 18.5])
-    embedded = small_fold @ rot.T + shift
-    big_multidomain = np.vstack([flank_l, embedded, flank_r])
-
-    tm_big_small = compute_tm_score(big_multidomain, small_fold)
-    tm_small_big = compute_tm_score(small_fold, big_multidomain)
-    assert tm_big_small >= 0.90
-    assert tm_small_big >= 0.90
-
-    # SE(3) invariance <= 1e-12
-    rot2 = Rotation.random(random_state=99).as_matrix()
-    tm_se3 = compute_tm_score(big_multidomain @ rot2.T + np.array([-11.0, 7.5, 33.2]), small_fold)
-    assert abs(tm_big_small - tm_se3) <= 1e-12
-
-    # Real cross-tier leakage pair: 1S1M (1070 aa) vs 4OBE (170 aa)
-    cif_1s1m = next(
-        (p for p in (BENCH_STRUCT_DIR / "pdb_00001s1m.cif", STRUCT_DIR / "pdb_00001s1m.cif") if p.exists()),
-        None,
-    )
-    cif_4obe = STRUCT_DIR / "pdb_00004obe.cif"
-    if cif_1s1m is not None and cif_4obe.exists():
-        c_1s1m, s_1s1m, _ = extract_ca_and_sequence(cif_1s1m, ["A", "B"])
-        c_4obe, s_4obe, _ = extract_ca_and_sequence(cif_4obe, ["B"])
-        tm_real = compute_tm_score(c_1s1m, c_4obe, seq_a=s_1s1m, seq_b=s_4obe)
-        assert tm_real >= 0.58
-        tm_real_rot = compute_tm_score(c_1s1m @ rot2.T + shift, c_4obe, seq_a=s_1s1m, seq_b=s_4obe)
-        assert abs(tm_real - tm_real_rot) <= 1e-12
-
-
-@pytest.mark.requires_structures
-def test_f07_tier_r3_covalent_hierarchy_and_eps_consistency() -> None:
-    """Permanent regression lock for F-07: R3 w = exp(-beta * eps) with strict backbone > noncovalent."""
-    cif = STRUCT_DIR / "pdb_00005tby.cif"
+def test_tier_r3_covalent_hierarchy_and_eps_consistency(repo_paths: dict[str, Path]) -> None:
+    """Tier R3 obeys w = exp(-beta * eps) with strict backbone > noncovalent ordering."""
+    cif = repo_paths["struct_dir"] / "pdb_00005tby.cif"
     s = load_and_clean_structure(cif, chains=["A"], max_seq=780)
     assert s.resolution_tier == ResolutionTier.R3
     assert s.b_factor_valid is False
@@ -356,8 +321,8 @@ def test_f07_tier_r3_covalent_hierarchy_and_eps_consistency() -> None:
         assert np.all(g.eps_matrix[~active] == 0.0)
 
 
-def test_f10_altloc_highest_occupancy_beats_label_a(tmp_path: Path) -> None:
-    """Permanent regression lock for F-10: altLoc='B' (occ=0.65) beats 'A' (occ=0.35), deterministic tie-break."""
+def test_altloc_highest_occupancy_beats_label_a(tmp_path: Path) -> None:
+    """altLoc with highest occupancy wins over label 'A', with deterministic alphabetical tie-breaking."""
     cif_text = """data_9ALT
 _entry.id 9ALT
 _exptl.method 'X-RAY DIFFRACTION'
@@ -392,16 +357,12 @@ ATOM C CA B SER A 4 ? 20.0 0.0 0.0 0.40 26.0 1
 
     atoms = parse_mmcif_atoms(cif_file)
     by_res_atom = {(a["asym"], a["seq"], a["atom"]): a for a in atoms}
-    # B (occ=0.65) beats A (occ=0.35)
     assert by_res_atom[("A", 1, "CA")]["alt"] == "B"
     assert by_res_atom[("A", 1, "CA")]["xyz"] == pytest.approx((9.5, 0.0, 0.0))
-    # B-only atom retained
     assert ("A", 1, "CB") in by_res_atom
     assert ("A", 4, "CA") in by_res_atom
-    # Tied occupancy: A beats B alphabetically
     assert by_res_atom[("A", 2, "CA")]["alt"] == "A"
     assert by_res_atom[("A", 2, "CA")]["xyz"] == pytest.approx((12.8, 0.0, 0.0))
-    # Tied occupancy: '.' beats A
     assert by_res_atom[("A", 3, "CA")]["alt"] == "."
     assert by_res_atom[("A", 3, "CA")]["xyz"] == pytest.approx((16.5, 0.0, 0.0))
 
@@ -411,9 +372,9 @@ ATOM C CA B SER A 4 ? 20.0 0.0 0.0 0.40 26.0 1
 
 
 @pytest.mark.requires_structures
-def test_f13_rsasa_300pt_rotation_variance() -> None:
-    """Permanent regression lock for F-13: 300-point Fibonacci sphere keeps SO(3) rotation delta < 0.035."""
-    cif = STRUCT_DIR / "pdb_00004obe.cif"
+def test_rsasa_300pt_rotation_variance(repo_paths: dict[str, Path]) -> None:
+    """300-point Fibonacci sphere Shrake-Rupley keeps SO(3) rotation delta < 0.035."""
+    cif = repo_paths["struct_dir"] / "pdb_00004obe.cif"
     s = load_and_clean_structure(cif, chains=["B"])
     comps = [r.comp for r in s.residues]
     base_rsasa = compute_rsasa(comps, s.heavy_atoms_by_idx)
@@ -428,28 +389,8 @@ def test_f13_rsasa_300pt_rotation_variance() -> None:
     assert max_delta < 0.035
 
 
-def test_f17_nw_iy_ix_symmetry() -> None:
-    """Permanent regression lock for F-17: symmetric Ix <-> Iy gap transitions in align_sequences_nw."""
-    pairs_ab, matches_ab = align_sequences_nw(
-        "AAAAACCCCC", "DDDDDAAAAA", match_score=2, mismatch_score=-2, gap_open=-1, gap_extend=-1
-    )
-    pairs_ba, matches_ba = align_sequences_nw(
-        "DDDDDAAAAA", "AAAAACCCCC", match_score=2, mismatch_score=-2, gap_open=-1, gap_extend=-1
-    )
-    assert matches_ab == matches_ba == 5
-    assert len(pairs_ab) == len(pairs_ba) == 5
-
-    # Pure gap-to-gap switch symmetry
-    _, m1 = align_sequences_nw("CC", "GG", match_score=2, mismatch_score=-10, gap_open=-1, gap_extend=-1)
-    _, m2 = align_sequences_nw("GG", "CC", match_score=2, mismatch_score=-10, gap_open=-1, gap_extend=-1)
-    assert m1 == m2 == 0
-    assert compute_sequence_identity("AAAAACCCCC", "DDDDDAAAAA") == compute_sequence_identity(
-        "DDDDDAAAAA", "AAAAACCCCC"
-    )
-
-
-def test_preprocessing_covariates_and_synthetic_r1_to_r3(tmp_path: Path) -> None:
-    """Pure unit test for Protocol v3.4 compute_preprocessing_covariates and downgrade_structure_to_r3_synthetic."""
+def test_preprocessing_covariates_single_pass_load_and_synthetic_r3(tmp_path: Path) -> None:
+    """load_and_clean_structure_with_atoms, declarative truncation detection, and synthetic R1->R3 degradation."""
     cif_content = """data_SYNTH
 _entry.id SYNTH
 _exptl.method 'X-RAY DIFFRACTION'
@@ -490,17 +431,19 @@ HETATM O O HOH A 301 ? . 1.0 1 18.8 2.0 0.0 30.0
     cif_file = tmp_path / "synth_r1.cif"
     cif_file.write_text(cif_content, encoding="utf-8")
 
-    s = load_and_clean_structure(cif_file, chains=["A"])
+    s, raw_atoms = load_and_clean_structure_with_atoms(cif_file, chains=["A"])
     assert s.resolution_tier == ResolutionTier.R1
     assert s.b_factor_valid is True
+    assert len(raw_atoms) > 0
 
     cov = compute_preprocessing_covariates(
         s,
         cif_file,
         allosteric_keys=["A:6", "A:7"],
         orthosteric_keys=["A:1", "A:2"],
-        entry_notes="monomer chain A",
+        entry_notes="monomer chain A; truncated residues 1-500",
         homolog_cluster="P00001",
+        raw_atoms=raw_atoms,
     )
     assert cov["assembly_truncated"] is True
     assert cov["stripped_metals"] == ["MG"]
@@ -515,10 +458,15 @@ HETATM O O HOH A 301 ? . 1.0 1 18.8 2.0 0.0 30.0
     assert cov["homolog_cluster"] == "P00001"
     assert cov["resolution_tier"] == "R1"
 
+    r3_only = degrade_structure_to_r3(s)
     r3_s, r3_g = downgrade_structure_to_r3_synthetic(s, beta=0.5)
+    assert r3_only.resolution_tier == ResolutionTier.R3
+    assert r3_only.cif_path == "<in-memory-r3>"
+    assert np.all(r3_only.rsasa_array == 0.0)
     assert r3_s.resolution_tier == ResolutionTier.R3
     assert r3_s.b_factor_valid is False
     assert np.all(r3_s.z_b_array == 0.0)
+    assert np.all(r3_s.rsasa_array == 0.0)
     assert all(len(atoms) == 1 and atoms[0][0] == "CA" for atoms in r3_s.heavy_atoms_by_idx)
     assert r3_g.resolution_tier == ResolutionTier.R3
     assert r3_g.heavy_atom_edge_count == 0
@@ -528,9 +476,9 @@ HETATM O O HOH A 301 ? . 1.0 1 18.8 2.0 0.0 30.0
     assert bb_w.size > 0 and nc_w.size > 0
     assert float(np.min(bb_w)) > float(np.max(nc_w))
 
-def test_fh3_r1_backbone_energy_harmonized_and_no_double_count() -> None:
-    """F-H3: Tier R1 backbone eps is exactly -1.5 (no -0.5 baseline double-count) and beta=0.5."""
-    # Build a small 8-residue R1 structure with backbone spacing 3.8 A and non-covalent contacts.
+
+def test_r1_backbone_energy_harmonized_and_no_double_count() -> None:
+    """Tier R1 backbone eps is exactly -1.5 with default beta=0.5."""
     coords = np.array(
         [
             [0.0, 0.0, 0.0],
@@ -573,7 +521,7 @@ def test_fh3_r1_backbone_energy_harmonized_and_no_double_count() -> None:
         ca_coords=coords,
         cb_coords=coords.copy(),
         rsasa_array=np.full(8, 0.5),
-        ca_neighbors_10a_array=np.full(8, 4.0),
+        ca_neighbors_10a_array=np.full(8, 4, dtype=np.int64),
         z_b_array=np.zeros(8),
         ca_dmat=dmat,
         key_to_idx={r.key: idx for idx, r in enumerate(residues)},
@@ -590,9 +538,8 @@ def test_fh3_r1_backbone_energy_harmonized_and_no_double_count() -> None:
     assert float(np.median(bb_w) / np.median(nc_w)) < 5.0
 
 
-
-def test_fh8_mse_to_met_renames_atom_se_to_sd(tmp_path: Path) -> None:
-    """F-H8: Remapping MSE -> MET renames both element SE->S and atom name SE->SD."""
+def test_mse_to_met_renames_atom_se_to_sd(tmp_path: Path) -> None:
+    """Remapping MSE -> MET renames both element SE->S and atom name SE->SD."""
     cif_text = """data_TESTMSE
 _exptl.method 'X-RAY DIFFRACTION'
 _refine.ls_d_res_high 1.90
@@ -634,16 +581,8 @@ HETATM C CE . MSE A 2 ? 6.8 4.0 0.0 1.00 32.0 1
     assert "SE" not in elements
 
 
-# ---------------------------------------------------------------------------
-# Protocol v3.4 Regression Tests (H-01, H-13, H-21)
-# ---------------------------------------------------------------------------
-
-
-def test_h01_headerless_asm1_fallback_resolution_and_tier_classification(tmp_path: Path) -> None:
-    """H-01: Headerless _asm1.cif with full sidechains classifies via fallback_resolution_A (or R2 without fallback), never R3."""
-    from evalpipe.hygiene import classify_resolution_tier
-
-    # Direct classify_resolution_tier contract
+def test_headerless_asm1_fallback_resolution_and_tier_classification(tmp_path: Path) -> None:
+    """Headerless _asm1.cif with sidechains classifies via fallback_resolution_A (or R2), never R3."""
     assert classify_resolution_tier(None, "Full-atom biological assembly", 0.92) == ResolutionTier.R2
     assert classify_resolution_tier(None, "Homology model of X", 0.95) == ResolutionTier.R3
     assert classify_resolution_tier(None, "C-alpha only trace", 0.0) == ResolutionTier.R3
@@ -652,7 +591,6 @@ def test_h01_headerless_asm1_fallback_resolution_and_tier_classification(tmp_pat
     assert classify_resolution_tier(3.70, "EM assembly", 0.92) == ResolutionTier.R2
     assert classify_resolution_tier(5.50, "Low-res EM", 0.92) == ResolutionTier.R3
 
-    # Minimal headerless _asm1.cif (no _refine / _em_3d_reconstruction resolution)
     cif_all_atom = """data_1ASM
 _entry.id 1ASM
 _exptl.method 'X-RAY DIFFRACTION'
@@ -688,7 +626,6 @@ ATOM N NZ . LYS A 5 ? 1.5 3.8 0.0 1.00 48.0 1
     asm_path = tmp_path / "pdb_00001asm_asm1.cif"
     asm_path.write_text(cif_all_atom, encoding="utf-8")
 
-    # 1. With fallback_resolution_A=1.78 -> Tier R1, rSASA > 0, heavy-atom edges > 0
     s_r1 = load_and_clean_structure(asm_path, chains=["A"], fallback_resolution_A=1.78)
     g_r1 = build_structural_graph(s_r1, beta=0.5)
     assert s_r1.resolution_tier == ResolutionTier.R1
@@ -696,17 +633,14 @@ ATOM N NZ . LYS A 5 ? 1.5 3.8 0.0 1.00 48.0 1
     assert bool(np.any(s_r1.rsasa_array > 0.0))
     assert g_r1.heavy_atom_edge_count > 0
 
-    # 2. With fallback_resolution_A=3.70 -> Tier R2, rSASA > 0
     s_r2 = load_and_clean_structure(asm_path, chains=["A"], fallback_resolution_A=3.70)
     assert s_r2.resolution_tier == ResolutionTier.R2
     assert bool(np.any(s_r2.rsasa_array > 0.0))
 
-    # 3. Without fallback_resolution_A -> conservative Tier R2 (NOT R3!)
     s_nofb = load_and_clean_structure(asm_path, chains=["A"])
     assert s_nofb.resolution_tier == ResolutionTier.R2
     assert bool(np.any(s_nofb.rsasa_array > 0.0))
 
-    # 4. C-alpha only headerless CIF -> Tier R3 even with fallback_resolution_A=1.78
     cif_ca_only = """data_1CAO
 _entry.id 1CAO
 _exptl.method 'X-RAY DIFFRACTION'
@@ -736,10 +670,8 @@ ATOM C CA . VAL A 2 ? 3.8 0.0 0.0 1.00 25.0 1
     assert np.all(s_ca.rsasa_array == 0.0)
 
 
-def test_h13_backbone_mask_enforces_ca_dist_le_4p5() -> None:
-    """H-13: _build_backbone_mask rejects consecutive auth_seq_id with Cα-Cα > 4.5 Å chain break."""
-    from evalpipe.hygiene import _build_backbone_mask
-
+def test_backbone_mask_enforces_ca_dist_le_4p5() -> None:
+    """_build_backbone_mask rejects consecutive auth_seq_id pairs separated by > 4.5 A."""
     coords = np.array([[0.0, 0.0, 0.0], [3.8, 0.0, 0.0], [8.69, 0.0, 0.0]], dtype=np.float64)
     dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
     residues = [
@@ -756,15 +688,13 @@ def test_h13_backbone_mask_enforces_ca_dist_le_4p5() -> None:
         for i, seq in enumerate((331, 332, 333))
     ]
     bb = _build_backbone_mask(residues, ca_dmat=dmat)
-    assert bool(bb[0, 1]) is True  # 3.80 A <= 4.5 A
-    assert bool(bb[1, 2]) is False  # 4.89 A > 4.5 A chain break (e.g. 4AVA A:332-A:333)
-    # Also verify fallback without explicit ca_dmat
-    bb_no_dmat = _build_backbone_mask(residues)
-    assert np.array_equal(bb, bb_no_dmat)
+    assert bool(bb[0, 1]) is True
+    assert bool(bb[1, 2]) is False
+    assert np.array_equal(bb, _build_backbone_mask(residues))
 
 
-def test_h21_synthetic_r3_downgrade_strips_cif_path() -> None:
-    """H-21: downgrade_structure_to_r3_synthetic sets cif_path='<in-memory-r3>' so disk CIF cannot leak."""
+def test_synthetic_r3_downgrade_strips_cif_path() -> None:
+    """downgrade_structure_to_r3_synthetic sets cif_path='<in-memory-r3>' and zeros rSASA."""
     coords = np.array([[0.0, 0.0, 0.0], [3.8, 0.0, 0.0], [7.6, 0.0, 0.0]], dtype=np.float64)
     dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
     residues = [
@@ -804,17 +734,12 @@ def test_h21_synthetic_r3_downgrade_strips_cif_path() -> None:
     r3_s, r3_g = downgrade_structure_to_r3_synthetic(s)
     assert r3_s.cif_path == "<in-memory-r3>"
     assert r3_s.resolution_tier == ResolutionTier.R3
+    assert np.all(r3_s.rsasa_array == 0.0)
     assert r3_g.heavy_atom_edge_count == 0
 
 
-def test_v050_degrade_structure_to_r2_strips_sidechains_beyond_cb() -> None:
-    """Protocol v3.4 (Blind Spot #5): degrade_structure_to_r2 retains backbone+Cbeta, strips beyond Cbeta, and exercises R2 graph."""
-    from evalpipe.hygiene import (
-        build_structural_graph,
-        degrade_structure_to_r2,
-        downgrade_structure_to_r2_synthetic,
-    )
-
+def test_degrade_structure_to_r2_strips_sidechains_beyond_cb() -> None:
+    """degrade_structure_to_r2 retains backbone+CB, strips distal sidechain atoms, and builds R2 graph."""
     coords = np.array(
         [
             [0.0, 0.0, 0.0],
@@ -825,10 +750,10 @@ def test_v050_degrade_structure_to_r2_strips_sidechains_beyond_cb() -> None:
         dtype=np.float64,
     )
     cb_pts = [
-        coords[0] + np.array([0.0, 1.5, 0.0]),  # LYS CB
-        coords[1].copy(),                        # GLY (no CB)
-        coords[2] + np.array([0.0, 1.5, 0.0]),  # ASP CB
-        coords[3] + np.array([0.0, -1.5, 0.0]), # ARG CB
+        coords[0] + np.array([0.0, 1.5, 0.0]),
+        coords[1].copy(),
+        coords[2] + np.array([0.0, 1.5, 0.0]),
+        coords[3] + np.array([0.0, -1.5, 0.0]),
     ]
     comps = ["LYS", "GLY", "ASP", "ARG"]
     heavy_atoms = [
@@ -912,16 +837,14 @@ def test_v050_degrade_structure_to_r2_strips_sidechains_beyond_cb() -> None:
     assert np.all(np.isfinite(r2.rsasa_array))
     assert np.any(r2.rsasa_array > 0.0)
 
-    # Sidechains beyond CB (CG, NZ, OD1, OD2, CZ) must be stripped; backbone + CB retained
     kept_names = [{a[0] for a in atoms} for atoms in r2.heavy_atoms_by_idx]
     assert kept_names[0] == {"N", "CA", "C", "O", "CB"}
-    assert kept_names[1] == {"N", "CA", "C", "O"}  # GLY has no CB
+    assert kept_names[1] == {"N", "CA", "C", "O"}
     assert kept_names[2] == {"N", "CA", "C", "O", "CB"}
     assert kept_names[3] == {"N", "CA", "C", "O", "CB"}
     assert np.allclose(r2.cb_coords[0], cb_pts[0])
-    assert np.allclose(r2.cb_coords[1], coords[1])  # GLY uses CA
+    assert np.allclose(r2.cb_coords[1], coords[1])
 
-    # Verify R2 Cbeta graph branch executes cleanly
     r2_graph = build_structural_graph(r2, beta=0.5)
     assert r2_graph.resolution_tier == ResolutionTier.R2
     assert r2_graph.heavy_atom_edge_count == 0
@@ -933,20 +856,18 @@ def test_v050_degrade_structure_to_r2_strips_sidechains_beyond_cb() -> None:
 
 
 @pytest.mark.requires_structures
-def test_h01_tier1_dev_zero_r3_misclassifications() -> None:
-    """H-01 integration lock: all 25 v1.1 tier1_dev targets (incl. _asm1.cif) classify as R1/R2 (25 R1, 0 R3)."""
-    from evalpipe.manifests import load_manifest
-
-    manifest = load_manifest(ROOT_DIR / "data" / "benchmarks" / "tier1_dev.json")
+def test_tier1_dev_zero_r3_misclassifications(repo_paths: dict[str, Path]) -> None:
+    """All 25 v1.2 tier1_dev targets (including biological assemblies) classify as R1 with non-zero rSASA."""
+    root = repo_paths["root"]
+    manifest = load_manifest(repo_paths["bench_dir"] / "tier1_dev.json")
     tiers: list[ResolutionTier] = []
     for entry in manifest.entries:
         s = load_and_clean_structure(
-            ROOT_DIR / entry.apo_cif_path,
+            root / entry.apo_cif_path,
             chains=entry.apo_chains,
             fallback_resolution_A=entry.apo_resolution_A,
         )
         tiers.append(s.resolution_tier)
         assert bool(np.any(s.rsasa_array > 0.0)), f"{entry.target_id} had zero rSASA!"
     assert tiers.count(ResolutionTier.R3) == 0
-    assert tiers.count(ResolutionTier.R1) + tiers.count(ResolutionTier.R2) == len(manifest.entries)
     assert tiers.count(ResolutionTier.R1) == len(manifest.entries)

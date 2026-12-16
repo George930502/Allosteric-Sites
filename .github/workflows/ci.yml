@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   ci:
     runs-on: ubuntu-latest
@@ -23,8 +30,17 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Sync dependencies
-        run: uv sync --dev
+      - name: Sync locked dependencies
+        run: uv sync --dev --frozen
 
-      - name: Run full CI verification gate (make check-ci)
-        run: make check-ci
+      - name: Lint (ruff)
+        run: uv run ruff check src tests scripts submissions
+
+      - name: Verify locked benchmark manifests
+        run: uv run evalpipe verify-manifests
+
+      - name: Repository hygiene gate
+        run: uv run python scripts/repo_hygiene_check.py
+
+      - name: Run structure-free unit tests
+        run: uv run pytest -v -m "not requires_structures" tests submissions

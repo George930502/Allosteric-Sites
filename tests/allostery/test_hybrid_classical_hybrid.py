@@ -1,102 +1,23 @@
-"""Unit and integration tests for allostery.hybrid.classical_hybrid.
-
-Mirrors ``src/allostery/hybrid/classical_hybrid.py`` 1-to-1, verifying offline
-metadata compliance, parser logic, 1-pocket NaN guards, R3 rejection, sequential
-PDB numbering without insertion-code collisions, and live Layer B (``1BTL`` / ``3CHY``)
-SE(3)+permutation invariance for ``ESSAFPocketSolver`` and ``APOPSolver``.
-"""
+"""Unit and integration tests mirroring ``src/allostery/hybrid/classical_hybrid.py`` 1-to-1."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from allostery._learned_shared import apply_se3_permutation
-from allostery.classical._shared import REPO_ROOT, biophys_python_path
+from allostery._shared import biophys_python_path, write_sequential_cleaned_pdb
 from allostery.hybrid.classical_hybrid import (
     APOPSolver,
     ESSAFPocketSolver,
     parse_apop_payload,
     parse_essa_fpocket_payload,
-    write_sequential_cleaned_pdb,
 )
-from evalpipe.contract import AllostericSolver, SolverOutput
-from evalpipe.hygiene import CleanedStructure, build_structural_graph, load_and_clean_structure
-from evalpipe.models import ResidueInfo, ResolutionTier
-
-
-def _make_synthetic_structure(
-    *,
-    tier: ResolutionTier = ResolutionTier.R1,
-    with_icodes: bool = False,
-) -> CleanedStructure:
-    coords = np.array(
-        [
-            [0.0, 0.0, 0.0],
-            [3.8, 0.0, 0.0],
-            [7.6, 0.2, 0.0],
-            [11.4, 0.0, 0.5],
-            [15.2, 0.3, 0.2],
-        ],
-        dtype=np.float64,
-    )
-    residues: list[ResidueInfo] = []
-    heavy: list[list[tuple[str, str, np.ndarray]]] = []
-    seq_ids = [100, 100, 101, 102, 103] if with_icodes else [1, 2, 3, 4, 5]
-    icodes = ["", "A", "", "", ""] if with_icodes else ["", "", "", "", ""]
-    for i in range(len(coords)):
-        pt = coords[i]
-        ch = "A" if i < 3 else "A-2"
-        key = f"{ch}:{seq_ids[i]}{icodes[i]}"
-        residues.append(
-            ResidueInfo(
-                key=key,
-                chain=ch,
-                auth_seq_id=seq_ids[i],
-                ins_code=icodes[i],
-                comp="ALA",
-                ca_xyz=(float(pt[0]), float(pt[1]), float(pt[2])),
-                cb_or_centroid_xyz=(float(pt[0]), float(pt[1]), float(pt[2])),
-                rsasa=0.5,
-                ca_neighbors_10a=4,
-            )
-        )
-        if tier == ResolutionTier.R3:
-            heavy.append([("CA", "C", pt)])
-        else:
-            heavy.append(
-                [
-                    ("N", "N", pt + np.array([-0.5, 0.0, 0.0])),
-                    ("CA", "C", pt),
-                    ("C", "C", pt + np.array([0.5, 0.0, 0.0])),
-                    ("O", "O", pt + np.array([0.5, 0.5, 0.0])),
-                    ("CB", "C", pt + np.array([0.0, 0.8, 0.0])),
-                ]
-            )
-    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
-    return CleanedStructure(
-        pdb_id="SYN_HCC",
-        cif_path="syn_hcc.cif",
-        chains=["A", "A-2"],
-        method="X-RAY DIFFRACTION",
-        resolution_A=2.0 if tier != ResolutionTier.R3 else None,
-        title="Synthetic H-CC",
-        resolution_tier=tier,
-        b_factor_valid=tier == ResolutionTier.R1,
-        b_factor_reason="synthetic",
-        stripped_het_counts={},
-        residues=residues,
-        ca_coords=coords,
-        cb_coords=coords.copy(),
-        rsasa_array=np.full(len(coords), 0.5, dtype=np.float64),
-        ca_neighbors_10a_array=np.full(len(coords), 4, dtype=np.int64),
-        z_b_array=np.zeros(len(coords), dtype=np.float64),
-        ca_dmat=dmat,
-        key_to_idx={r.key: i for i, r in enumerate(residues)},
-        heavy_atoms_by_idx=heavy,
-    )
+from allostery.interface import AllostericSolver, SolverOutput
+from evalpipe.hygiene import CleanedStructure, GraphBundle
+from evalpipe.models import ResolutionTier
 
 
 def test_hcc_solvers_metadata_and_contract() -> None:
@@ -121,32 +42,36 @@ def test_hcc_solvers_metadata_and_contract() -> None:
     assert "Kumar, Kaynak, Dorman, Doruker & Jernigan (2023)" in apop.metadata.hyperparameters["citation"]
     assert "10.1093/bioinformatics/btad275" in apop.metadata.hyperparameters["citation"]
 
-    # Verify M1-D3 upstream bug disclosure on APOP
-    disclosures = apop.metadata.hyperparameters["m1_d3_upstream_disclosures"]
+    disclosures = apop.metadata.hyperparameters["upstream_disclosures"]
+    assert all("m1_d3" not in k for k in apop.metadata.hyperparameters)
     assert "allostery_py_170_197" in disclosures
     assert "allostery_py_219_227" in disclosures
     assert "allostery_py_220_225" in disclosures
 
 
-def test_hcc_solvers_reject_r3() -> None:
-    r3 = _make_synthetic_structure(tier=ResolutionTier.R3)
-    graph = build_structural_graph(r3)
+def test_hcc_solvers_reject_r3(
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+) -> None:
+    r3, graph = make_synthetic_structure(n_residues=5, tier=ResolutionTier.R3, multichain=True)
     for solver in (ESSAFPocketSolver(), APOPSolver()):
         with pytest.raises(RuntimeError, match=r"Tier R3|R1/R2|heavy"):
             solver.solve(r3, graph, [])
 
 
-def test_sequential_pdb_and_offline_parsers(tmp_path: Path) -> None:
-    struct = _make_synthetic_structure(tier=ResolutionTier.R1, with_icodes=True)
+def test_sequential_pdb_and_offline_parsers(
+    tmp_path: Path,
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+) -> None:
+    struct, _ = make_synthetic_structure(
+        n_residues=5, tier=ResolutionTier.R1, multichain=True, with_icodes=True
+    )
     pdb_path = tmp_path / "seq.pdb"
     rmap = write_sequential_cleaned_pdb(struct, pdb_path)
     assert len(rmap) == len(struct.residues)
-    # All (pdb_chain, resseq) pairs must be unique with empty icode
     pairs = [(r["pdb_chain"], r["resseq"]) for r in rmap]
     assert len(set(pairs)) == len(rmap)
     assert all(r["icode"] == "" for r in rmap)
 
-    # ESSA+FPocket parser: preserves ESSA_max ranking, shifts negative ESSA > 0, handles 1-pocket NaN
     essa_payload = {
         "n_pockets": 2,
         "ranked_pockets": [
@@ -173,7 +98,6 @@ def test_sequential_pdb_and_offline_parsers(tmp_path: Path) -> None:
     assert s_essa[rmap[0]["idx"]] > s_essa[rmap[3]["idx"]] > 0.0
     assert s_essa[rmap[2]["idx"]] == 0.0
 
-    # APOP parser: shifts negative z-score averages > 0, preserves ranking, handles 1-pocket 0.0
     apop_payload = {
         "n_pockets": 2,
         "pockets": [
@@ -196,22 +120,20 @@ def test_sequential_pdb_and_offline_parsers(tmp_path: Path) -> None:
     assert s_apop[rmap[1]["idx"]] > s_apop[rmap[4]["idx"]] > 0.0
     assert s_apop[rmap[2]["idx"]] == 0.0
 
-    # Empty pocket payloads return finite zeros
     assert np.all(parse_essa_fpocket_payload({"ranked_pockets": []}, rmap, 5) == 0.0)
     assert np.all(parse_apop_payload({"pockets": []}, rmap, 5) == 0.0)
 
 
 @pytest.mark.requires_structures
-def test_hcc_solvers_layer_b_invariance() -> None:
-    """Day-1 Gate 3 & 4 check on Layer B non-holdout 1BTL (TEM-1 beta-lactamase)."""
-    cif = REPO_ROOT / "outputs" / "adversarial_audit" / "cb1_cb2" / "ref_structures" / "1BTL.cif"
-    if not cif.exists() or not biophys_python_path().exists():
-        pytest.skip("Layer B 1BTL.cif or biophys env not provisioned locally")
+def test_hcc_solvers_layer_b_invariance(
+    reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
+    se3_permute: Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarray]],
+) -> None:
+    if not biophys_python_path().exists():
+        pytest.skip("Isolated biophys env not provisioned locally")
 
-    struct = load_and_clean_structure(cif, chains=["A"])
-    graph = build_structural_graph(struct)
-    xform, _perm, inv_perm = apply_se3_permutation(struct, seed=42)
-    xform_graph = build_structural_graph(xform)
+    struct, graph, _ortho = reference_structure_r1
+    xform, xform_graph, inv_perm = se3_permute(struct, graph, seed=42)
 
     for solver in (ESSAFPocketSolver(), APOPSolver()):
         out1 = SolverOutput.model_validate(solver.solve(struct, graph, [], seed=42))

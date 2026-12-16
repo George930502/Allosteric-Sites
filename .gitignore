@@ -9,12 +9,14 @@ __pycache__/
 .DS_Store
 .licenses/
 *.egg-info/
+dist/
+build/
+.coverage
+htmlcov/
 
-# Ephemeral pipeline caches & downloads (keep directory placeholders)
-data/cache/*
-!data/cache/.gitkeep
-data/downloads/*
-!data/downloads/.gitkeep
+# Ephemeral pipeline caches & downloads
+data/cache/
+data/downloads/
 data/corpus*/
 
 # Local Chinese translations (not committed to canonical English repository)
@@ -26,18 +28,19 @@ docs_zh/
 # Personal local workflow tooling, reviews & literature crawlers
 .local/
 
-# Personal Antigravity coding-agent harness (auto-discovered locally; not shared via Git)
+# Personal coding-agent harness (auto-discovered locally; not shared via Git)
 AGENTS.md
 .agents/
 src/*/AGENTS.md
 
-# Large fetchable structural files (restorable via scripts/fetch_structures.py)
-data/benchmarks/structures/*.cif
-data/structures/*.cif
-data/structures/alphafold/*.cif
+# Large fetchable structural, binary, database, and PDF artifacts
+*.cif
+*.pdb
+*.sqlite
+*.db
+*.pdf
 data/structures/alphafold/*.json
 
-# Local non-redistributable challenge PDF & experiment outputs
-Challenge-Statement.pdf
+# Local experiment outputs (keep directory placeholder)
 outputs/*
 !outputs/.gitkeep

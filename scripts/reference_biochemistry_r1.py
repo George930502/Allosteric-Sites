@@ -16,6 +16,7 @@ Scope & Resolution Guardrail Note (Protocol v3.4):
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import shlex
@@ -902,7 +903,7 @@ def run_full_analysis(struct_dir: Path = STRUCT_DIR, output_json: Path | None = 
     """Execute full biochemical and Kirchhoff thermostatistics analysis on the 7 benchmark mmCIF files."""
     parsed_atoms: dict[str, list[dict[str, Any]]] = {}
     for pid in ALL_PDB_IDS:
-        matches = list(struct_dir.glob(f"*{pid.lower()}*.cif"))
+        matches = sorted(struct_dir.glob(f"*{pid.lower()}*.cif"))
         if not matches:
             raise FileNotFoundError(f"Missing mmCIF file for {pid} in {struct_dir}")
         parsed_atoms[pid] = parse_mmcif_atoms(matches[0])
@@ -982,13 +983,47 @@ def run_full_analysis(struct_dir: Path = STRUCT_DIR, output_json: Path | None = 
     }
 
     if output_json is not None:
-        output_json.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        output_json.parent.mkdir(parents=True, exist_ok=True)
+        output_json.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
 
 
-def main() -> None:
-    res = run_full_analysis()
-    print(f"Saved biochemical analysis to {OUTPUT_JSON}")
+def build_parser() -> argparse.ArgumentParser:
+    """Build CLI argument parser for the Tier R1 biochemistry reference profiler."""
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run reference Tier R1 B-factor, physicochemical network, and exact Kirchhoff "
+            "spanning-tree analysis on the 7 reference mmCIF structures."
+        )
+    )
+    parser.add_argument(
+        "--struct-dir",
+        type=Path,
+        default=STRUCT_DIR,
+        help="Directory containing reference pdb_0000*.cif structures (default: data/structures).",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=OUTPUT_JSON,
+        help="Destination JSON path (default: data/structures/biochemical_analysis.json).",
+    )
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Run analysis in memory and print summary without writing the output JSON.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    out_path = None if args.check_only else args.output
+    res = run_full_analysis(struct_dir=args.struct_dir, output_json=out_path)
+    if out_path is not None:
+        print(f"Saved biochemical analysis to {out_path}")
+    else:
+        print("Check-only mode: skipped writing biochemical analysis JSON.")
     for pair_key, comp in res["b_factor_analysis"]["apo_vs_holo_comparisons"].items():
         allo = comp["regions"]["allosteric_distal"]
         bg = comp["regions"]["background"]
@@ -1008,7 +1043,8 @@ def main() -> None:
             f"[Kirchhoff beta=1.0] {label}: geometric AUROC={g_auc} (p={g_p}) vs "
             f"physicochemical AUROC={c_auc} (p={c_p}) | sum(p_e)={chem_1['burton_pemantle_sum_pe']}/{chem_1['n_nodes']-1}"
         )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
