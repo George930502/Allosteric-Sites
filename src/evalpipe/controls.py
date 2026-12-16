@@ -26,13 +26,14 @@ from typing import Any
 
 import numpy as np
 from scipy import linalg, stats
-from scipy.spatial import cKDTree
 
+from evalpipe.metrics import jaccard_index
+from evalpipe.projection import compute_ortho_exclusion_mask
 from evalpipe.stats import cliffs_delta
 
 
 def _safe_pvalue(p: float) -> float:
-    """Return finite p-value in [0, 1], defaulting to 1.0 if NaN/Inf (F-06 guard)."""
+    """Return finite p-value in [0, 1], defaulting to 1.0 if NaN/Inf."""
     val = float(p)
     return 1.0 if not math.isfinite(val) else float(np.clip(val, 0.0, 1.0))
 
@@ -66,54 +67,6 @@ def _canonical_sort_keys(
 def _pairwise_dmat(coords: np.ndarray) -> np.ndarray:
     diff = coords[:, None, :] - coords[None, :, :]
     return np.sqrt(np.einsum("ijk,ijk->ij", diff, diff))
-
-
-def _patch_jaccard(a: frozenset[int], b: frozenset[int]) -> float:
-    union = len(a | b)
-    return float(len(a & b) / union) if union > 0 else 0.0
-
-
-def _compute_ortho_exclusion_mask(
-    n: int,
-    ca_coords: np.ndarray,
-    ca_dmat: np.ndarray,
-    ortho_indices: Sequence[int],
-    heavy_atoms_by_idx: list[list[tuple[str, str, np.ndarray]]] | None = None,
-    ortho_partner_coords: np.ndarray | None = None,
-    ortho_buffer_A: float = 0.0,
-) -> np.ndarray:
-    """Boolean mask of orthosteric residues plus optional ``ortho_buffer_A`` around partner atoms.
-
-    Masks ``ortho_indices`` directly. Default ``ortho_buffer_A = 0.0`` (Protocol v3.4:
-    ``orthosteric_residues`` already uses 4.5 Å heavy-atom contact at manifest curation).
-    Applies ``ortho_buffer_A`` strictly around ``ortho_partner_coords`` (ligand/DNA heavy
-    atoms) only when both ``ortho_partner_coords`` and ``ortho_buffer_A > 0`` are supplied.
-    """
-    _ = ca_dmat
-    mask = np.zeros(n, dtype=bool)
-    ortho_arr = np.asarray(sorted({int(i) for i in ortho_indices if 0 <= int(i) < n}), dtype=int)
-    if ortho_arr.size > 0:
-        mask[ortho_arr] = True
-
-    if ortho_partner_coords is None or ortho_buffer_A <= 0.0:
-        return mask
-
-    partner_arr = np.asarray(ortho_partner_coords, dtype=float)
-    if partner_arr.size == 0:
-        return mask
-
-    tree = cKDTree(partner_arr.reshape(-1, 3))
-    for i in range(n):
-        if mask[i]:
-            continue
-        if heavy_atoms_by_idx is not None and i < len(heavy_atoms_by_idx) and heavy_atoms_by_idx[i]:
-            coords_i = np.vstack([np.asarray(xyz, dtype=float) for _, _, xyz in heavy_atoms_by_idx[i]])
-        else:
-            coords_i = ca_coords[i : i + 1]
-        dists, _ = tree.query(coords_i, k=1)
-        if float(np.min(dists)) <= float(ortho_buffer_A):
-            mask[i] = True
-    return mask
 
 
 def negative_control_1_random_background(
@@ -201,7 +154,7 @@ def negative_control_1_random_background(
     }
 
 
-def _build_surface_adjacency(
+def build_surface_adjacency(
     eligible_indices: np.ndarray,
     ca_dmat: np.ndarray,
     contact_cutoff_A: float = 8.0,
@@ -221,7 +174,7 @@ def _build_surface_adjacency(
     return adj, sub_dmat
 
 
-def _grow_bfs_patch_deterministic(
+def grow_bfs_patch_deterministic(
     seed_local: int,
     patch_size: int,
     adj: list[list[int]],
@@ -257,6 +210,10 @@ def _grow_bfs_patch_deterministic(
     return patch
 
 
+_build_surface_adjacency = build_surface_adjacency
+_grow_bfs_patch_deterministic = grow_bfs_patch_deterministic
+
+
 def _grow_bfs_patch_random(
     seed_local: int,
     patch_size: int,
@@ -269,11 +226,11 @@ def _grow_bfs_patch_random(
     target_k = min(patch_size, m)
     visited = {seed_local}
     patch = [seed_local]
-    frontier: list[int] = [seed_local]
+    frontier: deque[int] = deque([seed_local])
 
     while len(patch) < target_k:
         if frontier:
-            u = frontier.pop(0)
+            u = frontier.popleft()
             nbrs = adj[u]
             if len(nbrs) > 1:
                 perm = rng.permutation(len(nbrs))
@@ -331,19 +288,22 @@ def negative_control_2a_matched_surface_patches(
 ) -> dict[str, Any]:
     """Universal Negative Control 2A: Geometry-independent matched surface patches (§6.2, Protocol v3.4).
 
-    Masks orthosteric residues directly (and ``ortho_buffer_A`` strictly around
-    ``ortho_partner_coords`` when provided) plus an 8.0 Å Cα buffer around ``P_allo``
-    for the 20-patch matched BFS bank.
+    Masks orthosteric residues directly (with default ``ortho_buffer_A = 0.0``; an
+    optional positive ``ortho_buffer_A`` applies strictly around ``ortho_partner_coords``
+    when provided) plus an 8.0 Å Cα buffer around ``P_allo`` for the 20-patch matched
+    BFS bank.
 
-    Per Decision D1 (Protocol v3.4):
-    - Primary Mann-Whitney U p-value: calibrated residue-level ``mwu_p_greater`` /
-      ``mwu_p_two_sided`` comparing ``P_allo`` against the 20-patch bank residue union.
-      ``mwu_patch_p_greater`` / ``mwu_patch_p_two_sided`` are deprecated/diagnostic-only.
+    Protocol v3.4 statistical calibration:
+    - Primary p-value (``p_primary``): ``p_empirical_contiguous_patch``, the
+      single-patch symmetry-preserving contiguous BFS surface-patch permutation null.
+    - Residue-level Mann-Whitney U (``mwu_p_greater`` / ``mwu_p_two_sided``) comparing
+      ``P_allo`` against the 20-patch bank residue union is reported as an uncalibrated
+      diagnostic (``mwu_uncalibrated_diagnostic = True``).
     - 10,000-draw empirical permutation null: pool-inclusive surface score permutation
       across ALL non-orthosteric surface residues (including ``P_allo`` + eligible
       surface pool), preserving exact null exchangeability under i.i.d. noise.
-    - Sets ``relaxation_warning=True`` whenever the 20-patch bank relaxes beyond
-      ``relaxed_2`` or requires padding.
+    - Sets ``relaxation_warning = True`` whenever the 20-patch bank relaxes beyond
+      ``{"exact", "dist_strict_burial_rel", "dist_strict_overlap_rel"}`` or requires padding.
     """
     arr_scores = np.asarray(scores, dtype=float).ravel()
     coords = np.asarray(ca_coords, dtype=float)
@@ -372,10 +332,10 @@ def negative_control_2a_matched_surface_patches(
     if allo_arr.size == 0:
         raise ValueError("allo_indices must be non-empty")
 
-    # Protocol v3.4 (H-20): Resolve per-site pocket sizes for multi-site targets so
-    # Control 2A never fuses symmetric subunit pockets into one giant super-patch, and
-    # compute dist_to_ortho via minimum distance to any orthosteric residue rather than
-    # collapsing onto the empty oligomer centroid.
+    # Resolve per-site pocket sizes for multi-site targets so Control 2A never fuses
+    # symmetric subunit pockets into one giant super-patch, and compute dist_to_ortho
+    # via minimum distance to any orthosteric residue rather than collapsing onto the
+    # empty oligomer centroid.
     site_sizes: list[int] = []
     if allo_sites_indices:
         for site in allo_sites_indices:
@@ -395,14 +355,14 @@ def negative_control_2a_matched_surface_patches(
         dist_to_ortho = np.linalg.norm(coords - protein_centroid[None, :], axis=1)
     target_dist = float(np.mean(dist_to_ortho[allo_arr]))
 
-    # Exclusion masks: orthosteric (+4.5 Å strictly around ortho_partner_coords if supplied)
-    # and allosteric (+8.0 Å Cα buffer for disjoint bank patches).
-    ortho_excl = _compute_ortho_exclusion_mask(
-        n,
-        coords,
-        dmat,
-        ortho_arr,
-        heavy_atoms_by_idx,
+    # Exclusion masks: orthosteric (default ortho_buffer_A=0.0; optional positive buffer
+    # strictly around ortho_partner_coords if supplied) and allosteric (+8.0 Å Cα buffer
+    # for disjoint bank patches).
+    ortho_excl = compute_ortho_exclusion_mask(
+        n=n,
+        ca_coords=coords,
+        ortho_indices=ortho_arr,
+        heavy_atoms_by_idx=heavy_atoms_by_idx,
         ortho_partner_coords=ortho_partner_coords,
         ortho_buffer_A=ortho_buffer_A,
     )
@@ -442,7 +402,7 @@ def negative_control_2a_matched_surface_patches(
         eligible_mask[ortho_arr] = False
         eligible_mask[allo_arr] = False
 
-    # Canonical ordering of eligible indices guarantees strict permutation invariance (F-14).
+    # Canonical ordering of eligible indices guarantees strict permutation invariance.
     eligible_indices = np.asarray(
         [i for i in canon_order if eligible_mask[i]],
         dtype=int,
@@ -451,7 +411,7 @@ def negative_control_2a_matched_surface_patches(
     if m_elig == 0:
         raise ValueError("No eligible residues available for Control 2A")
 
-    adj, sub_dmat = _build_surface_adjacency(eligible_indices, dmat, contact_cutoff_A)
+    adj, sub_dmat = build_surface_adjacency(eligible_indices, dmat, contact_cutoff_A)
     elig_burial = arr_burial[eligible_indices]
     elig_dist = dist_to_ortho[eligible_indices]
     effective_k = min(k, m_elig)
@@ -475,7 +435,7 @@ def negative_control_2a_matched_surface_patches(
         candidates.append((key, c_ranks, g_sorted, p_bur, p_dst))
 
     for u in range(m_elig):
-        _add_candidate(_grow_bfs_patch_deterministic(u, effective_k, adj, sub_dmat))
+        _add_candidate(grow_bfs_patch_deterministic(u, effective_k, adj, sub_dmat))
 
     # Add seeded randomized-frontier BFS candidates for richer non-overlapping coverage.
     n_extra = max(400, min(1200, m_elig * 6))
@@ -483,7 +443,7 @@ def negative_control_2a_matched_surface_patches(
         u = int(rng.integers(0, m_elig))
         _add_candidate(_grow_bfs_patch_random(u, effective_k, adj, sub_dmat, rng))
 
-    # Stepped tolerance relaxation schedule (Protocol v3.4 F-02):
+    # Stepped tolerance relaxation schedule:
     # Preserve orthosteric-distance matching BEFORE relaxing burial or overlap.
     # Tuple: (level_name, burial_tol_frac, dist_tol_A, max_ji, min_bank_size).
     tol_schedule: list[tuple[str, float, float, float, int]] = [
@@ -555,7 +515,7 @@ def negative_control_2a_matched_surface_patches(
         selected_lists: list[list[int]] = []
         selected_sets: list[frozenset[int]] = []
         for _, _c_ranks, g_list, c_set in matching:
-            if all(_patch_jaccard(c_set, prev) <= ji_cap for prev in selected_sets):
+            if all(jaccard_index(c_set, prev) <= ji_cap for prev in selected_sets):
                 selected_lists.append(g_list)
                 selected_sets.append(c_set)
                 if len(selected_lists) >= n_bank:
@@ -642,9 +602,7 @@ def negative_control_2a_matched_surface_patches(
     dist_shell_mwu_p_greater = _safe_pvalue(dist_shell_mwu.pvalue)
     dist_shell_n_residues = int(dist_shell_idx.size)
 
-    # Compute Mann-Whitney U on 20-patch bank.
-    # Primary (calibrated): residue-level MWU (obs_scores vs bank_res_scores).
-    # Deprecated/diagnostic-only: patch-level MWU (n=1 vs 20 patches), guarded against NaN.
+    # Compute residue-level Mann-Whitney U on 20-patch bank (uncalibrated diagnostic).
     obs_scores = arr_scores[allo_arr]
     obs_mean = float(np.mean(obs_scores))
     bank_patch_means = np.asarray(
@@ -657,14 +615,8 @@ def negative_control_2a_matched_surface_patches(
 
     mwu_res_gt = stats.mannwhitneyu(obs_scores, bank_res_scores, alternative="greater")
     mwu_res_two = stats.mannwhitneyu(obs_scores, bank_res_scores, alternative="two-sided")
-    mwu_patch_gt = stats.mannwhitneyu(
-        np.array([obs_mean]), bank_patch_means, alternative="greater"
-    )
-    mwu_patch_two = stats.mannwhitneyu(
-        np.array([obs_mean]), bank_patch_means, alternative="two-sided"
-    )
 
-    # 10,000-draw pool-inclusive surface score permutation null (Decision D1 = A, seed=seed+1000).
+    # 10,000-draw pool-inclusive surface score permutation null (seed=seed+1000).
     # Exchangeable pool = all non-orthosteric, non-secondary surface residues (including P_allo + eligible pool).
     perm_pool_mask = ((surf_mask & (~ortho_excl)) | eligible_mask) & (~sec_excl)
     perm_pool_mask[allo_arr] = True
@@ -694,7 +646,7 @@ def negative_control_2a_matched_surface_patches(
     z_score = float((obs_mean - null_mean) / null_sd) if null_sd > 1e-12 else 0.0
     p_emp = float((1 + int(np.sum(null_means >= obs_mean))) / (n_draws + 1))
 
-    # Contiguous surface-patch empirical permutation null (Protocol v3.4, Blind Spot #4):
+    # Contiguous surface-patch empirical permutation null (Protocol v3.4):
     # ALWAYS sample 1 contiguous BFS patch of representative single-site size per null draw,
     # even on multi-site symmetric homo-oligomers (K >= 2). For symmetric SE(3)-invariant
     # solvers, the K copies of the true site have correlation rho = 1.0, so obs_mean has the
@@ -703,7 +655,7 @@ def negative_control_2a_matched_surface_patches(
     n_patch_null_draws = (
         max(1, min(int(n_draws), 2000)) if n_patch_draws is None else max(1, int(n_patch_draws))
     )
-    pool_adj, pool_dmat = _build_surface_adjacency(perm_pool_indices, dmat, contact_cutoff_A)
+    pool_adj, pool_dmat = build_surface_adjacency(perm_pool_indices, dmat, contact_cutoff_A)
     pool_dists = dist_to_ortho[perm_pool_indices]
     single_site_k = min(k, m_pool)
     shell_seed_local = np.flatnonzero(np.abs(pool_dists - target_dist) <= 5.0)
@@ -732,7 +684,7 @@ def negative_control_2a_matched_surface_patches(
     max_observed_ji = 0.0
     for i in range(len(bank_sets)):
         for j in range(i + 1, len(bank_sets)):
-            ji = _patch_jaccard(bank_sets[i], bank_sets[j])
+            ji = jaccard_index(bank_sets[i], bank_sets[j])
             max_observed_ji = max(max_observed_ji, ji)
 
     return {
@@ -753,9 +705,6 @@ def negative_control_2a_matched_surface_patches(
         "mwu_p_greater": _safe_pvalue(mwu_res_gt.pvalue),
         "mwu_p_two_sided": _safe_pvalue(mwu_res_two.pvalue),
         "mwu_residue_statistic": _safe_stat(mwu_res_gt.statistic),
-        "mwu_patch_p_greater": _safe_pvalue(mwu_patch_gt.pvalue),
-        "mwu_patch_p_two_sided": _safe_pvalue(mwu_patch_two.pvalue),
-        "mwu_patch_deprecated": True,
         "cliffs_delta": float(cliffs_delta(obs_scores, bank_res_scores)),
         "bank_patches": bank_patches,
         "bank_patch_means": [float(v) for v in bank_patch_means],
@@ -770,7 +719,6 @@ def negative_control_2a_matched_surface_patches(
         "n_secondary_excluded": int(np.sum(sec_excl)),
         "target_burial": target_burial,
         "target_dist_to_ortho_A": target_dist,
-        "target_dist_A": target_dist,
         "bank_mean_dist_A": bank_mean_dist_A,
         "mean_dist_gap_A": mean_dist_gap_A,
         "distance_matched_valid": distance_matched_valid,
@@ -1069,7 +1017,7 @@ def null_n1_maslov_sneppen(
             if (a1, b1) in present or (a2, b2) in present:
                 continue
 
-            # Tentatively apply swap and verify BFS connectivity (F-11 guard).
+            # Tentatively apply swap and verify BFS connectivity to preserve graph connectedness.
             adj_sets[u].remove(v)
             adj_sets[v].remove(u)
             adj_sets[x].remove(y)
@@ -1214,9 +1162,6 @@ def null_n3_chemical_label_permutation(
     return replicates
 
 
-null_n3_chemical_label_permutation.protocol_role = "optional_diagnostic"  # type: ignore[attr-defined]
-
-
 def null_n4_random_seed_patches(
     surface_indices: Sequence[int] | np.ndarray,
     ca_coords: np.ndarray,
@@ -1267,7 +1212,7 @@ def null_n4_random_seed_patches(
 
     effective_size = min(target_size, eligible.size)
     dmat = _pairwise_dmat(coords)
-    adj, sub_dmat = _build_surface_adjacency(eligible, dmat, contact_cutoff_A)
+    adj, sub_dmat = build_surface_adjacency(eligible, dmat, contact_cutoff_A)
     elig_burial = arr_burial[eligible]
 
     rng = np.random.default_rng(seed)
@@ -1318,7 +1263,7 @@ def _orthosteric_free_energy_shift(
     Projects onto the centered orthosteric subspace ``Q_A = I - 11^T / |A|`` so the
     shift is strictly invariant to global translation modes and vanishes identically
     on uncoupled or dangling tails. For ``|A| <= 1``, ``Q_A = 0`` (zero internal
-    degrees of freedom), returning ``0.0`` cleanly (F-12 gauge-invariance guard).
+    degrees of freedom), returning ``0.0`` cleanly for gauge invariance.
     """
     k_a = g0_aa.shape[0]
     if k_a <= 1:
@@ -1513,7 +1458,7 @@ def null_n5_virtual_clamping(
     return {
         "protocol_role": "optional_diagnostic",
         "obs_delta_f": float(obs_delta_f),
-        "decoy_delta_f": decoy_vals,
+        "decoy_delta_f": [float(v) for v in decoy_vals],
         "decoy_mean": decoy_mean,
         "decoy_sd": decoy_sd,
         "z_score": z_score,

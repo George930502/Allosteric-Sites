@@ -38,21 +38,24 @@ from typing import Any
 import numpy as np
 
 from allostery._learned_shared import (
-    THREE_TO_ONE,
-    build_pdb_residue_lookup,
-    canonicalize_se3_structure,
+    UNISITE_EMBED_SEQ_SNIPPET,
     extract_canonical_chain_sequences,
     get_leakage_clean_targets,
     get_model_checkpoint_sha256,
     ml_env_python,
     ml_tool_path,
-    resolve_solver_timeout_sec,
     run_python_worker,
-    three_to_one,
+)
+from allostery._shared import (
+    build_pdb_residue_lookup,
+    canonicalize_se3_structure,
+    is_ca_only_structure,
+    resolve_remote_config,
+    resolve_solver_timeout_sec,
+    write_sequential_cleaned_pdb,
 )
 from allostery.interface import AllostericSolver, SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
-from evalpipe.models import ResolutionTier
 
 
 def compute_sliding_windows(
@@ -260,12 +263,12 @@ class BindEmbed21Solver:
     def __init__(
         self,
         *,
-        canonicalize: bool = True,
+        timeout_sec: float | None = None,
         timeout: float | None = None,
         raw_native_se3_drift: float = 0.0,
     ) -> None:
-        self._canonicalize = bool(canonicalize)
-        self._timeout = float(timeout) if timeout is not None else None
+        eff_timeout = timeout_sec if timeout_sec is not None else timeout
+        self._timeout_sec = float(eff_timeout) if eff_timeout is not None else None
         self.metadata = SolverMetadata(
             solver_name="bindembed21",
             family="plm_foundation",
@@ -287,7 +290,6 @@ class BindEmbed21Solver:
                 "n_ensemble": 5,
                 "output_channel": 2,
                 "output_channel_name": "small_molecule",
-                "canonicalized_for_se3": self._canonicalize,
                 "raw_native_se3_drift": float(raw_native_se3_drift),
                 "checkpoint_sha256": get_model_checkpoint_sha256("bindembed21"),
             },
@@ -319,7 +321,7 @@ class BindEmbed21Solver:
             ml_env_python("ml_torch"),
             _BINDEMBED21_WORKER_SCRIPT,
             payload,
-            timeout=self._timeout,
+            timeout=self._timeout_sec,
             prefix="bindembed21_",
         )
 
@@ -357,16 +359,16 @@ class CryptoBenchSolver:
     def __init__(
         self,
         *,
-        canonicalize: bool = True,
         max_window: int = 1022,
         stride: int = 512,
+        timeout_sec: float | None = None,
         timeout: float | None = None,
         raw_native_se3_drift: float = 0.0,
     ) -> None:
-        self._canonicalize = bool(canonicalize)
+        eff_timeout = timeout_sec if timeout_sec is not None else timeout
         self._max_window = int(max_window)
         self._stride = int(stride)
-        self._timeout = float(timeout) if timeout is not None else None
+        self._timeout_sec = float(eff_timeout) if eff_timeout is not None else None
         self.metadata = SolverMetadata(
             solver_name="cryptobench",
             family="plm_foundation",
@@ -389,7 +391,6 @@ class CryptoBenchSolver:
                 "output_channel_name": "cryptic_binding",
                 "max_window_len": self._max_window,
                 "window_stride": self._stride,
-                "canonicalized_for_se3": self._canonicalize,
                 "raw_native_se3_drift": float(raw_native_se3_drift),
                 "checkpoint_sha256": get_model_checkpoint_sha256("cryptobench"),
             },
@@ -435,7 +436,7 @@ class CryptoBenchSolver:
             ml_env_python("ml_tf2"),
             _CRYPTOBENCH_WORKER_SCRIPT,
             payload,
-            timeout=self._timeout,
+            timeout=self._timeout_sec,
             prefix="cryptobench_",
         )
 
@@ -459,7 +460,8 @@ class CryptoBenchSolver:
         )
 
 
-_UNISITE_1D_WORKER_SCRIPT = r"""
+_UNISITE_1D_WORKER_SCRIPT = (
+    r"""
 import json
 import sys
 import types
@@ -516,30 +518,9 @@ ckpt = torch.load(payload["ckpt_path"], map_location="cpu", weights_only=False)
 state = {k.replace("module.", ""): v for k, v in ckpt["model"].items()}
 net.load_state_dict(state, strict=True)
 net.eval()
-
-def _embed_seq(seq_str):
-    max_w = 1022
-    L = len(seq_str)
-    if L <= max_w:
-        _, _, toks = batch_converter([("p", seq_str)])
-        with torch.no_grad():
-            out = esm_model(toks, repr_layers=[33])
-        return out["representations"][33][0, 1:1 + L].cpu()
-    acc = torch.zeros((L, 1280), dtype=torch.float32)
-    cnt = torch.zeros((L, 1), dtype=torch.float32)
-    stride = 512
-    starts = list(range(0, max(1, L - max_w + 1), stride))
-    if starts[-1] + max_w < L:
-        starts.append(L - max_w)
-    for st in starts:
-        ed = min(L, st + max_w)
-        _, _, toks = batch_converter([("p", seq_str[st:ed])])
-        with torch.no_grad():
-            out = esm_model(toks, repr_layers=[33])
-        acc[st:ed] += out["representations"][33][0, 1:1 + (ed - st)].cpu()
-        cnt[st:ed] += 1.0
-    return acc / cnt.clamp(min=1.0)
-
+"""
+    + UNISITE_EMBED_SEQ_SNIPPET
+    + r"""
 chain_probs = []
 restypes = residue_constants.restypes
 for ch in payload["chains"]:
@@ -569,6 +550,7 @@ for ch in payload["chains"]:
 
 out_path.write_text(json.dumps({"chain_probs": chain_probs}), encoding="utf-8")
 """
+)
 
 _SEQ2POCKET_WORKER_SCRIPT = r"""
 import json
@@ -668,10 +650,12 @@ class UniSite1DSolver:
     def __init__(
         self,
         *,
+        timeout_sec: float | None = None,
         timeout: float | None = None,
         raw_native_se3_drift: float = 0.0,
     ) -> None:
-        self._timeout = float(timeout) if timeout is not None else None
+        eff_timeout = timeout_sec if timeout_sec is not None else timeout
+        self._timeout_sec = float(eff_timeout) if eff_timeout is not None else None
         self.metadata = SolverMetadata(
             solver_name="unisite_1d",
             family="plm_foundation",
@@ -727,7 +711,7 @@ class UniSite1DSolver:
             _UNISITE_1D_WORKER_SCRIPT,
             payload,
             extra_env={"TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1"},
-            timeout=self._timeout,
+            timeout=self._timeout_sec,
             prefix="unisite1d_",
         )
 
@@ -754,14 +738,25 @@ class Seq2PocketSolver:
         *,
         task: str = "gbs",
         model_size: str = "650M",
+        timeout_sec: float | None = None,
         timeout: float | None = None,
         raw_native_se3_drift: float = 0.0,
     ) -> None:
-        self._task = str(task)
+        task_norm = str(task).strip().lower()
+        if task_norm not in ("gbs", "cbs"):
+            raise ValueError(f"Seq2PocketSolver task must be 'gbs' or 'cbs', got {task!r}")
+        eff_timeout = timeout_sec if timeout_sec is not None else timeout
+        self._task = task_norm
         self._model_size = str(model_size)
-        self._timeout = float(timeout) if timeout is not None else None
+        self._timeout_sec = float(eff_timeout) if eff_timeout is not None else None
+        if self._task == "cbs":
+            solver_slug = "seq2pocket_cbs"
+            training_source = "CryptoBench_ApoHolo_Seq2Pocket_CBS"
+        else:
+            solver_slug = "seq2pocket"
+            training_source = "scPDB_enhanced_CryptoBench_Seq2Pocket"
         self.metadata = SolverMetadata(
-            solver_name="seq2pocket",
+            solver_name=solver_slug,
             family="plm_foundation",
             paradigm="ml_dl",
             taxonomy_group="deep_learning",
@@ -769,8 +764,8 @@ class Seq2PocketSolver:
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
-            training_source="scPDB_enhanced_CryptoBench_Seq2Pocket",
-            leakage_clean_targets=get_leakage_clean_targets("seq2pocket"),
+            training_source=training_source,
+            leakage_clean_targets=get_leakage_clean_targets(solver_slug),
             r3_policy="native_ca",
             uses_se3_canonicalization=False,
             raw_native_se3_drift=float(raw_native_se3_drift),
@@ -779,7 +774,7 @@ class Seq2PocketSolver:
                 "model_size": self._model_size,
                 "smoother_radius_A": 15.0,
                 "smoother_eval_mode": True,
-                "checkpoint_sha256": get_model_checkpoint_sha256("seq2pocket"),
+                "checkpoint_sha256": get_model_checkpoint_sha256(solver_slug),
                 "R3_ca_compatible": True,
             },
             version="0.1.0",
@@ -823,7 +818,7 @@ class Seq2PocketSolver:
             _SEQ2POCKET_WORKER_SCRIPT,
             payload,
             extra_env={"TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1"},
-            timeout=self._timeout,
+            timeout=self._timeout_sec,
             prefix="seq2pocket_",
         )
 
@@ -849,148 +844,22 @@ class Seq2PocketCBSSolver(Seq2PocketSolver):
         self,
         *,
         model_size: str = "650M",
+        timeout_sec: float | None = None,
         timeout: float | None = None,
         raw_native_se3_drift: float = 0.0,
     ) -> None:
         super().__init__(
             task="cbs",
             model_size=model_size,
+            timeout_sec=timeout_sec,
             timeout=timeout,
             raw_native_se3_drift=raw_native_se3_drift,
-        )
-        self.metadata = SolverMetadata(
-            solver_name="seq2pocket_cbs",
-            family="plm_foundation",
-            paradigm="ml_dl",
-            taxonomy_group="deep_learning",
-            track="B",
-            uses_orthosteric_seed=False,
-            uses_custom_graph=True,
-            uses_external_ml=True,
-            training_source="CryptoBench_ApoHolo_Seq2Pocket_CBS",
-            leakage_clean_targets=get_leakage_clean_targets("seq2pocket_cbs"),
-            r3_policy="native_ca",
-            uses_se3_canonicalization=False,
-            raw_native_se3_drift=float(raw_native_se3_drift),
-            hyperparameters={
-                "task": "cbs",
-                "model_size": self._model_size,
-                "smoother_radius_A": 15.0,
-                "smoother_eval_mode": True,
-                "checkpoint_sha256": get_model_checkpoint_sha256("seq2pocket_cbs"),
-                "R3_ca_compatible": True,
-            },
-            version="0.1.0",
         )
 
 
 # ---------------------------------------------------------------------------
 # 6. AF2BindSolver (Pure Deep Learning: Zero-MSA AF2 20-bait + hk.Linear(1))
 # ---------------------------------------------------------------------------
-
-_AF2BIND_CHAIN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-_AF2BIND_BACKBONE_ORDER: dict[str, int] = {"N": 0, "CA": 1, "C": 2, "O": 3, "CB": 4}
-
-
-def _write_af2bind_sequential_pdb(
-    structure: CleanedStructure,
-    pdb_path: Path,
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """Write canonical sequential-resseq PDB for ColabDesign/AF2BIND and return ``(residue_map, pdb_chains)``."""
-    n = len(structure.residues)
-    ordered_indices = sorted(
-        range(n),
-        key=lambda i: (
-            structure.residues[i].chain,
-            structure.residues[i].auth_seq_id,
-            structure.residues[i].ins_code,
-            structure.residues[i].key,
-        ),
-    )
-    unique_chains = sorted({structure.residues[i].chain for i in ordered_indices})
-    chain_map: dict[str, str] = {}
-    used_chars: set[str] = set()
-    for ch in unique_chains:
-        if len(ch) == 1 and ch in _AF2BIND_CHAIN_ALPHABET and ch not in used_chars:
-            chain_map[ch] = ch
-            used_chars.add(ch)
-    for ch in unique_chains:
-        if ch in chain_map:
-            continue
-        assigned = next((c for c in _AF2BIND_CHAIN_ALPHABET if c not in used_chars), None)
-        if assigned is None:
-            raise ValueError(f"Too many distinct chains ({len(unique_chains)}) for PDB format")
-        chain_map[ch] = assigned
-        used_chars.add(assigned)
-
-    lines: list[str] = []
-    residue_map: list[dict[str, Any]] = []
-    next_seq: dict[str, int] = {}
-    atom_serial = 1
-    prev_chain: str | None = None
-    prev_comp = ""
-    prev_resseq = 0
-
-    for orig_idx in ordered_indices:
-        res = structure.residues[orig_idx]
-        pdb_chain = chain_map[res.chain]
-        comp = res.comp.strip().upper()[:3]
-        if prev_chain is not None and pdb_chain != prev_chain:
-            lines.append(f"TER   {atom_serial % 100000:5d}      {prev_comp:>3s} {prev_chain:1s}{prev_resseq:4d} ")
-            atom_serial += 1
-
-        resseq = next_seq.get(pdb_chain, 1)
-        next_seq[pdb_chain] = resseq + 1
-
-        atoms = list(structure.heavy_atoms_by_idx[orig_idx])
-        if not atoms:
-            atoms = [("CA", "C", np.asarray(structure.ca_coords[orig_idx], dtype=np.float64))]
-        norm_atoms: list[tuple[str, str, np.ndarray]] = []
-        for atom_name, elem, xyz in atoms:
-            aname = atom_name.strip().upper()[:4]
-            el = (elem.strip().upper() or aname[:1])[:2]
-            if comp == "MET" and aname == "SE":
-                aname = "SD"
-                el = "S"
-            norm_atoms.append((aname, el, xyz))
-        norm_atoms.sort(key=lambda item: (_AF2BIND_BACKBONE_ORDER.get(item[0], 100), item[0]))
-
-        for aname, el, xyz in norm_atoms:
-            if len(aname) == 4:
-                afield = aname
-            elif len(el) == 2 and aname.startswith(el):
-                afield = f"{aname:<4s}"
-            else:
-                afield = f" {aname:<3s}"
-            lines.append(
-                f"ATOM  {atom_serial % 100000:5d} {afield} {comp:>3s} {pdb_chain:1s}"
-                f"{resseq:4d}    {float(xyz[0]):8.3f}{float(xyz[1]):8.3f}{float(xyz[2]):8.3f}"
-                f"  1.00  0.00          {el:>2s}  "
-            )
-            atom_serial += 1
-
-        residue_map.append(
-            {
-                "pdb_chain": pdb_chain,
-                "resseq": resseq,
-                "icode": "",
-                "idx": orig_idx,
-                "key": res.key,
-                "comp": comp,
-                "orig_chain": res.chain,
-                "auth_seq_id": res.auth_seq_id,
-            }
-        )
-        prev_chain = pdb_chain
-        prev_comp = comp
-        prev_resseq = resseq
-
-    if prev_chain is not None:
-        lines.append(f"TER   {atom_serial % 100000:5d}      {prev_comp:>3s} {prev_chain:1s}{prev_resseq:4d} ")
-    lines.append("END")
-    pdb_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    pdb_chains = [chain_map[ch] for ch in unique_chains]
-    return residue_map, pdb_chains
 
 
 _AF2BIND_WORKER_SCRIPT = r"""
@@ -1150,13 +1019,6 @@ def parse_af2bind_payload(
     return np.where(np.isfinite(scores), scores, 0.0)
 
 
-def _default_af2bind_remote_root() -> Path:
-    env_root = os.environ.get("ALLOSTERY_REMOTE_ROOT")
-    if env_root:
-        return Path(env_root).expanduser()
-    return Path.home() / "allosteric-sites-remote"
-
-
 class AF2BindSolver(AllostericSolver):
     """Pure Deep Learning: AF2BIND zero-MSA 20-bait AF2 pair-rep + 10-fold ``hk.Linear(1)`` probe."""
 
@@ -1169,10 +1031,11 @@ class AF2BindSolver(AllostericSolver):
         jax_cache_dir: Path | None = None,
         mask_sidechains: bool = True,
         max_joint_residues: int = 1200,
-        canonicalize: bool = True,
+        canonicalize_se3: bool = True,
+        canonicalize: bool | None = None,
         timeout_sec: float | None = None,
     ) -> None:
-        remote_root = _default_af2bind_remote_root()
+        remote_root = resolve_remote_config().root
         env_py = os.environ.get("AF2BIND_PYTHON")
         self._python_exe = af2bind_python or (
             Path(env_py).expanduser() if env_py else remote_root / "envs" / "af2bind" / "bin" / "python"
@@ -1182,7 +1045,7 @@ class AF2BindSolver(AllostericSolver):
         self._jax_cache_dir = jax_cache_dir or (remote_root / "cache" / "af2bind_jax_cache")
         self._mask_sidechains = bool(mask_sidechains)
         self._max_joint_residues = int(max_joint_residues)
-        self._canonicalize = bool(canonicalize)
+        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="af2bind",
@@ -1201,8 +1064,8 @@ class AF2BindSolver(AllostericSolver):
             hyperparameters={
                 "tool": "sokrypton/AF2BIND (ColabDesign 1.1.1 + AlphaFold2 model_1_ptm + 10-fold hk.Linear(1))",
                 "citation": "Gazizov et al. (2026), Nature Methods, DOI: 10.1038/s41592-026-03011-2",
-                "d2_classification_note": (
-                    "Pure deep_learning per D2: head is 1-layer neural linear probe "
+                "classification_note": (
+                    "Pure deep_learning: head is a 1-layer neural linear probe "
                     "(jax.nn.sigmoid(hk.Linear(1)(x)) trained via optax + L2) on frozen zero-MSA AF2 pair reps."
                 ),
                 "mask_sidechains": self._mask_sidechains,
@@ -1237,8 +1100,7 @@ class AF2BindSolver(AllostericSolver):
         n = len(structure.residues)
         if n == 0:
             raise ValueError("AF2BindSolver requires a non-empty CleanedStructure.")
-        max_atoms = max((len(atoms) for atoms in structure.heavy_atoms_by_idx), default=0)
-        if structure.resolution_tier == ResolutionTier.R3 or max_atoms <= 1:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "AF2BindSolver requires backbone heavy-atom coordinates for AlphaFold2 templates "
                 "(Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
@@ -1247,7 +1109,8 @@ class AF2BindSolver(AllostericSolver):
         if not self._python_exe.exists():
             raise FileNotFoundError(
                 f"AF2BIND Python environment not found at {self._python_exe}. "
-                "Provision ~/allosteric-sites-remote/envs/af2bind on Linux/CUDA (lab-pro6000)."
+                "Provision the AF2BIND runtime under ALLOSTERY_REMOTE_ROOT (or .tools/) "
+                "or set AF2BIND_PYTHON."
             )
         if not (self._af_params_dir / "params_model_1_ptm.npz").exists():
             raise FileNotFoundError(
@@ -1277,7 +1140,8 @@ class AF2BindSolver(AllostericSolver):
             pdb_path = tmp / "target.pdb"
             worker_py = tmp / "run_af2bind.py"
             out_json = tmp / "af2bind_out.json"
-            residue_map, pdb_chains = _write_af2bind_sequential_pdb(work_struct, pdb_path)
+            residue_map = write_sequential_cleaned_pdb(work_struct, pdb_path, ter_on_breaks=False)
+            pdb_chains = list(dict.fromkeys(str(entry["pdb_chain"]) for entry in residue_map))
             worker_py.write_text(_AF2BIND_WORKER_SCRIPT, encoding="utf-8")
 
             proc = subprocess.run(
@@ -1319,16 +1183,12 @@ class AF2BindSolver(AllostericSolver):
 
 
 __all__ = [
-    "THREE_TO_ONE",
     "AF2BindSolver",
-    "AllostericSolver",
     "BindEmbed21Solver",
     "CryptoBenchSolver",
     "Seq2PocketCBSSolver",
     "Seq2PocketSolver",
     "UniSite1DSolver",
     "compute_sliding_windows",
-    "extract_canonical_chain_sequences",
     "parse_af2bind_payload",
-    "three_to_one",
 ]

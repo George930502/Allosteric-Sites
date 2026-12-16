@@ -30,7 +30,7 @@ from allostery.dl.voxel_cnn import (
     KalasantySolver,
     PUResNetSolver,
 )
-from evalpipe.contract import AllostericSolver
+from allostery.interface import AllostericSolver
 
 DEEP_LEARNING_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
     "pocketminer": PocketMinerSolver,

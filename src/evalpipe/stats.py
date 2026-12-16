@@ -11,8 +11,8 @@ Implements §6.3 and §6.5 of the Scientific-Neutral Evaluation Protocol
 - 8 Å spatial-block BCa bootstrap for single-protein Tier 3 UQ
 - Deterministic Gaussian Cα coordinate-jitter ensemble for 20 Å EM UQ
 - Strict AND superiority gate with blocking IPW balanced-stratum anti-cancellation guard
-- Prevalence-covariate OLS neutrality check (diffs ~ 1 + log(pi) + log(N_dist))
-- Prevalence-neutral superiority co-gate combining PR-AUC, AUROC, and OLS neutrality
+- Nonparametric prevalence-neutrality check (Spearman rank correlations + median-split BCa)
+- Prevalence-neutral superiority co-gate combining PR-AUC, AUROC non-regression, and prevalence neutrality
 """
 
 from __future__ import annotations
@@ -83,9 +83,8 @@ def paired_wilcoxon_signed_rank(
     med_diff = float(np.median(diffs))
     mean_diff = float(np.mean(diffs))
     p_greater = float(np.clip(res_gt.pvalue, 0.0, 1.0))
-    # Protocol v3.4 (Blind Spot #1): Superiority Holm uses one-sided p_greater clamped
-    # to 1.0 whenever mean_diff <= 0 or median_diff <= 0 so inferior solvers can never
-    # consume top step-down Holm multipliers.
+    # Superiority Holm uses one-sided p_greater clamped to 1.0 whenever mean_diff <= 0
+    # or median_diff <= 0 so inferior solvers never consume top step-down Holm multipliers.
     p_one_sided_greater = 1.0 if (mean_diff <= 0.0 or med_diff <= 0.0) else p_greater
 
     return {
@@ -815,118 +814,6 @@ def evaluate_strict_and_gate(
         "ipw_mean_diff": ipw_mean_diff,
         "ipw_bca_ci": ipw_bca_ci,
         "min_stratum_mean": min_stratum_mean,
-        "pass_no_stratum_cancellation": pass_no_stratum_cancellation,
-        "pass_ipw_positive": pass_ipw_positive,
-        "pass_stratum_non_regression": pass_stratum_non_regression,
-        "enforce_stratum_guard": bool(enforce_stratum_guard),
-    }
-
-
-def prevalence_covariate_ols_check(
-    diffs: Sequence[float] | np.ndarray,
-    pi_values: Sequence[float] | np.ndarray,
-    n_dist_values: Sequence[float] | np.ndarray,
-    alpha: float = 0.05,
-) -> dict[str, Any]:
-    """Fit OLS ``diffs ~ 1 + (log(pi) - mean(log(pi))) + (log(N_dist) - mean(log(N_dist)))``.
-
-    Tests whether the paired metric improvement persists at the geometric mean of
-    positive-class prevalence ``pi`` and distal pool size ``N_dist``. Handles
-    collinear, constant-covariate, zero-residual, and small-n edge cases gracefully
-    with zero NaN or Inf values.
-    """
-    y = _as_1d_float(diffs, "diffs")
-    pi = _as_1d_float(pi_values, "pi_values")
-    n_dist = _as_1d_float(n_dist_values, "n_dist_values")
-    if not (y.size == pi.size == n_dist.size):
-        raise ValueError(
-            f"Length mismatch: diffs={y.size}, pi_values={pi.size}, n_dist_values={n_dist.size}"
-        )
-    if not (0.0 < alpha < 1.0):
-        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
-    if np.any(pi <= 0.0) or np.any(n_dist <= 0.0):
-        raise ValueError("pi_values and n_dist_values must be strictly positive")
-
-    n = int(y.size)
-    low_df_ols_warning = bool(n < 15)
-    if n < 10:
-        mean_y = float(np.mean(y))
-        return {
-            "intercept": mean_y,
-            "intercept_se": 0.0,
-            "intercept_p_two_sided": 1.0,
-            "intercept_ci_low": mean_y,
-            "intercept_ci_high": mean_y,
-            "beta_log_pi": 0.0,
-            "beta_log_n_dist": 0.0,
-            "r_squared": 0.0,
-            "n": n,
-            "df": 0,
-            "rank": 0,
-            "alpha": float(alpha),
-            "low_df_ols_warning": True,
-            "ols_skipped": True,
-            "prevalence_neutral_pass": False,
-        }
-
-    log_pi = np.log(pi)
-    log_n = np.log(n_dist)
-    x1 = log_pi - float(np.mean(log_pi))
-    x2 = log_n - float(np.mean(log_n))
-    x_mat = np.column_stack([np.ones(n, dtype=float), x1, x2])
-
-    beta, _, rank_raw, _ = np.linalg.lstsq(x_mat, y, rcond=None)
-    rank = int(rank_raw)
-    intercept = float(beta[0]) if math.isfinite(float(beta[0])) else 0.0
-    beta_log_pi = float(beta[1]) if math.isfinite(float(beta[1])) else 0.0
-    beta_log_n_dist = float(beta[2]) if math.isfinite(float(beta[2])) else 0.0
-
-    y_hat = x_mat @ beta
-    resid = y - y_hat
-    rss = float(np.sum(resid**2))
-    tss = float(np.sum((y - float(np.mean(y))) ** 2))
-    r_squared = float(np.clip(1.0 - rss / tss, 0.0, 1.0)) if tss > 1e-15 else 0.0
-
-    df = n - rank
-    if df > 0:
-        s2 = rss / float(df)
-        xtx_pinv = np.linalg.pinv(x_mat.T @ x_mat)
-        intercept_var = max(0.0, float(s2 * xtx_pinv[0, 0]))
-        intercept_se = math.sqrt(intercept_var)
-        if intercept_se > 1e-15:
-            t_stat = intercept / intercept_se
-            intercept_p_two_sided = float(np.clip(2.0 * stats.t.sf(abs(t_stat), df=df), 0.0, 1.0))
-            t_crit = float(stats.t.ppf(1.0 - alpha / 2.0, df=df))
-            intercept_ci_low = float(intercept - t_crit * intercept_se)
-            intercept_ci_high = float(intercept + t_crit * intercept_se)
-        else:
-            intercept_se = 0.0
-            intercept_p_two_sided = 0.0 if abs(intercept) > 1e-15 else 1.0
-            intercept_ci_low = intercept
-            intercept_ci_high = intercept
-    else:
-        intercept_se = 0.0
-        intercept_p_two_sided = 1.0
-        intercept_ci_low = intercept
-        intercept_ci_high = intercept
-
-    prevalence_neutral_pass = bool(df > 0 and intercept > 0.0 and intercept_ci_low > 0.0)
-    return {
-        "intercept": intercept,
-        "intercept_se": intercept_se,
-        "intercept_p_two_sided": intercept_p_two_sided,
-        "intercept_ci_low": intercept_ci_low,
-        "intercept_ci_high": intercept_ci_high,
-        "beta_log_pi": beta_log_pi,
-        "beta_log_n_dist": beta_log_n_dist,
-        "r_squared": r_squared,
-        "n": n,
-        "df": int(df),
-        "rank": rank,
-        "alpha": float(alpha),
-        "low_df_ols_warning": low_df_ols_warning,
-        "ols_skipped": False,
-        "prevalence_neutral_pass": prevalence_neutral_pass,
     }
 
 
@@ -1086,37 +973,76 @@ def evaluate_neutral_superiority_gate(
         enforce_stratum_guard=enforce_stratum_guard,
     )
 
-    auroc_base = evaluate_strict_and_gate(
-        au_a,
-        au_b,
-        strata=strata,
-        p_holm=p_holm_auroc,
-        min_practical_delta=min_auroc_delta,
-        min_r_rb=-1.0,
-        alpha=alpha,
-        n_resamples=n_resamples,
-        seed=seed + 500,
-        max_stratum_regression=max_stratum_regression,
-        enforce_stratum_guard=False,
+    au_diffs = au_a - au_b
+    au_wilcox = paired_wilcoxon_signed_rank(au_a, au_b)
+    au_bca = bca_bootstrap_ci(
+        au_diffs, stat_fn=np.mean, n_resamples=n_resamples, alpha=alpha, seed=seed + 500
     )
-    auroc_pass_directional = bool(auroc_base["mean_diff"] >= float(min_auroc_delta))
+    au_stratum_summaries: dict[str, dict[str, Any]] = {}
+    au_opposite_sign_cancellation = False
+    if strata is not None:
+        strata_arr = np.asarray(list(strata), dtype=object)
+        if strata_arr.size != au_a.size:
+            raise ValueError(f"strata length ({strata_arr.size}) != scores length ({au_a.size})")
+        unique_strata = sorted({str(s) for s in strata_arr})
+        for name in unique_strata:
+            mask = np.array([str(s) == name for s in strata_arr], dtype=bool)
+            sub_a = au_a[mask]
+            sub_b = au_b[mask]
+            sub_w = paired_wilcoxon_signed_rank(sub_a, sub_b)
+            au_stratum_summaries[name] = {
+                "n": int(sub_a.size),
+                "mean_diff": float(np.mean(sub_a - sub_b)),
+                "median_diff": float(sub_w["median_diff"]),
+                "r_rb": float(sub_w["r_rb"]),
+                "p_two_sided": float(sub_w["p_two_sided"]),
+            }
+        reg_tol = float(max_stratum_regression)
+        if "preformed" in au_stratum_summaries and "cryptic" in au_stratum_summaries:
+            m_pre = au_stratum_summaries["preformed"]["mean_diff"]
+            m_cry = au_stratum_summaries["cryptic"]["mean_diff"]
+            au_opposite_sign_cancellation = bool(
+                (m_pre > 0.0 and m_cry < -reg_tol) or (m_cry > 0.0 and m_pre < -reg_tol)
+            )
+        else:
+            all_means = [au_stratum_summaries[k]["mean_diff"] for k in unique_strata]
+            au_opposite_sign_cancellation = bool(
+                len(all_means) >= 2
+                and any(m > 0.0 for m in all_means)
+                and any(m < -reg_tol for m in all_means)
+            )
+
+    auroc_pass_directional = bool(au_bca["point"] >= float(min_auroc_delta))
     auroc_pass_bca_non_regression = bool(
-        auroc_base["bca_ci"]["ci_low"] >= -float(max_auroc_ci_regression)
+        au_bca["ci_low"] >= -float(max_auroc_ci_regression)
     )
-    auroc_pass_no_cancel = bool(auroc_base["criteria"]["pass_no_stratum_cancellation"])
+    auroc_pass_no_cancel = bool(not au_opposite_sign_cancellation)
     auroc_passed = bool(
         auroc_pass_directional and auroc_pass_bca_non_regression and auroc_pass_no_cancel
     )
     auroc_gate = {
-        **auroc_base,
+        "passed": auroc_passed,
         "co_gate_mode": "directional_non_regression",
         "max_auroc_ci_regression": float(max_auroc_ci_regression),
-        "passed": auroc_passed,
         "criteria": {
             "pass_directional_delta": auroc_pass_directional,
             "pass_bca_non_regression": auroc_pass_bca_non_regression,
             "pass_no_stratum_cancellation": auroc_pass_no_cancel,
         },
+        "thresholds": {
+            "alpha": float(alpha),
+            "min_auroc_delta": float(min_auroc_delta),
+            "max_auroc_ci_regression": float(max_auroc_ci_regression),
+            "max_stratum_regression": float(max_stratum_regression),
+        },
+        "p_holm": float(p_holm_auroc) if p_holm_auroc is not None else float(au_wilcox["p_one_sided_greater"]),
+        "mean_diff": float(au_bca["point"]),
+        "median_diff": float(au_wilcox["median_diff"]),
+        "r_rb": float(au_wilcox["r_rb"]),
+        "wilcoxon": au_wilcox,
+        "bca_ci": au_bca,
+        "strata": au_stratum_summaries,
+        "opposite_sign_cancellation": au_opposite_sign_cancellation,
     }
 
     prevalence_check = prevalence_neutrality_nonparametric_check(
@@ -1140,10 +1066,8 @@ def evaluate_neutral_superiority_gate(
             "pass_pr_auc_gate": bool(pr_auc_gate["passed"]),
             "pass_auroc_co_gate": bool(auroc_gate["passed"]),
             "pass_prevalence_neutrality": bool(prevalence_check["prevalence_neutral_pass"]),
-            "pass_prevalence_ols": bool(prevalence_check["prevalence_neutral_pass"]),
         },
         "pr_auc_gate": pr_auc_gate,
         "auroc_gate": auroc_gate,
         "prevalence_neutrality": prevalence_check,
-        "prevalence_ols": prevalence_check,
     }

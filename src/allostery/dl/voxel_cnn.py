@@ -28,20 +28,23 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from allostery._learned_shared import (
-    canonicalize_se3_structure,
     get_leakage_clean_targets,
     get_model_checkpoint_sha256,
     ml_cache_env,
     ml_env_python,
     ml_tool_path,
+)
+from allostery._shared import (
+    canonicalize_se3_structure,
+    is_ca_only_structure,
     resolve_solver_timeout_sec,
     write_cleaned_pdb,
 )
 from allostery.interface import AllostericSolver, SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
-from evalpipe.models import ResolutionTier
 
 VOXEL_MAX_DIST: float = 35.0
 VOXEL_GRID_RESOLUTION: float = 2.0
@@ -111,13 +114,6 @@ np.save(Path.cwd() / "density.npy", density)
 """
 
 
-def _is_ca_only_structure(structure: CleanedStructure) -> bool:
-    if structure.resolution_tier == ResolutionTier.R3:
-        return True
-    max_atoms = max((len(atoms) for atoms in structure.heavy_atoms_by_idx), default=0)
-    return max_atoms <= 1
-
-
 def project_voxel_density_to_residues(
     density: np.ndarray,
     centroid: np.ndarray,
@@ -158,8 +154,6 @@ def project_voxel_density_to_residues(
     pos_mask = voxel_vals > 1e-6
     if not np.any(pos_mask):
         return np.zeros(n_res, dtype=np.float64)
-
-    from scipy.spatial import cKDTree
 
     tree = cKDTree(voxel_coords[pos_mask])
     pos_vals = voxel_vals[pos_mask]
@@ -317,7 +311,7 @@ class KalasantySolver(AllostericSolver):
         t0 = time.perf_counter()
         if len(structure.residues) == 0:
             raise ValueError("KalasantySolver requires a non-empty CleanedStructure.")
-        if _is_ca_only_structure(structure):
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "KalasantySolver requires all-atom heavy coordinates (Tier R1/R2); "
                 "Tier R3 C-alpha-only structures are unsupported."
@@ -393,7 +387,7 @@ class PUResNetSolver(AllostericSolver):
         t0 = time.perf_counter()
         if len(structure.residues) == 0:
             raise ValueError("PUResNetSolver requires a non-empty CleanedStructure.")
-        if _is_ca_only_structure(structure):
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "PUResNetSolver requires all-atom heavy coordinates (Tier R1/R2); "
                 "Tier R3 C-alpha-only structures are unsupported."

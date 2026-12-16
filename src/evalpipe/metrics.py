@@ -35,7 +35,7 @@ def compute_pr_auc(
     """Compute exact tie-averaged (expected-tie) Area Under Precision-Recall Curve.
 
     Computes the closed-form expected Average Precision under uniform random
-    tie-breaking within each unique descending score block (Protocol v3.4, F-H5).
+    tie-breaking within each unique descending score block (Protocol v3.4).
     Matches ``sklearn.metrics.average_precision_score`` identically when scores
     have no ties, has 0.0 permutation drift, and eliminates pessimistic step-function
     bias on heavy zero-tied pocket solvers. Always returns a finite float in ``[0, 1]``.
@@ -209,7 +209,7 @@ def jaccard_index(set_a: Iterable[Any], set_b: Iterable[Any]) -> float:
 def _normalize_holo_ligand_instances(
     holo_ligand_atoms: np.ndarray | Sequence[np.ndarray] | Sequence[Sequence[float]] | None,
 ) -> list[np.ndarray]:
-    """Normalize holo ligand coordinates into a list of per-instance ``(M_l, 3)`` arrays (H-18).
+    """Normalize holo ligand coordinates into a list of per-instance ``(M_l, 3)`` arrays.
 
     Maintains full backward compatibility with single 2D ``(M, 3)`` arrays or
     nested ``[[x, y, z], ...]`` sequences while supporting multi-instance
@@ -265,7 +265,7 @@ def _resolve_valid_true_site_sets(
     ca_coords_by_key: Mapping[str, Sequence[float] | np.ndarray] | None = None,
     fragment_merge_dist_A: float = 8.0,
 ) -> list[set[str]]:
-    """Resolve ground-truth site sets while guarding against sub-3-residue split fragments (H-09).
+    """Resolve ground-truth site sets while guarding against sub-3-residue split fragments.
 
     When ``ca_coords_by_key`` is supplied, any fragment with ``len < min_true_site_size``
     whose minimum Cα-Cα distance to a valid site (``len >= min_true_site_size``) is
@@ -332,16 +332,16 @@ def evaluate_top5_hits(
 ) -> dict[str, Any]:
     """Evaluate Top-5 projected sites against canonical ground-truth residues & optional holo ligand.
 
-    Protocol v3.4 (F-H1, F-RT-10, H-09, H-18): Primary hit indicators ``top1_hit``,
-    ``top3_hit``, ``top5_hit`` require ``JI >= hit_ji_threshold`` (default ``0.25``),
-    while ``top1_any_overlap``, ``top3_any_overlap``, ``top5_any_overlap`` (``JI > 0``)
-    are co-reported as explicit diagnostics. When ``true_sites`` (per-site residue lists
-    for multi-site targets) is supplied, each predicted site is scored against its
-    best-matching valid ground-truth site ``max_{S_m, |S_m|>=3} JI(pred, S_m)`` (with
-    spatially adjacent ``<= 8.0 Å`` cross-chain fragments merged when ``ca_coords_by_key``
-    is provided). Atomic-holo-only metrics ``dca_min`` (<= 4.0 Å) and ``dcc_min``
-    (<= 10.0 Å) compute exact minimums across all per-ligand-instance coordinate arrays
-    and return ``None`` (N/A) whenever ``holo_ligand_atoms is None``.
+    Protocol v3.4: Primary hit indicators ``top1_hit``, ``top3_hit``, ``top5_hit``
+    require ``JI >= hit_ji_threshold`` (default ``0.25``), while ``top1_any_overlap``,
+    ``top3_any_overlap``, ``top5_any_overlap`` (``JI > 0``) are co-reported as explicit
+    diagnostics. When ``true_sites`` (per-site residue lists for multi-site targets) is
+    supplied, each predicted site is scored against its best-matching valid ground-truth
+    site ``max_{S_m, |S_m|>=3} JI(pred, S_m)`` (with spatially adjacent ``<= 8.0 Å``
+    cross-chain fragments merged when ``ca_coords_by_key`` is provided). Atomic-holo-only
+    metrics ``dca_min`` (<= 4.0 Å) and ``dcc_min`` (<= 10.0 Å) compute exact minimums
+    across all per-ligand-instance coordinate arrays and return ``None`` (N/A) whenever
+    ``holo_ligand_atoms is None``.
     """
     true_set = set(true_residue_keys)
     site_sets = _resolve_valid_true_site_sets(
@@ -406,9 +406,6 @@ def evaluate_top5_hits(
         "top1_any_overlap": _hit(1, 0.0, strict=True),
         "top3_any_overlap": _hit(3, 0.0, strict=True),
         "top5_any_overlap": _hit(5, 0.0, strict=True),
-        "top1_ji_gt_0": _hit(1, 0.0, strict=True),
-        "top3_ji_gt_0": _hit(3, 0.0, strict=True),
-        "top5_ji_gt_0": _hit(5, 0.0, strict=True),
         "top1_ji_ge_05": _hit(1, 0.5, strict=False),
         "top3_ji_ge_05": _hit(3, 0.5, strict=False),
         "top5_ji_ge_05": _hit(5, 0.5, strict=False),

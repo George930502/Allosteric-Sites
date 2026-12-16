@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "allosteric-sites"
-version = "0.6.0"
+version = "0.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
@@ -39,7 +39,6 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.14.0" },
     { name = "typer", specifier = ">=0.12.3" },
 ]
-provides-extras = ["quantum", "hardware"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -1,18 +1,22 @@
-"""Reference Template Solver for the Allosteric-Sites Plug-In Sandbox (evalpipe 0.5.0 / Protocol v3.4).
+"""Reference Template Solver for the Allosteric-Sites Plug-In Sandbox (evalpipe 0.5.1 / Protocol v3.4).
 
-Copy this template (or run ``uv run evalpipe init-solver <name> --track A|B``)
+Copy this template (or run ``uv run evalpipe init-solver <name> --track A|B|C``)
 into ``submissions/<your_method>/solver.py`` and implement ``solve()``.
 
-Dual-Track Contract Reminder:
+Multi-Track Contract Reminder:
   - Track A (Strict Representation Parity):
       Uses ONLY the canonical ``GraphBundle`` passed into ``solve()``.
       Must declare ``track="A"``, ``uses_custom_graph=False``,
       and ``uses_external_ml=False``.
-  - Track B (Custom Representation / ML / Hybrid):
+  - Track B (Custom Representation / ML / Quantum):
       May build custom graphs, 3D descriptors, normal modes, quantum
       Hamiltonians, or ML features from ``CleanedStructure``.
       Must declare ``track="B"`` and set ``uses_custom_graph=True``
       and/or ``uses_external_ml=True`` accordingly.
+  - Track C (Hybrid / Multi-Modal Priors):
+      Combines complementary paradigms (e.g., classical + ML/DL/quantum).
+      When ``taxonomy_group="hybrid"``, MUST set a valid ``hybrid_subtype``
+      (``"H-CC"``, ``"H-CM"``, ``"H-CD"``, ``"H-MD"``, ``"H-CQ"``, ``"H-MQ"``, ``"H-DQ"``).
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from evalpipe.contract import AllostericSolver, SolverMetadata, SolverOutput
+from evalpipe.contract import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
 from evalpipe.models import ResolutionTier
 
@@ -30,9 +34,9 @@ from evalpipe.models import ResolutionTier
 class TemplateSolver:
     """Minimal, ruff-clean reference solver implementing ``AllostericSolver``.
 
-    Computes a deterministic, resolution-aware graph propagation score over the
-    canonical ``GraphBundle.weight_matrix`` (Track A). Replace the scoring logic
-    in ``solve()`` with your own method.
+    Computes a deterministic, resolution-aware, SE(3)- and permutation-invariant
+    graph propagation score over the canonical ``GraphBundle.weight_matrix`` (Track A).
+    Replace the scoring logic in ``solve()`` with your own method.
     """
 
     def __init__(self) -> None:
@@ -41,19 +45,20 @@ class TemplateSolver:
             family="template_reference",
             # Valid paradigms: "classical_physics", "ml_dl", "quantum_propagator",
             # "coarse_grained", "hardware_nisq", "hybrid_prior", "sanity_control".
-            # Valid Policy D2 taxonomy_group values: "classical", "traditional_ml",
-            # "deep_learning", "hybrid" (requires hybrid_subtype="H-CC"|"H-CM"|"H-CD"|"H-MD"),
+            # Valid taxonomy_group values: "classical", "traditional_ml", "deep_learning",
+            # "hybrid" (requires hybrid_subtype="H-CC"|"H-CM"|"H-CD"|"H-MD"|"H-CQ"|"H-MQ"|"H-DQ"),
             # "quantum_propagator", "coarse_grained", "hardware_nisq", "sanity_control".
-            # For ML/DL/hybrid solvers (track="B", uses_external_ml=True), also populate
+            # For ML/DL/learned-hybrid solvers (uses_external_ml=True), also populate
             # training_source="..." and leakage_clean_targets=[...].
             paradigm="classical_physics",
             taxonomy_group="classical",
             # Track A locks the canonical GraphBundle (uses_custom_graph=False, uses_external_ml=False).
-            # For Track B, change track="B" and set uses_custom_graph=True and/or uses_external_ml=True.
+            # For Track B/C, change track accordingly and declare custom graph / external ML flags.
             track="A",
             uses_orthosteric_seed=True,
             uses_custom_graph=False,
             uses_external_ml=False,
+            r3_policy="native_ca",
             hyperparameters={
                 "damping": 0.5,
                 "b_factor_weight": 0.1,
@@ -87,29 +92,28 @@ class TemplateSolver:
         n = len(residue_keys)
 
         # ------------------------------------------------------------------
-        # 1. Track A vs. Track B Representation Boundary
+        # 1. Track A vs. Track B/C Representation Boundary
         # ------------------------------------------------------------------
         # Track A: Use ONLY the canonical graph.weight_matrix provided by evalpipe.
         weights = np.asarray(graph.weight_matrix, dtype=np.float64)
         weights = np.where(np.isfinite(weights), np.maximum(weights, 0.0), 0.0)
-        # Ensure strict symmetry and zero self-loops for clean propagation.
         weights = 0.5 * (weights + weights.T)
         np.fill_diagonal(weights, 0.0)
 
-        # Track B (example hook — ONLY if track="B" and uses_custom_graph=True):
+        # Track B/C (example hook — ONLY if uses_custom_graph=True):
         #   You may construct custom features from structure.ca_coords, structure.cb_coords,
         #   structure.rsasa_array, structure.ca_dmat, or structure.heavy_atoms_by_idx.
 
         # ------------------------------------------------------------------
         # 2. Respect Resolution-Aware Physics Guardrails (R1 / R2 / R3)
         # ------------------------------------------------------------------
-        # R1: High-resolution experimental (<= 3.5 A) — atomistic heavy-atom interaction graph.
-        # R2: Moderate-resolution experimental (3.5-5.0 A) — coarse-grained C-beta / C-alpha graph.
-        # R3: Low-resolution (> 5.0 A), NMR, or AlphaFold / predicted structure — C-alpha only
-        #     (for AlphaFold, the B-factor column stores pLDDT rather than thermal B-factors).
+        # R1: High-resolution experimental (<= 3.5 A) with side-chain heavy atoms.
+        # R2: Moderate-resolution (3.5-5.0 A) or headerless structures with side chains
+        #     (sc_frac >= 0.50; coarse-grained Cbeta graph, B-factors banned).
+        # R3: Low-resolution (> 5.0 A), homology models, or C-alpha-only structures
+        #     (sc_frac < 0.50; C-alpha distance-exponential graph, rsasa=0, B-factors banned).
         damping = float(self.metadata.hyperparameters["damping"])
         if structure.resolution_tier == ResolutionTier.R3:
-            # Example: be conservative on predicted structures where sidechain packing is less certain.
             damping *= 0.8
 
         # ------------------------------------------------------------------
@@ -128,7 +132,6 @@ class TemplateSolver:
         if seed_vec.sum() > 0.0:
             seed_vec /= seed_vec.sum()
         else:
-            # Fallback if no orthosteric anchor keys match: uniform prior.
             seed_vec.fill(1.0 / max(n, 1))
 
         # Two-step damped diffusion over the normalized structural graph.
@@ -139,15 +142,14 @@ class TemplateSolver:
         # ------------------------------------------------------------------
         # 4. Guarded B-Factor Usage (MUST check structure.b_factor_valid!)
         # ------------------------------------------------------------------
-        # Only incorporate z_b_array when b_factor_valid is True (e.g., valid X-ray
-        # experimental B-factors; False for cryo-EM, NMR, or AlphaFold pLDDT).
+        # Only incorporate z_b_array when b_factor_valid is True (valid X-ray <= 3.5 A;
+        # False for cryo-EM, NMR, R2/R3, or AlphaFold pLDDT).
         if structure.b_factor_valid and structure.resolution_tier != ResolutionTier.R3:
             z_b = np.asarray(structure.z_b_array, dtype=np.float64)
             z_b = np.where(np.isfinite(z_b), np.clip(z_b, -5.0, 5.0), 0.0)
             b_weight = float(self.metadata.hyperparameters["b_factor_weight"])
             scores = scores + b_weight * np.tanh(z_b)
 
-        # Guarantee finite float outputs (zero NaN / Inf).
         scores = np.nan_to_num(scores, nan=0.0, posinf=0.0, neginf=0.0)
         connectivity = np.nan_to_num(norm_adj, nan=0.0, posinf=0.0, neginf=0.0)
 
@@ -160,8 +162,3 @@ class TemplateSolver:
             metadata=self.metadata,
             runtime_sec=runtime_sec,
         )
-
-
-def _protocol_check() -> bool:
-    """Self-check confirming ``TemplateSolver`` satisfies ``AllostericSolver``."""
-    return isinstance(TemplateSolver(), AllostericSolver)

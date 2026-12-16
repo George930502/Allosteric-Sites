@@ -1,4 +1,4 @@
-"""CB1 Classical Kirchhoff, Markov, Bond-to-Bond, and RIN Graph-Theoretic Baselines.
+"""Classical Kirchhoff, Markov, Bond-to-Bond, and RIN Graph-Theoretic Baselines.
 
 Implements Track A (Fixed-Graph Parity on canonical ``GraphBundle``) and Track B-Physics
 (atomistic ``bagpype``) solvers conforming strictly to ``evalpipe.contract.AllostericSolver``:
@@ -29,31 +29,25 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
-from allostery.classical._shared import (
+from allostery._shared import (
     biophys_python_path,
     canonical_permutation,
     canonicalize_se3_structure,
-    compute_laplacian_pinv,
-    conditional_quantile_score,
-    isotonic_distance_detrend_matrix,
-    isotonic_distance_detrend_scores,
     resolve_orthosteric_indices,
     resolve_solver_timeout_sec,
     write_cleaned_pdb,
 )
-from evalpipe.contract import SolverMetadata, SolverOutput
+from allostery.classical._shared import (
+    aggregate_seed_scores,
+    clean_symmetric_weights,
+    compute_laplacian_pinv,
+    conditional_quantile_score,
+    isotonic_distance_detrend_matrix,
+    isotonic_distance_detrend_scores,
+)
+from allostery.interface import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
 from evalpipe.models import ResolutionTier
-
-
-def _clean_symmetric_weights(W: np.ndarray) -> np.ndarray:
-    """Return non-negative, finite, zero-diagonal symmetric weight matrix."""
-    W_arr = np.asarray(W, dtype=np.float64)
-    W_sym = 0.5 * (W_arr + W_arr.T)
-    W_sym = np.where(np.isfinite(W_sym), W_sym, 0.0)
-    W_sym = np.maximum(W_sym, 0.0)
-    np.fill_diagonal(W_sym, 0.0)
-    return W_sym
 
 
 def _component_labels(W_sym: np.ndarray) -> np.ndarray:
@@ -63,48 +57,6 @@ def _component_labels(W_sym: np.ndarray) -> np.ndarray:
         return np.zeros(0, dtype=np.int64)
     _, labels = connected_components(csr_matrix(W_sym > 0.0), directed=False)
     return np.asarray(labels, dtype=np.int64)
-
-
-def _aggregate_seed_scores(
-    pair_matrix: np.ndarray,
-    ortho_idx: Sequence[int],
-    *,
-    source_is_row: bool = True,
-) -> np.ndarray:
-    """Aggregate pairwise coupling from orthosteric seed residues, excluding self-pairs."""
-    n = pair_matrix.shape[0]
-    if n == 0:
-        return np.zeros(0, dtype=np.float64)
-    if not ortho_idx:
-        if n == 1:
-            return np.zeros(1, dtype=np.float64)
-        return np.sum(pair_matrix, axis=0 if source_is_row else 1) / float(n - 1)
-
-    ortho_arr = np.asarray(ortho_idx, dtype=np.int64)
-    ortho_set = set(int(i) for i in ortho_idx)
-    scores = np.zeros(n, dtype=np.float64)
-
-    if source_is_row:
-        sub = pair_matrix[ortho_arr, :]  # (|O|, N)
-    else:
-        sub = pair_matrix[:, ortho_arr].T  # (|O|, N)
-
-    col_sum = np.sum(sub, axis=0)
-    m = len(ortho_idx)
-    for i in range(n):
-        if i in ortho_set:
-            if m > 1:
-                scores[i] = (col_sum[i] - pair_matrix[i, i]) / float(m - 1)
-            else:
-                scores[i] = 0.0
-        else:
-            scores[i] = col_sum[i] / float(m)
-
-    if m == 1 and n > 1:
-        o = int(ortho_idx[0])
-        other_max = float(np.max(np.delete(scores, o)))
-        scores[o] = other_max
-    return scores
 
 
 # ---------------------------------------------------------------------------
@@ -125,7 +77,7 @@ def _compute_stt_kirchhoff(
     if n == 0:
         return np.zeros(0, dtype=np.float64), np.zeros((0, 0), dtype=np.float64)
 
-    W_sym = _clean_symmetric_weights(graph.weight_matrix)
+    W_sym = clean_symmetric_weights(graph.weight_matrix)
     L_pinv = compute_laplacian_pinv(W_sym, keys=keys)
     labels = _component_labels(W_sym)
 
@@ -140,7 +92,7 @@ def _compute_stt_kirchhoff(
     C = 0.5 * (C + C.T)
 
     ortho_idx = resolve_orthosteric_indices(structure, orthosteric_keys)
-    scores = _aggregate_seed_scores(C, ortho_idx, source_is_row=True)
+    scores = aggregate_seed_scores(C, ortho_idx, source_is_row=True)
 
     if detrend:
         scores = isotonic_distance_detrend_scores(scores, structure.ca_dmat, ortho_idx)
@@ -290,7 +242,7 @@ class STTKirchhoffComplianceSolver:
                 runtime_sec=max(0.0, time.perf_counter() - t0),
             )
 
-        W_sym = _clean_symmetric_weights(graph.weight_matrix)
+        W_sym = clean_symmetric_weights(graph.weight_matrix)
         L_pinv = compute_laplacian_pinv(W_sym, keys=keys)
         labels = _component_labels(W_sym)
 
@@ -333,7 +285,7 @@ def _compute_gnm_markov(
     if n == 0:
         return np.zeros(0, dtype=np.float64), np.zeros((0, 0), dtype=np.float64)
 
-    W_sym = _clean_symmetric_weights(graph.weight_matrix)
+    W_sym = clean_symmetric_weights(graph.weight_matrix)
     L_pinv = compute_laplacian_pinv(W_sym, keys=keys)
     labels = _component_labels(W_sym)
 
@@ -369,7 +321,7 @@ def _compute_gnm_markov(
     np.fill_diagonal(inv_H, 0.0)
 
     ortho_idx = resolve_orthosteric_indices(structure, orthosteric_keys)
-    scores = _aggregate_seed_scores(inv_H, ortho_idx, source_is_row=True)
+    scores = aggregate_seed_scores(inv_H, ortho_idx, source_is_row=True)
 
     if detrend:
         scores = isotonic_distance_detrend_scores(scores, structure.ca_dmat, ortho_idx)
@@ -500,7 +452,7 @@ def _compute_bond_to_bond_track_a(
         return np.zeros(0, dtype=np.float64), np.zeros((0, 0), dtype=np.float64)
 
     order, inv_order = canonical_permutation(keys)
-    W_sym = _clean_symmetric_weights(graph.weight_matrix)
+    W_sym = clean_symmetric_weights(graph.weight_matrix)
     W_c = W_sym[np.ix_(order, order)]
     noncov_c = np.asarray(graph.noncovalent_mask, dtype=bool)[np.ix_(order, order)]
 
@@ -749,7 +701,7 @@ class RINBetweennessSolver:
             )
 
         order, inv_order = canonical_permutation(keys)
-        W_sym = _clean_symmetric_weights(graph.weight_matrix)
+        W_sym = clean_symmetric_weights(graph.weight_matrix)
         W_c = W_sym[np.ix_(order, order)]
 
         G = nx.Graph()
@@ -1135,3 +1087,16 @@ class BondToBondBagPypeSolver:
             metadata=self.metadata,
             runtime_sec=max(0.0, time.perf_counter() - t0),
         )
+
+
+__all__ = [
+    "BondToBondBagPypeSolver",
+    "BondToBondTrackADetrendedSolver",
+    "BondToBondTrackASolver",
+    "GNMMarkovDetrendedSolver",
+    "GNMMarkovSolver",
+    "RINBetweennessSolver",
+    "STTKirchhoffComplianceSolver",
+    "STTKirchhoffDetrendedSolver",
+    "STTKirchhoffSolver",
+]

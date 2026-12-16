@@ -1,29 +1,41 @@
 """Scientific-neutral evaluation and comparison harness for allosteric site discovery."""
 
-__version__ = "0.5.0"
+from __future__ import annotations
 
-from evalpipe.contract import (
+HARNESS_VERSION: str = "0.5.1"
+__version__: str = HARNESS_VERSION
+
+from evalpipe.contract import (  # noqa: E402
+    FAILED_STATUSES,
     AllostericSolver,
     ComparisonReport,
     EvalTaskInput,
     EvaluationRunReport,
     HybridSubtype,
+    LivenessMode,
     PairwiseComparisonResult,
+    R3Policy,
     SolverMetadata,
     SolverOutput,
     SpecificityReport,
     SpecificityTargetRecord,
     TargetEvalRecord,
+    TargetFailureStatus,
+    TaxonomyGroup,
 )
-from evalpipe.hygiene import (
+from evalpipe.exporter import evaluate_predictions_file, export_tier_inputs  # noqa: E402
+from evalpipe.hygiene import (  # noqa: E402
+    AA3_TO_1,
     CleanedStructure,
     GraphBundle,
+    align_sequences_nw,
     align_to_canonical_sequence,
     build_structural_graph,
     classify_resolution_tier,
     compute_preprocessing_covariates,
     compute_rsasa,
     degrade_structure_to_r2,
+    degrade_structure_to_r3,
     downgrade_structure_to_r2_synthetic,
     downgrade_structure_to_r3_synthetic,
     evaluate_b_factor_validity,
@@ -33,8 +45,11 @@ from evalpipe.hygiene import (
     parse_mmcif_atoms,
     parse_mmcif_header,
 )
-from evalpipe.models import (
+from evalpipe.models import (  # noqa: E402
+    BenchmarkArchetype,
     BenchmarkEntry,
+    BenchmarkStratum,
+    BenchmarkTier,
     ProjectedSite,
     ProjectionResult,
     ResidueInfo,
@@ -42,41 +57,73 @@ from evalpipe.models import (
     TierManifest,
     format_residue_key,
 )
+from evalpipe.runner import evaluate_solver, load_solver  # noqa: E402
+from evalpipe.scaffold import scaffold_solver  # noqa: E402
+from evalpipe.specificity import compute_specificity_summary, evaluate_specificity  # noqa: E402
+from evalpipe.watchdog import (  # noqa: E402
+    SolverComputeCeilingError,
+    SolverStallError,
+    run_monitored_subprocess,
+    run_solver_with_watchdog,
+)
 
 __all__ = [
+    "AA3_TO_1",
+    "FAILED_STATUSES",
+    "HARNESS_VERSION",
     "AllostericSolver",
+    "BenchmarkArchetype",
     "BenchmarkEntry",
+    "BenchmarkStratum",
+    "BenchmarkTier",
     "CleanedStructure",
     "ComparisonReport",
     "EvalTaskInput",
     "EvaluationRunReport",
     "GraphBundle",
     "HybridSubtype",
+    "LivenessMode",
     "PairwiseComparisonResult",
     "ProjectedSite",
     "ProjectionResult",
+    "R3Policy",
     "ResidueInfo",
     "ResolutionTier",
+    "SolverComputeCeilingError",
     "SolverMetadata",
     "SolverOutput",
+    "SolverStallError",
     "SpecificityReport",
     "SpecificityTargetRecord",
     "TargetEvalRecord",
+    "TargetFailureStatus",
+    "TaxonomyGroup",
     "TierManifest",
     "__version__",
+    "align_sequences_nw",
     "align_to_canonical_sequence",
     "build_structural_graph",
     "classify_resolution_tier",
     "compute_preprocessing_covariates",
     "compute_rsasa",
+    "compute_specificity_summary",
     "degrade_structure_to_r2",
+    "degrade_structure_to_r3",
     "downgrade_structure_to_r2_synthetic",
     "downgrade_structure_to_r3_synthetic",
     "evaluate_b_factor_validity",
+    "evaluate_predictions_file",
+    "evaluate_solver",
+    "evaluate_specificity",
+    "export_tier_inputs",
     "extract_partner_contacts",
     "format_residue_key",
     "load_alphafold_plddt",
     "load_and_clean_structure",
+    "load_solver",
     "parse_mmcif_atoms",
     "parse_mmcif_header",
+    "run_monitored_subprocess",
+    "run_solver_with_watchdog",
+    "scaffold_solver",
 ]

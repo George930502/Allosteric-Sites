@@ -31,23 +31,26 @@ from typing import Any
 import numpy as np
 
 from allostery._learned_shared import (
-    build_pdb_residue_lookup,
-    canonicalize_se3_structure,
     get_leakage_clean_targets,
     get_model_checkpoint_sha256,
     ml_cache_env,
     ml_tool_path,
+)
+from allostery._shared import (
+    RNUM_ICODE_RE,
+    build_pdb_residue_lookup,
+    canonicalize_se3_structure,
+    is_ca_only_structure,
+    parse_fpocket_pocket_atom_residues,
     resolve_solver_timeout_sec,
-    resolve_tool,
+    run_fpocket,
     write_cleaned_pdb,
 )
 from allostery.interface import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
-from evalpipe.models import ResolutionTier
 
 _FPOCKET_SCORE_RE = re.compile(r"HEADER\s+0\s+-\s+Pocket\s+Score\s*:\s*([+-]?\d+(?:\.\d+)?)")
 _FPOCKET_DRUG_RE = re.compile(r"HEADER\s+1\s+-\s+Drug\s+Score\s*:\s*([+-]?\d+(?:\.\d+)?)")
-_RNUM_ICODE_RE = re.compile(r"^(-?\d+)([A-Za-z]?)$")
 
 
 def parse_fpocket_pocket_scores(
@@ -79,22 +82,7 @@ def parse_fpocket_pocket_scores(
         p_score = float(m.group(1))
         if not math.isfinite(p_score):
             continue
-        seen_indices: set[int] = set()
-        for line in text.splitlines():
-            if not line.startswith("ATOM  ") or len(line) < 27:
-                continue
-            ch = line[21].strip()
-            rnum_s = line[22:26].strip()
-            ic = line[26].strip()
-            try:
-                rn = int(rnum_s)
-            except ValueError:
-                continue
-            orig_idx = lookup.get((ch, rn, ic))
-            if orig_idx is None:
-                orig_idx = lookup.get((ch, rn, ""))
-            if orig_idx is not None:
-                seen_indices.add(orig_idx)
+        seen_indices = set(parse_fpocket_pocket_atom_residues(text, lookup))
         parsed_pockets.append((p_score, seen_indices))
 
     n_pockets = len(parsed_pockets)
@@ -137,24 +125,7 @@ def parse_fpocket_drug_scores(
         drug_val = min(1.0, max(0.0, drug_val))
         n_pockets += 1
 
-        seen_indices: set[int] = set()
-        for line in text.splitlines():
-            if not line.startswith("ATOM  ") or len(line) < 27:
-                continue
-            chain = line[21].strip()
-            resseq_str = line[22:26].strip()
-            icode = line[26].strip()
-            try:
-                resseq = int(resseq_str)
-            except ValueError:
-                continue
-            orig_idx = lookup.get((chain, resseq, icode))
-            if orig_idx is None:
-                orig_idx = lookup.get((chain, resseq, ""))
-            if orig_idx is not None:
-                seen_indices.add(orig_idx)
-
-        for idx in seen_indices:
+        for idx in parse_fpocket_pocket_atom_residues(text, lookup):
             if drug_val > drug_scores[idx]:
                 drug_scores[idx] = drug_val
 
@@ -191,7 +162,7 @@ def parse_p2rank_residues_csv(
             chain = row.get("chain", "")
             label = row.get("residue_label", "")
             prob_str = row.get("probability", "")
-            m = _RNUM_ICODE_RE.match(label)
+            m = RNUM_ICODE_RE.match(label)
             if m is None:
                 continue
             resseq = int(m.group(1))
@@ -237,11 +208,12 @@ class FPocketPocketScoreSolver:
         *,
         fpocket_bin: Path | None = None,
         timeout_sec: float | None = None,
-        canonicalize: bool = True,
+        canonicalize_se3: bool = True,
+        canonicalize: bool | None = None,
     ) -> None:
         self._fpocket_bin = fpocket_bin
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
-        self._canonicalize = bool(canonicalize)
+        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="fpocket",
             family="pocket_descriptors",
@@ -255,14 +227,15 @@ class FPocketPocketScoreSolver:
             leakage_clean_targets=get_leakage_clean_targets("fpocket"),
             r3_policy="unsupported",
             uses_se3_canonicalization=self._canonicalize,
-            raw_native_se3_drift=0.1294,
+            raw_native_se3_drift=0.1212,
             hyperparameters={
                 "tool": "fpocket",
                 "score_field": "HEADER 0 - Pocket Score (Le Guilloux et al. 2009 supervised PLS)",
                 "score_aggregation": "max_pocket_score",
                 "leakage_audit_note": "UNDISCLOSED_SPLIT: uses transparent temporal post-2010 deposition proxy (11/25 v1.2 tier1_dev targets whose apo & holo PDBs were deposited > 2010-12-31).",
                 "canonicalized_for_se3": self._canonicalize,
-                "checkpoint_sha256": get_model_checkpoint_sha256("fpocket_drug_score"),
+                "raw_native_se3_drift": {"1BTL": 0.1212, "3CHY": 0.0486},
+                "checkpoint_sha256": get_model_checkpoint_sha256("fpocket"),
                 "r3_compatible": False,
             },
             version="0.2.0",
@@ -278,7 +251,7 @@ class FPocketPocketScoreSolver:
     ) -> SolverOutput:
         del graph, orthosteric_keys, seed
         t0 = time.perf_counter()
-        if structure.resolution_tier == ResolutionTier.R3:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "FPocketPocketScoreSolver requires heavy-atom coordinates (Tier R1/R2); "
                 "Tier R3 C-alpha-only structures are unsupported."
@@ -286,27 +259,16 @@ class FPocketPocketScoreSolver:
 
         n = len(structure.residues)
         work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
-        exe = self._fpocket_bin if self._fpocket_bin is not None else resolve_tool("fpocket")
 
         with tempfile.TemporaryDirectory(prefix="fpocket_pls_") as tmpdir:
             pdb_path = Path(tmpdir) / f"{structure.pdb_id.lower() or 'apo'}.pdb"
             residue_map = write_cleaned_pdb(work_struct, pdb_path)
-            proc = subprocess.run(
-                [str(exe), "-f", str(pdb_path)],
-                cwd=tmpdir,
+            out_dir = run_fpocket(
+                pdb_path,
+                fpocket_bin=self._fpocket_bin,
                 env=ml_cache_env(),
-                capture_output=True,
-                text=True,
-                timeout=resolve_solver_timeout_sec(self._timeout_sec),
-                start_new_session=True,
-                check=False,
+                timeout_sec=self._timeout_sec,
             )
-            if proc.returncode != 0:
-                raise RuntimeError(
-                    f"fpocket exited with status {proc.returncode} on {pdb_path.name}: "
-                    f"{(proc.stderr or proc.stdout).strip()[:400]}"
-                )
-            out_dir = Path(tmpdir) / f"{pdb_path.stem}_out"
             pocket_scores, _ = parse_fpocket_pocket_scores(out_dir, residue_map, n)
 
         final_scores = np.where(np.isfinite(pocket_scores), pocket_scores, 0.0)
@@ -328,11 +290,12 @@ class FPocketDrugScoreSolver:
         *,
         fpocket_bin: Path | None = None,
         timeout_sec: float | None = None,
-        canonicalize: bool = True,
+        canonicalize_se3: bool = True,
+        canonicalize: bool | None = None,
     ) -> None:
         self._fpocket_bin = fpocket_bin
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
-        self._canonicalize = bool(canonicalize)
+        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="fpocket_drug_score",
             family="pocket_descriptors",
@@ -370,7 +333,7 @@ class FPocketDrugScoreSolver:
     ) -> SolverOutput:
         del graph, orthosteric_keys, seed
         t0 = time.perf_counter()
-        if structure.resolution_tier == ResolutionTier.R3:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "FPocketDrugScoreSolver requires heavy-atom coordinates (Tier R1/R2); "
                 "Tier R3 C-alpha-only structures are unsupported."
@@ -378,27 +341,16 @@ class FPocketDrugScoreSolver:
 
         n = len(structure.residues)
         work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
-        exe = self._fpocket_bin if self._fpocket_bin is not None else resolve_tool("fpocket")
 
         with tempfile.TemporaryDirectory(prefix="fpocket_drug_") as tmpdir:
             pdb_path = Path(tmpdir) / f"{structure.pdb_id.lower() or 'apo'}.pdb"
             residue_map = write_cleaned_pdb(work_struct, pdb_path)
-            proc = subprocess.run(
-                [str(exe), "-f", str(pdb_path)],
-                cwd=tmpdir,
+            out_dir = run_fpocket(
+                pdb_path,
+                fpocket_bin=self._fpocket_bin,
                 env=ml_cache_env(),
-                capture_output=True,
-                text=True,
-                timeout=resolve_solver_timeout_sec(self._timeout_sec),
-                start_new_session=True,
-                check=False,
+                timeout_sec=self._timeout_sec,
             )
-            if proc.returncode != 0:
-                raise RuntimeError(
-                    f"fpocket exited with status {proc.returncode} on {pdb_path.name}: "
-                    f"{(proc.stderr or proc.stdout).strip()[:400]}"
-                )
-            out_dir = Path(tmpdir) / f"{pdb_path.stem}_out"
             drug_scores, _ = parse_fpocket_drug_scores(out_dir, residue_map, n)
 
         final_scores = np.where(np.isfinite(drug_scores), drug_scores, 0.0)
@@ -421,12 +373,13 @@ class P2RankSolver:
         prank_bin: Path | None = None,
         java_home: Path | None = None,
         timeout_sec: float | None = None,
-        canonicalize: bool = True,
+        canonicalize_se3: bool = True,
+        canonicalize: bool | None = None,
     ) -> None:
         self._prank_bin = prank_bin
         self._java_home = java_home
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
-        self._canonicalize = bool(canonicalize)
+        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="p2rank",
             family="pocket_descriptors",
@@ -463,7 +416,7 @@ class P2RankSolver:
     ) -> SolverOutput:
         del graph, orthosteric_keys
         t0 = time.perf_counter()
-        if structure.resolution_tier == ResolutionTier.R3:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "P2RankSolver requires heavy-atom coordinates (Tier R1/R2); "
                 "Tier R3 C-alpha-only structures are unsupported."

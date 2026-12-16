@@ -46,7 +46,7 @@ from allostery.classical.percolation_rigidity import (
     OhmSolver,
     ProFlexRigiditySolver,
 )
-from evalpipe.contract import AllostericSolver
+from allostery.interface import AllostericSolver
 
 CLASSICAL_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
     # Track A (7 standard + 4 detrended)

@@ -1,9 +1,9 @@
 """Shared learned-solver utilities, environment resolution, leakage tables, and SE(3) checks.
 
 Centralizes environment/subprocess helpers, audited ``tier1_dev`` zero-leakage target
-tables, canonical sequence extraction, and SE(3) drift utilities so ``allostery.ml``,
-``allostery.dl``, and ``allostery.hybrid`` remain clean sibling domains without
-cross-importing one another.
+tables, verified checkpoint SHA-256 provenance, canonical sequence extraction, and
+SE(3) drift utilities so ``allostery.ml``, ``allostery.dl``, and ``allostery.hybrid``
+remain clean sibling domains without cross-importing one another or ``allostery.classical``.
 
 Every external binary, conda/venv Python interpreter, and model checkpoint under
 ``.tools/`` is resolved lazily so this module and all learned/hybrid solvers import
@@ -23,9 +23,10 @@ from typing import Any
 
 import numpy as np
 
-from allostery.classical._shared import (
+from allostery._shared import (
     DEFAULT_SOLVER_TIMEOUT_SEC,
     REPO_ROOT,
+    apply_se3_permutation,
     biophys_python_path,
     build_pdb_residue_lookup,
     canonical_permutation,
@@ -35,12 +36,39 @@ from allostery.classical._shared import (
     resolve_solver_timeout_sec,
     resolve_tool,
     structure_coord_hash,
+    tools_root,
     write_cleaned_pdb,
 )
-from evalpipe.contract import SolverOutput
+from allostery.interface import SolverOutput
 from evalpipe.hygiene import CleanedStructure
 
-# Exact audited zero-leakage target lists on v1.2 tier1_dev (n=25)
+# Shared ESM-2 sliding-window embedding helper snippet for UniSite-1D and UniSite-3D workers.
+UNISITE_EMBED_SEQ_SNIPPET: str = r"""
+def _embed_seq(seq_str):
+    max_w = 1022
+    L = len(seq_str)
+    if L <= max_w:
+        _, _, toks = batch_converter([("p", seq_str)])
+        with torch.no_grad():
+            out = esm_model(toks, repr_layers=[33])
+        return out["representations"][33][0, 1:1 + L].cpu()
+    acc = torch.zeros((L, 1280), dtype=torch.float32)
+    cnt = torch.zeros((L, 1), dtype=torch.float32)
+    stride = 512
+    starts = list(range(0, max(1, L - max_w + 1), stride))
+    if starts[-1] + max_w < L:
+        starts.append(L - max_w)
+    for st in starts:
+        ed = min(L, st + max_w)
+        _, _, toks = batch_converter([("p", seq_str[st:ed])])
+        with torch.no_grad():
+            out = esm_model(toks, repr_layers=[33])
+        acc[st:ed] += out["representations"][33][0, 1:1 + (ed - st)].cpu()
+        cnt[st:ed] += 1.0
+    return acc / cnt.clamp(min=1.0)
+"""
+
+# Exact audited zero-leakage target lists on v1.2 tier1_dev (n=25):
 # - L2/L3-clean (TIER1_LEAKAGE_CLEAN_TARGETS): zero exact PDB ID (L3) and zero
 #   UniProt accession (L2) overlap with each solver's documented training corpus.
 #   For UNDISCLOSED_SPLIT solvers (fpocket, fpocket_drug_score), uses the
@@ -48,8 +76,6 @@ from evalpipe.hygiene import CleanedStructure
 # - Strict-L0 (TIER1_STRICT_L0_CLEAN_TARGETS): subset of L2/L3-clean additionally
 #   excluding L1_HOMOLOG targets (tag-free SeqID >= 30% via RCSB MMseqs2 OR shared
 #   primary CATH/Pfam superfamily).
-# Hard-coded here so SolverMetadata.leakage_clean_targets works identically
-# in offline CI when .local/ and outputs/ are absent.
 _POST2010_TEMPORAL_PROXY_TARGETS: list[str] = [
     "3V55_7AK1_RJH",
     "3ZCD_3ZOU_6H6",
@@ -90,7 +116,6 @@ _SCPDB_V2017_STRICT_L0_CLEAN: list[str] = [
 ]
 
 TIER1_LEAKAGE_CLEAN_TARGETS: dict[str, list[str] | None] = {
-    # UNDISCLOSED_SPLIT -> transparent temporal post-2010 deposition proxy (11/25)
     "fpocket": list(_POST2010_TEMPORAL_PROXY_TARGETS),
     "fpocket_drug_score": list(_POST2010_TEMPORAL_PROXY_TARGETS),
     "p2rank": [
@@ -173,7 +198,6 @@ TIER1_LEAKAGE_CLEAN_TARGETS: dict[str, list[str] | None] = {
         "7PND_7POQ_7WK",
     ],
     "grasp": list(_SCPDB_V2017_L2_L3_CLEAN),
-    "vnegnn": list(_SCPDB_V2017_L2_L3_CLEAN),
     "vn_egnn": list(_SCPDB_V2017_L2_L3_CLEAN),
     "kalasanty": list(_SCPDB_V2017_L2_L3_CLEAN),
     "puresnet_v1": list(_SCPDB_V2017_L2_L3_CLEAN),
@@ -413,7 +437,6 @@ TIER1_STRICT_L0_CLEAN_TARGETS: dict[str, list[str] | None] = {
     ],
     "pesto": ["7PND_7POQ_7WK"],
     "grasp": list(_SCPDB_V2017_STRICT_L0_CLEAN),
-    "vnegnn": list(_SCPDB_V2017_STRICT_L0_CLEAN),
     "vn_egnn": list(_SCPDB_V2017_STRICT_L0_CLEAN),
     "kalasanty": list(_SCPDB_V2017_STRICT_L0_CLEAN),
     "puresnet_v1": list(_SCPDB_V2017_STRICT_L0_CLEAN),
@@ -477,8 +500,81 @@ TIER1_STRICT_L0_CLEAN_TARGETS: dict[str, list[str] | None] = {
     ],
 }
 
-# Verified SHA-256 checkpoint provenance for Wave A/B remote & hybrid models
+# Verified SHA-256 checkpoint provenance for all 21 active learned baselines
+# (3 Traditional ML + 13 Deep Learning + 5 Learned Hybrid). Enables clean-checkout
+# offline CI without requiring local .tools/ml_versions_manifest.json.
 VERIFIED_CHECKPOINT_SHA256: dict[str, dict[str, str]] = {
+    "fpocket": {
+        "fpocket_bin": "a79058e4d727a798212e8deb3a47587b7c9915451b5f70c7b56bd62e15252894",
+    },
+    "fpocket_drug_score": {
+        "fpocket_bin": "a79058e4d727a798212e8deb3a47587b7c9915451b5f70c7b56bd62e15252894",
+    },
+    "p2rank": {
+        "p2rank_2.5.1.tar.gz": "d243f2d9036ac053fefb9407b5fe1c85f4fe077c519fd975ac585e995feab274",
+    },
+    "pocketminer": {
+        "pocketminer.data-00000-of-00001": "6f5ab62b9fb38b54040053ac321f3362d616bae9b31569249a032dbb50890b70",
+        "pocketminer.index": "09e36a62a987b14bc49cf7a1fa53fa734f85d85d088777f98c6aca253b47bf46",
+    },
+    "pesto": {
+        "i_v4_1/model.pt": "b16332284675a0c08fc13ddc783255e46b8d9c9f7ab4306b6908e5009b5b2d1a",
+    },
+    "grasp": {
+        "train_full/cv_0/epoch_49": "9aa17c8dca594f44a44a3fe4d0dcef35978fc4454abf229d342c0b6ec63da9fe",
+    },
+    "vn_egnn": {
+        "best_model.ckpt": "56df1ef808c85e686cabb590f4e8b1e952fecfa248ac284c73c817de2c89defd",
+        "esm2_t33_650M_UR50D.pt": "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c",
+    },
+    "unisite_3d": {
+        "uniste_3d_all.pth": "7032624ee4fe3d142c367e9b751c6cc6828f3596c71a1d5f062bd9ad29ff6006",
+        "esm2_t33_650M_UR50D.pt": "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c",
+    },
+    "bindembed21": {
+        "checkpoint1.pt": "1b94d617e40699950154ab3aee4db779681389c647d5f4115905be070e632996",
+        "checkpoint2.pt": "84595f802d12dc6ce809d64ee613b74e98e2f509e7ee57656ae7f17960542ad0",
+        "checkpoint3.pt": "aff1e45f4dda3472d8a8c8eb10c3cc70d9b1724818f46d3c1a1628c8b2ae6602",
+        "checkpoint4.pt": "7893794089a211a036d84b3170d7ed5d5235e1542d1795c77d5df013fdd56610",
+        "checkpoint5.pt": "07298087e4eeeedb8e89478d8a0aedbc9af4b89bc2c4f51b11e5ce746f33bdce",
+        "prot_t5_xl_half_uniref50-enc/pytorch_model.bin": "7f51ba885541c7dc569d46b796af57cc7a2ba7945107dced4f19d1b5ec091157",
+    },
+    "cryptobench": {
+        "best_trained/saved_model.pb": "7e21232169b9a66fd17f7fafdf533dc1d7c5d05a022cacba842e91ae2fb15a6e",
+        "best_trained/variables/variables.data-00000-of-00001": "a004b4f7fd928caaf0efbadd7f0197a077fd51119115d5dd238481713f47ff02",
+        "best_trained/variables/variables.index": "f37c8b7d24ff47ad74a37a9cbf0cee218ace5d03ad66450583017624a4f897cb",
+        "esm2_t36_3B_UR50D/pytorch_model.bin.index.json": "6b5790c484bc87e377dee81542cce94cf333a5d68fc02a6167b81b36aef612e0",
+        "esm2_t36_3B_UR50D_snapshot_commit": "476b639933c8baad5ad09a60ac1a87f987b656fc",
+    },
+    "unisite_1d": {
+        "uniste_1d_all.pth": "b6e45aaa1d7856a46e74e4146ad39d968feb53f0c4b500c905f59f969eaac80e",
+        "esm2_t33_650M_UR50D.pt": "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c",
+    },
+    "seq2pocket": {
+        "gbs-model-650M.pt": "68ea770bc55a32003eb5ee4a54b28e3db58942a7f709aa1aa09892b36f7b3e00",
+        "smoother-650M.pt": "647decfe7f559868f57e8f0fc11b034c68ffd484fe0c314f15ca7e1df61bf31a",
+        "esm2_t33_650M_UR50D.pt": "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c",
+    },
+    "seq2pocket_cbs": {
+        "cbs-model-650M.pt": "485460245109faa2fca4706f42d1b3743c65542ca3d6a63a6eed4dbc0015b0f0",
+        "smoother-650M.pt": "647decfe7f559868f57e8f0fc11b034c68ffd484fe0c314f15ca7e1df61bf31a",
+        "esm2_t33_650M_UR50D.pt": "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c",
+    },
+    "af2bind": {
+        "attempt_7_2k_lam0-03.zip": "c4e063047d7974e24a087dcbc1a72091b9435f42e20e4feab6e45f1a43983144",
+        "attempt_8_2k_lam0-03.zip": "5da0f9bcecd1922eda40c24b3253351cef83cff92d43c4f3dff11bf5e3c03978",
+        "params_model_1_ptm.npz": "5e564f79af5bcd54ccef6e2a6bb0ff01015d01650ebc41d4575e35f0de9ecc84",
+    },
+    "kalasanty": {
+        "model_scpdb2017.hdf": "abed128aa6a31ee220387d5838c3792fba369fdfc98c57b92762724a5286be17",
+    },
+    "puresnet_v1": {
+        "whole_trained_model1.hdf": "63f3f3321ab6fe58d824518185b821380ee2674369209d025c52489f29c18466",
+    },
+    "allopred": {
+        "svm_model.txt": "43df7296eaf4a5a9dec6befd769f2f32d8297045e0ece233f734b6fbd7a44bdc",
+        "svm_classify_arm64": "636a7add102ebb37dda08b2fb7259db108a99b334169eb34ea6cce2c7029abe7",
+    },
     "deeppocket": {
         "first_model_fold1_best_test_auc_85001.pth.tar": "d166c8a36b2475297193dbe31e5a88ff9b853e343281ef21df537029ba053f9a",
         "seg0_best_test_IOU_91.pth.tar": "aa6d29beda70e79b39504c3bdaf5b42380e9c1e5bc6b0557cb81e9075243faee",
@@ -497,34 +593,16 @@ VERIFIED_CHECKPOINT_SHA256: dict[str, dict[str, str]] = {
         "provided_2_gradient_boruta": "c2fa8788a2bc08aed2bca457a19c8920aa392b2bcc3dd1f5448846d9841da732",
         "provided_2_random_boruta": "f1a5fb30387c30cd2997c9369d3f73dbdb607fd06e1aed161bf62f8bd2630c84",
     },
-    "af2bind": {
-        "attempt_7_2k_lam0-03.zip": "c4e063047d7974e24a087dcbc1a72091b9435f42e20e4feab6e45f1a43983144",
-        "attempt_8_2k_lam0-03.zip": "5da0f9bcecd1922eda40c24b3253351cef83cff92d43c4f3dff11bf5e3c03978",
-        "params_model_1_ptm.npz": "5e564f79af5bcd54ccef6e2a6bb0ff01015d01650ebc41d4575e35f0de9ecc84",
+    "deepallo": {
+        "prot-bert-deepallo-mtl.bin": "0538eb1cce014a86c7880135aad9b097454592d0db62f3f0e144973f3c588ce5",
+        "automl/predictor.pkl": "01501f3537480b5c75811d42310602d79922b1ed2baf76abaf89b63a2aceb6e0",
+        "prot_bert_bfd/pytorch_model.bin": "89a5b439bde4df5e6b09a7e568066a66eabacb69cbca6cbae59e98f9756db804",
     },
-    "unisite_3d": {
-        "uniste_3d_all.pth": "7032624ee4fe3d142c367e9b751c6cc6828f3596c71a1d5f062bd9ad29ff6006",
-        "esm2_t33_650M_UR50D.pt": "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c",
-    },
-    "unisite_1d": {
-        "uniste_1d_all.pth": "b6e45aaa1d7856a46e74e4146ad39d968feb53f0c4b500c905f59f969eaac80e",
-        "esm2_t33_650M_UR50D.pt": "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c",
-    },
-    "seq2pocket": {
-        "gbs-model-650M.pt": "68ea770bc55a32003eb5ee4a54b28e3db58942a7f709aa1aa09892b36f7b3e00",
-        "smoother-650M.pt": "647decfe7f559868f57e8f0fc11b034c68ffd484fe0c314f15ca7e1df61bf31a",
-        "esm2_t33_650M_UR50D.pt": "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c",
-    },
-    "seq2pocket_cbs": {
-        "cbs-model-650M.pt": "485460245109faa2fca4706f42d1b3743c65542ca3d6a63a6eed4dbc0015b0f0",
-        "smoother-650M.pt": "647decfe7f559868f57e8f0fc11b034c68ffd484fe0c314f15ca7e1df61bf31a",
-        "esm2_t33_650M_UR50D.pt": "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c",
-    },
-    "kalasanty": {
-        "model_scpdb2017.hdf": "abed128aa6a31ee220387d5838c3792fba369fdfc98c57b92762724a5286be17",
-    },
-    "puresnet_v1": {
-        "whole_trained_model1.hdf": "63f3f3321ab6fe58d824518185b821380ee2674369209d025c52489f29c18466",
+    "ifsite": {
+        "esm_if1_gvp4_t16_142M_UR50.pt": "be4ba36edec22a9bfaa4946ff6b2815f1f19d8a3d7e0eada8b796d5a0eae9fd4",
+        "lgbm_if1_0.pkl": "9fe6227ba9ffb032b02ca7129400231d989dbb9f1e5481da87bde01fd6ce9913",
+        "lgbm_if1_39.pkl": "bec97a0feb9eef00aaf2851b7547c397f0cd481ecf6b09a76f50f75c1653e9c2",
+        "lgbm_if1_all40_combined_sha256": "7e28718fca16d14d138479113229006c58e5e82b830a050c49eb36fd352a19d7",
     },
 }
 
@@ -630,7 +708,7 @@ def load_ml_manifest(manifest_path: str | Path | None = None) -> dict[str, Any]:
     path = (
         Path(manifest_path)
         if manifest_path is not None
-        else REPO_ROOT / ".tools" / "ml_versions_manifest.json"
+        else tools_root() / "ml_versions_manifest.json"
     )
     if not path.exists() or not path.is_file():
         return {}
@@ -646,7 +724,9 @@ def get_model_checkpoint_sha256(model_key: str) -> dict[str, str]:
     manifest = load_ml_manifest()
     models = manifest.get("models", {})
     if isinstance(models, dict):
-        entry = models.get(model_key, {})
+        entry = models.get(model_key)
+        if not isinstance(entry, dict):
+            entry = models.get(model_key.replace("_", ""), {})
         if isinstance(entry, dict):
             digests = entry.get("checkpoint_sha256", {})
             if isinstance(digests, dict) and digests:
@@ -657,19 +737,20 @@ def get_model_checkpoint_sha256(model_key: str) -> dict[str, str]:
 
 def ml_env_python(env_name: str) -> Path:
     """Resolve the isolated Python executable ``.tools/envs/<env_name>/bin/python``."""
-    return REPO_ROOT / ".tools" / "envs" / env_name / "bin" / "python"
+    return tools_root() / "envs" / env_name / "bin" / "python"
 
 
 def ml_tool_path(rel_path: str | Path) -> Path:
     """Resolve a path relative to ``.tools/`` (e.g. ``p2rank/p2rank_2.5.1/prank``)."""
-    return REPO_ROOT / ".tools" / Path(rel_path)
+    return tools_root() / Path(rel_path)
 
 
 def ml_cache_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     """Return subprocess environment with shared ML caches and safe single-thread OpenMP settings."""
+    t_root = tools_root()
     env = os.environ.copy()
-    env["HF_HOME"] = str(REPO_ROOT / ".tools" / "models" / "hf_cache")
-    env["TORCH_HOME"] = str(REPO_ROOT / ".tools" / "models" / "torch_cache")
+    env["HF_HOME"] = str(t_root / "models" / "hf_cache")
+    env["TORCH_HOME"] = str(t_root / "models" / "torch_cache")
     env["KMP_DUPLICATE_LIB_OK"] = "TRUE"
     env["OMP_NUM_THREADS"] = "1"
     env["OPENBLAS_NUM_THREADS"] = "1"
@@ -677,37 +758,6 @@ def ml_cache_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
         for k, v in extra.items():
             env[str(k)] = str(v)
     return env
-
-
-def run_in_tempdir(
-    cmd: Sequence[str | os.PathLike[str]],
-    *,
-    env: Mapping[str, str] | None = None,
-    timeout: float | None = None,
-    prefix: str = "ml_run_",
-    check: bool = True,
-) -> subprocess.CompletedProcess[str]:
-    """Execute ``cmd`` strictly inside a fresh ``tempfile.TemporaryDirectory()`` with ``cwd=tmpdir``."""
-    cmd_strs = [str(part) for part in cmd]
-    run_env = dict(env) if env is not None else ml_cache_env()
-    effective_timeout = resolve_solver_timeout_sec(timeout)
-    with tempfile.TemporaryDirectory(prefix=prefix) as tmpdir:
-        proc = subprocess.run(
-            cmd_strs,
-            cwd=tmpdir,
-            env=run_env,
-            capture_output=True,
-            text=True,
-            timeout=effective_timeout,
-            start_new_session=True,
-            check=False,
-        )
-    if check and proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip()[:500]
-        raise RuntimeError(
-            f"Command {cmd_strs[0]!r} exited with status {proc.returncode}: {detail}"
-        )
-    return proc
 
 
 def run_python_worker(
@@ -755,72 +805,6 @@ def run_python_worker(
         return json.loads(out_path.read_text(encoding="utf-8"))
 
 
-def apply_se3_permutation(
-    structure: CleanedStructure,
-    *,
-    seed: int = 42,
-) -> tuple[CleanedStructure, np.ndarray, np.ndarray]:
-    """Apply the exact deterministic SO(3) + translation + residue permutation used by ``evalpipe``."""
-    n = len(structure.residues)
-    rng = np.random.default_rng(seed + 9999)
-    q, _ = np.linalg.qr(rng.normal(size=(3, 3)))
-    if np.linalg.det(q) < 0.0:
-        q[:, 0] *= -1.0
-    rot = q
-    trans = np.array([13.7, -24.2, 8.9], dtype=np.float64)
-
-    perm = rng.permutation(n)
-    inv_perm = np.empty(n, dtype=np.int64)
-    inv_perm[perm] = np.arange(n, dtype=np.int64)
-
-    def _xform_pt(pt: np.ndarray) -> np.ndarray:
-        return pt @ rot.T + trans
-
-    new_residues = []
-    for old_i in perm:
-        r = structure.residues[int(old_i)]
-        ca_new = _xform_pt(np.asarray(r.ca_xyz, dtype=np.float64))
-        cb_new = _xform_pt(np.asarray(r.cb_or_centroid_xyz, dtype=np.float64))
-        new_residues.append(
-            r.model_copy(
-                update={
-                    "ca_xyz": (float(ca_new[0]), float(ca_new[1]), float(ca_new[2])),
-                    "cb_or_centroid_xyz": (float(cb_new[0]), float(cb_new[1]), float(cb_new[2])),
-                }
-            )
-        )
-
-    new_heavy = [
-        [
-            (atom_name, elem, _xform_pt(np.asarray(xyz, dtype=np.float64)))
-            for atom_name, elem, xyz in structure.heavy_atoms_by_idx[int(old_i)]
-        ]
-        for old_i in perm
-    ]
-    new_struct = CleanedStructure(
-        pdb_id=structure.pdb_id,
-        cif_path="<in-memory-transformed>",
-        chains=list(structure.chains),
-        method=structure.method,
-        resolution_A=structure.resolution_A,
-        title=structure.title,
-        resolution_tier=structure.resolution_tier,
-        b_factor_valid=structure.b_factor_valid,
-        b_factor_reason=structure.b_factor_reason,
-        stripped_het_counts=dict(structure.stripped_het_counts),
-        residues=new_residues,
-        ca_coords=_xform_pt(np.asarray(structure.ca_coords[perm], dtype=np.float64)),
-        cb_coords=_xform_pt(np.asarray(structure.cb_coords[perm], dtype=np.float64)),
-        rsasa_array=structure.rsasa_array[perm].copy(),
-        ca_neighbors_10a_array=structure.ca_neighbors_10a_array[perm].copy(),
-        z_b_array=structure.z_b_array[perm].copy(),
-        ca_dmat=structure.ca_dmat[np.ix_(perm, perm)].copy(),
-        key_to_idx={r.key: idx for idx, r in enumerate(new_residues)},
-        heavy_atoms_by_idx=new_heavy,
-    )
-    return new_struct, perm, inv_perm
-
-
 def _extract_aligned_scores(
     structure: CleanedStructure,
     result: SolverOutput | Sequence[float] | np.ndarray,
@@ -831,7 +815,10 @@ def _extract_aligned_scores(
         if result.residue_keys == expected_keys:
             return np.asarray(result.residue_scores, dtype=np.float64)
         key_to_idx = {k: i for i, k in enumerate(result.residue_keys)}
-        return np.asarray([result.residue_scores[key_to_idx[k]] for k in expected_keys], dtype=np.float64)
+        return np.asarray(
+            [result.residue_scores[key_to_idx[k]] for k in expected_keys],
+            dtype=np.float64,
+        )
     return np.asarray(result, dtype=np.float64).ravel()
 
 
@@ -871,6 +858,7 @@ __all__ = [
     "THREE_TO_ONE",
     "TIER1_LEAKAGE_CLEAN_TARGETS",
     "TIER1_STRICT_L0_CLEAN_TARGETS",
+    "UNISITE_EMBED_SEQ_SNIPPET",
     "VERIFIED_CHECKPOINT_SHA256",
     "apply_se3_permutation",
     "biophys_python_path",
@@ -890,7 +878,6 @@ __all__ = [
     "resolve_orthosteric_indices",
     "resolve_solver_timeout_sec",
     "resolve_tool",
-    "run_in_tempdir",
     "run_python_worker",
     "structure_coord_hash",
     "three_to_one",

@@ -31,22 +31,23 @@ from scipy.linalg import eigh
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
-from allostery.classical._shared import (
+from allostery._shared import (
+    PRODY_COMPAT_SHIM,
     biophys_python_path,
-    build_anm_hessian,
     canonical_permutation,
+    resolve_orthosteric_indices,
+    resolve_solver_timeout_sec,
+)
+from allostery.classical._shared import (
+    aggregate_seed_scores,
+    build_anm_hessian,
+    clean_symmetric_weights,
     compute_laplacian_pinv,
     isotonic_distance_detrend_matrix,
     isotonic_distance_detrend_scores,
     lowest_nonzero_modes,
-    resolve_orthosteric_indices,
-    resolve_solver_timeout_sec,
 )
-from allostery.classical.graph_diffusion import (
-    _aggregate_seed_scores,
-    _clean_symmetric_weights,
-)
-from evalpipe.contract import SolverMetadata, SolverOutput
+from allostery.interface import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
 from evalpipe.models import ResolutionTier
 
@@ -67,7 +68,7 @@ def _compute_enm_prs_track_a(
     if n == 0:
         return np.zeros(0, dtype=np.float64), np.zeros((0, 0), dtype=np.float64)
 
-    W_sym = _clean_symmetric_weights(graph.weight_matrix)
+    W_sym = clean_symmetric_weights(graph.weight_matrix)
     G = compute_laplacian_pinv(W_sym, keys=keys)
 
     # Isotropic GNM perturbation response: P_ij = (G_ij)^2
@@ -87,7 +88,7 @@ def _compute_enm_prs_track_a(
 
     ortho_idx = resolve_orthosteric_indices(structure, orthosteric_keys)
     # Effector direction prs_mat[j, ortho] = P[j, ortho] / P[j, j]: residues j modulating orthosteric site
-    scores = _aggregate_seed_scores(P_norm, ortho_idx, source_is_row=False)
+    scores = aggregate_seed_scores(P_norm, ortho_idx, source_is_row=False)
 
     if detrend:
         scores = isotonic_distance_detrend_scores(scores, structure.ca_dmat, ortho_idx)
@@ -245,7 +246,7 @@ class ESSATrackASolver:
             )
 
         order, inv_order = canonical_permutation(keys)
-        W_sym = _clean_symmetric_weights(graph.weight_matrix)
+        W_sym = clean_symmetric_weights(graph.weight_matrix)
         W_c = W_sym[np.ix_(order, order)]
         deg = np.sum(W_c, axis=1)
         L_c = np.diag(deg) - W_c
@@ -289,29 +290,10 @@ class ESSATrackASolver:
 # 3. Track B-Physics: Official ProDy 3D ANM PRS (R3 Native)
 # ---------------------------------------------------------------------------
 
-_PRODY_ANM_PRS_SCRIPT = r"""
-import sys
-import numpy as np
-import scipy.linalg as _sla
-
-_orig_eigh = _sla.eigh
-def _compat_eigh(a, *args, turbo=None, eigvals=None, **kwargs):
-    if eigvals is not None and "subset_by_index" not in kwargs:
-        kwargs["subset_by_index"] = eigvals
-    return _orig_eigh(a, *args, **kwargs)
-_sla.eigh = _compat_eigh
-
-import prody
-import prody.dynamics.gnm as _pgnm
-
-_orig_bk = _pgnm.GNMBase.buildKirchhoff
-def _compat_bk(self, coords, cutoff=10.0, gamma=1.0, **kwargs):
-    kwargs["kdtree"] = False
-    return _orig_bk(self, coords, cutoff=cutoff, gamma=gamma, **kwargs)
-_pgnm.GNMBase.buildKirchhoff = _compat_bk
-
-prody.confProDy(verbosity="none")
-
+_PRODY_ANM_PRS_SCRIPT = (
+    "import sys\nimport numpy as np\n"
+    + PRODY_COMPAT_SHIM
+    + r"""
 coords_npy = sys.argv[1]
 cutoff = float(sys.argv[2])
 out_npz = sys.argv[3]
@@ -334,6 +316,7 @@ np.fill_diagonal(P_sym, 0.0)
 
 np.savez(out_npz, prs_mat=prs_mat, P_sym=P_sym)
 """
+)
 
 
 def _compute_enm_prs_anm(
@@ -394,7 +377,7 @@ def _compute_enm_prs_anm(
 
     ortho_idx = resolve_orthosteric_indices(structure, orthosteric_keys)
     # Effector direction prs_mat[j, ortho] = P[j, ortho] / P[j, j]: residues j modulating orthosteric site
-    scores = _aggregate_seed_scores(prs_mat, ortho_idx, source_is_row=False)
+    scores = aggregate_seed_scores(prs_mat, ortho_idx, source_is_row=False)
 
     if detrend:
         scores = isotonic_distance_detrend_scores(scores, structure.ca_dmat, ortho_idx)
@@ -519,29 +502,10 @@ class ENMPRSANMDetrendedSolver:
 # 4. Track B-Physics: Official ProDy ESSA (r_c=10 A, m=10, R3 Fallback)
 # ---------------------------------------------------------------------------
 
-_PRODY_ESSA_SCRIPT = r"""
-import sys
-import numpy as np
-import scipy.linalg as _sla
-
-_orig_eigh = _sla.eigh
-def _compat_eigh(a, *args, turbo=None, eigvals=None, **kwargs):
-    if eigvals is not None and "subset_by_index" not in kwargs:
-        kwargs["subset_by_index"] = eigvals
-    return _orig_eigh(a, *args, **kwargs)
-_sla.eigh = _compat_eigh
-
-import prody
-import prody.dynamics.gnm as _pgnm
-
-_orig_bk = _pgnm.GNMBase.buildKirchhoff
-def _compat_bk(self, coords, cutoff=10.0, gamma=1.0, **kwargs):
-    kwargs["kdtree"] = False
-    return _orig_bk(self, coords, cutoff=cutoff, gamma=gamma, **kwargs)
-_pgnm.GNMBase.buildKirchhoff = _compat_bk
-
-prody.confProDy(verbosity="none")
-
+_PRODY_ESSA_SCRIPT = (
+    "import sys\nimport numpy as np\n"
+    + PRODY_COMPAT_SHIM
+    + r"""
 in_npz = sys.argv[1]
 cutoff = float(sys.argv[2])
 n_modes = int(sys.argv[3])
@@ -572,6 +536,7 @@ zscores = np.asarray(essa.getESSAZscores(), dtype=np.float64).ravel()
 zscores = np.where(np.isfinite(zscores), zscores, 0.0)
 np.save(out_npy, zscores)
 """
+)
 
 
 class ESSAProDySolver:
@@ -776,25 +741,6 @@ class ESSAProDySolver:
 # ---------------------------------------------------------------------------
 
 
-def _build_sbsmma_hessian(
-    coords: np.ndarray,
-    dmat: np.ndarray,
-    k_mat: np.ndarray,
-) -> np.ndarray:
-    """Assemble the exact 3N x 3N anisotropic harmonic Hessian from spring matrix ``k_mat``."""
-    return build_anm_hessian(coords, dmat, k_mat)
-
-
-def _lowest_nonzero_modes(
-    H: np.ndarray,
-    n_modes: int,
-    n_components: int,
-    zero_tol: float = 1e-8,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Extract the lowest ``n_modes`` non-zero eigenmodes ``(eigvals, eigvecs)`` of 3N x 3N ``H``."""
-    return lowest_nonzero_modes(H, n_modes, n_components, zero_tol=zero_tol)
-
-
 def _sbsmma_local_potentials(
     eigvecs: np.ndarray,
     nbr_i: np.ndarray,
@@ -932,11 +878,11 @@ class SBSMMASolver:
                     k_bound[:, o] += self.alpha * k0[:, o]
             np.fill_diagonal(k_bound, 0.0)
 
-        H_free = _build_sbsmma_hessian(coords_c, dmat_c, k0)
-        H_bound = _build_sbsmma_hessian(coords_c, dmat_c, k_bound)
+        H_free = build_anm_hessian(coords_c, dmat_c, k0)
+        H_bound = build_anm_hessian(coords_c, dmat_c, k_bound)
 
-        ev_f, vec_f = _lowest_nonzero_modes(H_free, self.n_modes, int(n_comp))
-        ev_b, vec_b = _lowest_nonzero_modes(H_bound, self.n_modes, int(n_comp))
+        ev_f, vec_f = lowest_nonzero_modes(H_free, self.n_modes, int(n_comp))
+        ev_b, vec_b = lowest_nonzero_modes(H_bound, self.n_modes, int(n_comp))
         m_common = min(ev_f.size, ev_b.size)
 
         if m_common == 0:

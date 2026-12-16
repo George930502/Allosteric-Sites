@@ -15,9 +15,9 @@ Implements:
 
 from __future__ import annotations
 
+import heapq
 import math
 import os
-import re
 import subprocess
 import tempfile
 import time
@@ -28,26 +28,26 @@ from typing import Any
 
 import numpy as np
 
-from allostery.classical._shared import (
-    adfr_tool_path,
+from allostery._shared import (
+    RNUM_ICODE_RE,
     biophys_python_path,
     build_pdb_residue_lookup,
     canonical_permutation,
     canonicalize_se3_structure,
-    isotonic_distance_detrend_matrix,
-    isotonic_distance_detrend_scores,
-    proflex_home_path,
     resolve_orthosteric_indices,
     resolve_solver_timeout_sec,
     resolve_tool,
     write_cleaned_pdb,
 )
-from evalpipe.contract import SolverMetadata, SolverOutput
+from allostery.classical._shared import (
+    adfr_tool_path,
+    isotonic_distance_detrend_matrix,
+    isotonic_distance_detrend_scores,
+    proflex_home_path,
+)
+from allostery.interface import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
 from evalpipe.models import ResolutionTier
-
-_RNUM_ICODE_RE = re.compile(r"^(-?\d+)([A-Za-z]?)$")
-
 
 # ---------------------------------------------------------------------------
 # 1. Ohm (Wang et al. 2020) — Official C++20 binary on R1/R2, Cα MC on R3
@@ -88,7 +88,7 @@ def _parse_ohm_index_file(
         if len(chain_part) != 2 or len(res_part) != 2:
             continue
         pdb_chain = chain_part[1].strip()
-        m = _RNUM_ICODE_RE.match(res_part[0].strip())
+        m = RNUM_ICODE_RE.match(res_part[0].strip())
         if m is None:
             continue
         resseq = int(m.group(1))
@@ -208,8 +208,6 @@ def _run_ohm_r3_ca_percolation(
     for src in canon_ortho:
         dist[src] = 0.0
     # Dijkstra from multi-source orthosteric set
-    import heapq
-
     heap: list[tuple[float, int]] = [(0.0, src) for src in canon_ortho]
     heapq.heapify(heap)
     while heap:
@@ -533,11 +531,10 @@ class OhmDetrendedSolver:
 
 
 # ---------------------------------------------------------------------------
-# 3. Frustratometer AWSEM (Ferreiro 2007 / Parra 2016 / ParraLab 2026)
+# 2. Frustratometer AWSEM (Ferreiro 2007 / Parra 2016 / ParraLab 2026)
 # ---------------------------------------------------------------------------
 
 _FRUSTRATOMETER_WORKER_SCRIPT = r'''
-import json
 import random
 import sys
 from pathlib import Path
@@ -635,7 +632,7 @@ def parse_frustratometer_5adens_file(
         parts = stripped.split()
         if len(parts) <= col_idx:
             continue
-        m = _RNUM_ICODE_RE.match(parts[0])
+        m = RNUM_ICODE_RE.match(parts[0])
         if m is None:
             continue
         resseq = int(m.group(1))
@@ -708,8 +705,8 @@ def parse_frustratometer_configurational_file(
         parts = stripped.split()
         if len(parts) < 12:
             continue
-        m1 = _RNUM_ICODE_RE.match(parts[0])
-        m2 = _RNUM_ICODE_RE.match(parts[1])
+        m1 = RNUM_ICODE_RE.match(parts[0])
+        m2 = RNUM_ICODE_RE.match(parts[1])
         if m1 is None or m2 is None:
             continue
         try:
@@ -921,7 +918,7 @@ def parse_proflex_flex_pdb(
 
 
 # ---------------------------------------------------------------------------
-# Solver 4: ProFlexRigiditySolver (FIRST / ProFlex, GPL-2.0)
+# 3. ProFlexRigiditySolver (FIRST / ProFlex, GPL-2.0)
 # ---------------------------------------------------------------------------
 
 

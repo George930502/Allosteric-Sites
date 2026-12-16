@@ -27,115 +27,28 @@ from typing import Any
 
 import numpy as np
 
-from allostery.classical._shared import (
-    adfr_tool_path,
+from allostery._shared import (
+    RNUM_ICODE_RE,
     biophys_python_path,
     build_pdb_residue_lookup,
     canonicalize_se3_structure,
+    is_ca_only_structure,
+    parse_fpocket_pocket_atom_residues,
     resolve_solver_timeout_sec,
     resolve_tool,
+    run_fpocket,
     write_cleaned_pdb,
 )
-from evalpipe.contract import SolverMetadata, SolverOutput
+from allostery.classical._shared import adfr_tool_path
+from allostery.interface import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
-from evalpipe.models import ResolutionTier
 
-_FPOCKET_SCORE_RE = re.compile(r"HEADER\s+0\s+-\s+Pocket\s+Score\s*:\s*([+-]?\d+(?:\.\d+)?)")
-_FPOCKET_DRUG_RE = re.compile(r"HEADER\s+1\s+-\s+Drug\s+Score\s*:\s*([+-]?\d+(?:\.\d+)?)")
 _FPOCKET_CONVEX_VOL_RE = re.compile(
     r"HEADER\s+10\s+-\s+Pocket\s+volume\s*\(convex\s+hull\)\s*:\s*([+-]?\d+(?:\.\d+)?)"
 )
 _FPOCKET_ALPHA_COUNT_RE = re.compile(
     r"HEADER\s+2\s+-\s+Number\s+of\s+alpha\s+spheres\s*:\s*([+-]?\d+(?:\.\d+)?)"
 )
-_RNUM_ICODE_RE = re.compile(r"^(-?\d+)([A-Za-z]?)$")
-
-
-def parse_fpocket_output_dir(
-    out_dir: Path,
-    residue_map: list[dict[str, Any]],
-    n_residues: int,
-) -> tuple[np.ndarray, np.ndarray, int]:
-    """Parse FPocket ``*_out/pockets/pocket*_atm.pdb`` files into per-residue druggability and pocket scores.
-
-    Returns ``(drug_scores, pocket_scores, n_pockets)`` aligned to original ``structure.residues`` indices.
-    """
-    drug_scores = np.zeros(n_residues, dtype=np.float64)
-    pocket_scores = np.zeros(n_residues, dtype=np.float64)
-    pockets_dir = out_dir / "pockets"
-    if not pockets_dir.exists():
-        return drug_scores, pocket_scores, 0
-
-    lookup = build_pdb_residue_lookup(residue_map)
-    pocket_files = sorted(pockets_dir.glob("pocket*_atm.pdb"))
-    n_pockets = 0
-
-    for pfile in pocket_files:
-        text = pfile.read_text(encoding="utf-8", errors="ignore")
-        drug_match = _FPOCKET_DRUG_RE.search(text)
-        score_match = _FPOCKET_SCORE_RE.search(text)
-        drug_val = float(drug_match.group(1)) if drug_match else 0.0
-        score_val = float(score_match.group(1)) if score_match else 0.0
-        if not math.isfinite(drug_val):
-            drug_val = 0.0
-        if not math.isfinite(score_val):
-            score_val = 0.0
-        drug_val = max(0.0, drug_val)
-        score_val = max(0.0, score_val)
-        n_pockets += 1
-
-        seen_indices: set[int] = set()
-        for line in text.splitlines():
-            if not line.startswith("ATOM  ") or len(line) < 27:
-                continue
-            chain = line[21].strip()
-            resseq_str = line[22:26].strip()
-            icode = line[26].strip()
-            try:
-                resseq = int(resseq_str)
-            except ValueError:
-                continue
-            orig_idx = lookup.get((chain, resseq, icode))
-            if orig_idx is None:
-                orig_idx = lookup.get((chain, resseq, ""))
-            if orig_idx is not None:
-                seen_indices.add(orig_idx)
-
-        for idx in seen_indices:
-            if drug_val > drug_scores[idx]:
-                drug_scores[idx] = drug_val
-            if score_val > pocket_scores[idx]:
-                pocket_scores[idx] = score_val
-
-    return drug_scores, pocket_scores, n_pockets
-
-
-def run_fpocket_on_pdb(
-    pdb_path: Path,
-    residue_map: list[dict[str, Any]],
-    n_residues: int,
-    *,
-    fpocket_bin: Path | None = None,
-    timeout_sec: float | None = None,
-) -> tuple[np.ndarray, np.ndarray, int]:
-    """Run MIT ``fpocket`` with default parameters on ``pdb_path`` and parse residue scores."""
-    exe = fpocket_bin if fpocket_bin is not None else resolve_tool("fpocket")
-    proc = subprocess.run(
-        [str(exe), "-f", str(pdb_path)],
-        cwd=str(pdb_path.parent),
-        capture_output=True,
-        text=True,
-        timeout=resolve_solver_timeout_sec(timeout_sec),
-        start_new_session=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"fpocket exited with status {proc.returncode} on {pdb_path.name}: "
-            f"{(proc.stderr or proc.stdout).strip()[:400]}"
-        )
-    out_dir = pdb_path.parent / f"{pdb_path.stem}_out"
-    return parse_fpocket_output_dir(out_dir, residue_map, n_residues)
 
 
 def parse_ghecom_res_file(
@@ -160,7 +73,7 @@ def parse_ghecom_res_file(
         parts = stripped.split()
         if len(parts) < 8:
             continue
-        m = _RNUM_ICODE_RE.match(parts[0])
+        m = RNUM_ICODE_RE.match(parts[0])
         if m is None:
             continue
         resseq = int(m.group(1))
@@ -215,24 +128,7 @@ def parse_fpocket_volume_dir(
         vol_val = max(0.0, vol_val)
         n_pockets += 1
 
-        seen_indices: set[int] = set()
-        for line in text.splitlines():
-            if not line.startswith("ATOM  ") or len(line) < 27:
-                continue
-            chain = line[21].strip()
-            resseq_str = line[22:26].strip()
-            icode = line[26].strip()
-            try:
-                resseq = int(resseq_str)
-            except ValueError:
-                continue
-            orig_idx = lookup.get((chain, resseq, icode))
-            if orig_idx is None:
-                orig_idx = lookup.get((chain, resseq, ""))
-            if orig_idx is not None:
-                seen_indices.add(orig_idx)
-
-        for idx in seen_indices:
+        for idx in parse_fpocket_pocket_atom_residues(text, lookup):
             if vol_val > vol_scores[idx]:
                 vol_scores[idx] = vol_val
 
@@ -289,7 +185,7 @@ class FPocketVolumeSolver:
     ) -> SolverOutput:
         del graph, orthosteric_keys, seed
         t0 = time.perf_counter()
-        if structure.resolution_tier == ResolutionTier.R3:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "FPocketVolumeSolver requires heavy-atom coordinates (Tier R1/R2); "
                 "Tier R3 C-alpha-only structures are unsupported."
@@ -297,25 +193,14 @@ class FPocketVolumeSolver:
 
         n = len(structure.residues)
         canon = canonicalize_se3_structure(structure)
-        exe = self._fpocket_bin if self._fpocket_bin is not None else resolve_tool("fpocket")
         with tempfile.TemporaryDirectory(prefix="fpocket_vol_") as tmpdir:
             pdb_path = Path(tmpdir) / f"{structure.pdb_id.lower() or 'apo'}.pdb"
             residue_map = write_cleaned_pdb(canon, pdb_path)
-            proc = subprocess.run(
-                [str(exe), "-f", str(pdb_path)],
-                cwd=str(pdb_path.parent),
-                capture_output=True,
-                text=True,
-                timeout=resolve_solver_timeout_sec(self._timeout_sec),
-                start_new_session=True,
-                check=False,
+            out_dir = run_fpocket(
+                pdb_path,
+                fpocket_bin=self._fpocket_bin,
+                timeout_sec=self._timeout_sec,
             )
-            if proc.returncode != 0:
-                raise RuntimeError(
-                    f"fpocket exited with status {proc.returncode} on {pdb_path.name}: "
-                    f"{(proc.stderr or proc.stdout).strip()[:400]}"
-                )
-            out_dir = pdb_path.parent / f"{pdb_path.stem}_out"
             vol_scores, _ = parse_fpocket_volume_dir(out_dir, residue_map, n)
 
         final_scores = np.where(np.isfinite(vol_scores), vol_scores, 0.0)
@@ -330,7 +215,7 @@ class FPocketVolumeSolver:
 
 
 class GHECOMSolver:
-    """CB4 Secondary #12: GHECOM multiscale mathematical-morphology pocketness (Kawabata 2010)."""
+    """GHECOM multiscale mathematical-morphology pocketness (Kawabata 2010)."""
 
     def __init__(
         self,
@@ -377,7 +262,7 @@ class GHECOMSolver:
     ) -> SolverOutput:
         del graph, orthosteric_keys, seed
         t0 = time.perf_counter()
-        if structure.resolution_tier == ResolutionTier.R3:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "GHECOMSolver requires heavy-atom coordinates (Tier R1/R2); "
                 "Tier R3 C-alpha-only structures are unsupported."
@@ -445,7 +330,7 @@ def parse_pykvfinder_output_json(
                 continue
             res_str = str(entry[0]).strip()
             chain = str(entry[1]).strip()
-            m = _RNUM_ICODE_RE.match(res_str)
+            m = RNUM_ICODE_RE.match(res_str)
             if m is None:
                 continue
             resseq = int(m.group(1))
@@ -560,7 +445,7 @@ def parse_autosite_output_dir(
 
 
 # ---------------------------------------------------------------------------
-# Solver 2: PyKVFinderSolver (pyKVFinder, GPL-3.0)
+# 3. PyKVFinderSolver (pyKVFinder, GPL-3.0)
 # ---------------------------------------------------------------------------
 
 _PYKVFINDER_RUNNER_SCRIPT = """
@@ -578,24 +463,18 @@ res = pyKVFinder.run_workflow(
     probe_out=4.0,
     removal_distance=2.4,
     volume_cutoff=5.0,
-    include_depth=True,
-    include_hydropathy=True,
-    hydrophobicity_scale="EisenbergWeiss",
+    include_depth=False,
+    include_hydropathy=False,
     surface="SES",
     nthreads=1,
 )
 
 if res is None:
-    payload = {"ncav": 0, "volume": {}, "avg_depth": {}, "max_depth": {}, "avg_hydropathy": {}, "residues": {}}
+    payload = {"ncav": 0, "volume": {}, "residues": {}}
 else:
     payload = {
         "ncav": int(res.ncav),
         "volume": {str(k): float(v) for k, v in (res.volume or {}).items() if isinstance(v, (int, float))},
-        "avg_depth": {str(k): float(v) for k, v in (res.avg_depth or {}).items() if isinstance(v, (int, float))},
-        "max_depth": {str(k): float(v) for k, v in (res.max_depth or {}).items() if isinstance(v, (int, float))},
-        "avg_hydropathy": {
-            str(k): float(v) for k, v in (res.avg_hydropathy or {}).items() if isinstance(v, (int, float))
-        },
         "residues": {str(k): [[str(x) for x in r] for r in v] for k, v in (res.residues or {}).items()},
     }
 
@@ -653,7 +532,7 @@ class PyKVFinderSolver:
     ) -> SolverOutput:
         del graph, orthosteric_keys, seed
         t0 = time.perf_counter()
-        if structure.resolution_tier == ResolutionTier.R3:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "PyKVFinderSolver requires heavy-atom van der Waals coordinates (Tier R1/R2); "
                 "Tier R3 C-alpha-only structures are unsupported."
@@ -700,7 +579,7 @@ class PyKVFinderSolver:
 
 
 # ---------------------------------------------------------------------------
-# Solver 3: AutoSiteSolver (ADFRsuite 1.0 / AutoGrid4, LGPL/GPL)
+# 4. AutoSiteSolver (ADFRsuite 1.0 / AutoGrid4, LGPL/GPL)
 # ---------------------------------------------------------------------------
 
 
@@ -753,7 +632,7 @@ class AutoSiteSolver:
     ) -> SolverOutput:
         del graph, orthosteric_keys, seed
         t0 = time.perf_counter()
-        if structure.resolution_tier == ResolutionTier.R3:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "AutoSiteSolver requires all-atom coordinates and polar hydrogens for AutoGrid4 maps "
                 "(Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
@@ -830,9 +709,7 @@ __all__ = [
     "GHECOMSolver",
     "PyKVFinderSolver",
     "parse_autosite_output_dir",
-    "parse_fpocket_output_dir",
     "parse_fpocket_volume_dir",
     "parse_ghecom_res_file",
     "parse_pykvfinder_output_json",
-    "run_fpocket_on_pdb",
 ]

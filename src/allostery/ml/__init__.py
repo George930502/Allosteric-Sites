@@ -9,12 +9,12 @@ physicochemical descriptors in ``pocket_descriptors``:
 
 from __future__ import annotations
 
+from allostery.interface import AllostericSolver
 from allostery.ml.pocket_descriptors import (
     FPocketDrugScoreSolver,
     FPocketPocketScoreSolver,
     P2RankSolver,
 )
-from evalpipe.contract import AllostericSolver
 
 TRADITIONAL_ML_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
     "fpocket": FPocketPocketScoreSolver,

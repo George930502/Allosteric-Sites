@@ -13,7 +13,7 @@ the canonical ``AllostericSolver`` contract (``paradigm="hybrid_prior"``,
    FPocket supervised PLS/Drug score).
 2. ``APOPSolver`` (``apop``; Kumar, Kaynak, Dorman, Doruker & Jernigan, *Bioinformatics* 2023,
    DOI ``10.1093/bioinformatics/btad275``): Wraps official ``github.com/Ambuj-UF/APOP``
-   verbatim (per Milestone 1 decision ``M1-D3``), combining ``FPocket`` cavity residue
+   verbatim, combining ``FPocket`` cavity residue
    lists and Local Hydrophobic Density (``val[7]``, zero FPocket PLS/Drug score) with
    ``GNM`` ($R_c = 10$ A, intra-pocket $\\gamma = 10$) perturbation eigenvalue shifts
    $s_p = (z_p + z_{h_p}) / 2$ across all chains (``chain="All"``).
@@ -36,194 +36,28 @@ from typing import Any
 
 import numpy as np
 
-from allostery.classical._shared import (
-    REPO_ROOT,
+from allostery._shared import (
+    PRODY_COMPAT_SHIM,
     biophys_python_path,
     build_pdb_residue_lookup,
     canonicalize_se3_structure,
+    is_ca_only_structure,
     resolve_solver_timeout_sec,
     resolve_tool,
+    tools_root,
+    write_sequential_cleaned_pdb,
 )
-from evalpipe.contract import AllostericSolver, SolverMetadata, SolverOutput
+from allostery.interface import AllostericSolver, SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
-from evalpipe.models import ResolutionTier
-
-_CHAIN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-_BACKBONE_ATOM_ORDER: dict[str, int] = {"N": 0, "CA": 1, "C": 2, "O": 3, "CB": 4}
-
-
-def _format_pdb_atom_name(atom_name: str, element: str) -> str:
-    clean = atom_name.strip().upper()[:4]
-    elem = element.strip().upper()
-    if len(clean) == 4:
-        return clean
-    if len(elem) == 2 and clean.startswith(elem):
-        return f"{clean:<4s}"
-    return f" {clean:<3s}"
-
-
-def write_sequential_cleaned_pdb(
-    structure: CleanedStructure,
-    pdb_path: Path,
-) -> list[dict[str, Any]]:
-    """Serialize ``structure`` to a canonical PDB with collision-free sequential ``resseq``.
-
-    Both ``ProDy`` ``ESSA.scanPockets()`` (``(chid, resnum)`` lookup) and ``APOP``
-    (``str(res_id) + chain_id`` lookup) ignore PDB insertion codes and assume positive
-    integer residue numbers. Renumbering each canonical chain sequentially ``1..M``
-    with blank insertion code eliminates insertion-code collisions (e.g., Ambler
-    numbering on TEM-1 ``1BTL``) and negative residue numbers while preserving exact
-    1-to-1 bijective mapping via ``residue_map``.
-    """
-    n = len(structure.residues)
-    ordered_indices = sorted(
-        range(n),
-        key=lambda i: (
-            structure.residues[i].chain,
-            structure.residues[i].auth_seq_id,
-            structure.residues[i].ins_code,
-            structure.residues[i].key,
-        ),
-    )
-
-    unique_chains = sorted({structure.residues[i].chain for i in ordered_indices})
-    chain_map: dict[str, str] = {}
-    used_chars: set[str] = set()
-    for ch in unique_chains:
-        if len(ch) == 1 and ch in _CHAIN_ALPHABET and ch not in used_chars:
-            chain_map[ch] = ch
-            used_chars.add(ch)
-    for ch in unique_chains:
-        if ch in chain_map:
-            continue
-        assigned: str | None = None
-        for cand in _CHAIN_ALPHABET:
-            if cand not in used_chars:
-                assigned = cand
-                break
-        if assigned is None:
-            raise ValueError(f"Too many distinct chains ({len(unique_chains)}) for single-char PDB format")
-        chain_map[ch] = assigned
-        used_chars.add(assigned)
-
-    lines: list[str] = []
-    residue_map: list[dict[str, Any]] = []
-    next_seq: dict[str, int] = {}
-    atom_serial = 1
-    prev_orig_idx: int | None = None
-    prev_pdb_chain: str | None = None
-    prev_comp = ""
-    prev_resseq = 0
-
-    for orig_idx in ordered_indices:
-        res = structure.residues[orig_idx]
-        pdb_chain = chain_map[res.chain]
-        comp = res.comp.strip().upper()[:3]
-
-        if prev_orig_idx is not None and prev_pdb_chain is not None:
-            prev_res = structure.residues[prev_orig_idx]
-            need_ter = res.chain != prev_res.chain
-            if not need_ter:
-                seq_gap = res.auth_seq_id - prev_res.auth_seq_id
-                ca_dist = float(structure.ca_dmat[prev_orig_idx, orig_idx])
-                if seq_gap > 1 or ca_dist > 4.5:
-                    need_ter = True
-            if need_ter:
-                lines.append(
-                    f"TER   {atom_serial % 100000:5d}      {prev_comp:>3s} {prev_pdb_chain:1s}{prev_resseq:4d} "
-                )
-                atom_serial += 1
-
-        resseq = next_seq.get(pdb_chain, 1)
-        next_seq[pdb_chain] = resseq + 1
-
-        atoms = list(structure.heavy_atoms_by_idx[orig_idx])
-        if not atoms:
-            atoms = [("CA", "C", np.asarray(structure.ca_coords[orig_idx], dtype=np.float64))]
-
-        normalized_atoms: list[tuple[str, str, np.ndarray]] = []
-        for atom_name, elem, xyz in atoms:
-            aname_clean = atom_name.strip().upper()
-            el_clean = (elem.strip().upper() or aname_clean[:1])[:2]
-            if comp == "MET" and aname_clean == "SE":
-                aname_clean = "SD"
-                el_clean = "S"
-            normalized_atoms.append((aname_clean, el_clean, xyz))
-        normalized_atoms.sort(key=lambda item: (_BACKBONE_ATOM_ORDER.get(item[0], 100), item[0]))
-
-        for atom_name, el_clean, xyz in normalized_atoms:
-            atom_field = _format_pdb_atom_name(atom_name, el_clean)
-            x, y, z = float(xyz[0]), float(xyz[1]), float(xyz[2])
-            lines.append(
-                f"ATOM  {atom_serial % 100000:5d} {atom_field} {comp:>3s} {pdb_chain:1s}"
-                f"{resseq:4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00"
-                f"          {el_clean:>2s}  "
-            )
-            atom_serial += 1
-
-        residue_map.append(
-            {
-                "pdb_chain": pdb_chain,
-                "resseq": resseq,
-                "icode": "",
-                "idx": orig_idx,
-                "key": res.key,
-                "comp": comp,
-                "orig_chain": res.chain,
-                "auth_seq_id": res.auth_seq_id,
-            }
-        )
-        prev_orig_idx = orig_idx
-        prev_pdb_chain = pdb_chain
-        prev_comp = comp
-        prev_resseq = resseq
-
-    if prev_pdb_chain is not None:
-        lines.append(
-            f"TER   {atom_serial % 100000:5d}      {prev_comp:>3s} {prev_pdb_chain:1s}{prev_resseq:4d} "
-        )
-    lines.append("END")
-    pdb_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return residue_map
-
-
-def _is_ca_only_or_r3(structure: CleanedStructure) -> bool:
-    if structure.resolution_tier == ResolutionTier.R3:
-        return True
-    max_atoms = max((len(atoms) for atoms in structure.heavy_atoms_by_idx), default=0)
-    return max_atoms <= 1
-
 
 # ---------------------------------------------------------------------------
 # 1. ESSAFPocketSolver (ProDy 2.4.1 ESSA.scanPockets + rankPockets, H-CC)
 # ---------------------------------------------------------------------------
 
-_ESSA_FPOCKET_WORKER_SCRIPT = r"""
-import json
-import os
-import sys
-from pathlib import Path
-import numpy as np
-import scipy.linalg as _sla
-
-_orig_eigh = _sla.eigh
-def _compat_eigh(a, *args, turbo=None, eigvals=None, **kwargs):
-    if eigvals is not None and "subset_by_index" not in kwargs:
-        kwargs["subset_by_index"] = eigvals
-    return _orig_eigh(a, *args, **kwargs)
-_sla.eigh = _compat_eigh
-
-import prody
-import prody.dynamics.gnm as _pgnm
-
-_orig_bk = _pgnm.GNMBase.buildKirchhoff
-def _compat_bk(self, coords, cutoff=10.0, gamma=1.0, **kwargs):
-    kwargs["kdtree"] = False
-    return _orig_bk(self, coords, cutoff=cutoff, gamma=gamma, **kwargs)
-_pgnm.GNMBase.buildKirchhoff = _compat_bk
-
-prody.confProDy(verbosity="none")
-
+_ESSA_FPOCKET_WORKER_SCRIPT = (
+    "import json\nimport subprocess\nimport sys\nfrom pathlib import Path\nimport numpy as np\n"
+    + PRODY_COMPAT_SHIM
+    + r"""
 pdb_path = Path(sys.argv[1])
 cutoff = float(sys.argv[2])
 n_modes = int(sys.argv[3])
@@ -240,10 +74,16 @@ essa.scanResidues(n_modes=n_modes, enm="gnm", cutoff=cutoff)
 
 # Pre-check fpocket pocket detection so 0-pocket structures exit cleanly
 prody.writePDB("target_pro", essa._heavy)
-rc = os.system("fpocket -f target_pro.pdb > /dev/null 2>&1")
+fp_proc = subprocess.run(
+    ["fpocket", "-f", "target_pro.pdb"],
+    cwd=str(Path.cwd()),
+    capture_output=True,
+    text=True,
+    check=False,
+)
 pockets_dir = Path("target_pro_out") / "pockets"
 pocket_pdbs = sorted(pockets_dir.glob("pocket*_atm.pdb")) if pockets_dir.exists() else []
-if rc != 0 or not pocket_pdbs:
+if fp_proc.returncode != 0 or not pocket_pdbs:
     payload = {
         "n_pockets": 0,
         "ranked_pockets": [],
@@ -318,6 +158,7 @@ payload = {
 }
 out_json.write_text(json.dumps(payload), encoding="utf-8")
 """
+)
 
 
 def parse_essa_fpocket_payload(
@@ -390,14 +231,15 @@ class ESSAFPocketSolver(AllostericSolver):
         n_modes: int = 10,
         biophys_python: Path | None = None,
         fpocket_bin: Path | None = None,
-        canonicalize: bool = True,
+        canonicalize_se3: bool = True,
+        canonicalize: bool | None = None,
         timeout_sec: float | None = None,
     ) -> None:
         self._cutoff = float(cutoff)
         self._n_modes = int(n_modes)
         self._biophys_python = biophys_python
         self._fpocket_bin = fpocket_bin
-        self._canonicalize = bool(canonicalize)
+        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="essa_fpocket",
@@ -440,7 +282,7 @@ class ESSAFPocketSolver(AllostericSolver):
         n = len(structure.residues)
         if n == 0:
             raise ValueError("ESSAFPocketSolver requires a non-empty CleanedStructure.")
-        if _is_ca_only_or_r3(structure):
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "ESSAFPocketSolver requires all-atom heavy coordinates for FPocket + ProDy ESSA "
                 "(Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
@@ -501,7 +343,7 @@ class ESSAFPocketSolver(AllostericSolver):
 
 
 # ---------------------------------------------------------------------------
-# 2. APOPSolver (Official Ambuj-UF/APOP verbatim wrapper, M1-D3, H-CC)
+# 2. APOPSolver (Official Ambuj-UF/APOP verbatim wrapper, H-CC)
 # ---------------------------------------------------------------------------
 
 _APOP_WORKER_SCRIPT = r"""
@@ -531,7 +373,7 @@ model.prep_mol()
 model_normal = GNM(model.coords, model.calpha, model.tip, model.coord_tips, cutoff=model.cutoff)
 eigen_vectors_l, eigen_values_l = model_normal.calculate_modes()
 
-# Run official upstream Allostery.psse_poc verbatim (M1-D3: zero alteration to mode-matching)
+# Run official upstream Allostery.psse_poc verbatim (zero alteration to mode-matching)
 raw_psse = {}
 for pkey in sorted(model.pocket_data.keys()):
     raw_psse[pkey] = float(model.psse_poc(eigen_values_l, eigen_vectors_l, model.pocket_data[pkey]))
@@ -542,7 +384,7 @@ psse_std = float(np.std(psse_vals))
 if psse_std > 0.0 and math.isfinite(psse_std):
     store_psse = {k: float((v - psse_mean) / psse_std) for k, v in raw_psse.items()}
 else:
-    # Thin 1-pocket / zero-variance NaN safety guard only (M1-D3)
+    # Thin 1-pocket / zero-variance NaN safety guard only
     store_psse = {k: 0.0 for k in raw_psse}
 
 all_pocket_features = model.pull_pocket_features()
@@ -557,7 +399,7 @@ else:
 
 pockets_out = []
 for pkey in sorted(store_psse.keys()):
-    pbase = Path(pkey).name.rstrip("_atm.pdb")
+    pbase = Path(pkey).name.removesuffix("_atm.pdb")
     hz = hydro_zscore.get(pbase, 0.0)
     apop_score = float(np.mean([store_psse[pkey], hz]))
     res_list = sorted(set(str(r) for r in model.pocket_data[pkey]))
@@ -642,7 +484,7 @@ def parse_apop_payload(
 
 
 class APOPSolver(AllostericSolver):
-    """Official ``Ambuj-UF/APOP`` verbatim wrapper (Kumar et al. 2023; ``H-CC``, ``M1-D3``)."""
+    """Official ``Ambuj-UF/APOP`` verbatim wrapper (Kumar et al. 2023; ``H-CC``)."""
 
     def __init__(
         self,
@@ -651,14 +493,15 @@ class APOPSolver(AllostericSolver):
         apop_repo: Path | None = None,
         biophys_python: Path | None = None,
         fpocket_bin: Path | None = None,
-        canonicalize: bool = True,
+        canonicalize_se3: bool = True,
+        canonicalize: bool | None = None,
         timeout_sec: float | None = None,
     ) -> None:
         self._cutoff = float(cutoff)
         self._apop_repo = apop_repo
         self._biophys_python = biophys_python
         self._fpocket_bin = fpocket_bin
-        self._canonicalize = bool(canonicalize)
+        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="apop",
@@ -685,8 +528,8 @@ class APOPSolver(AllostericSolver):
                 "one_pocket_std_zero_nan_guard": True,
                 "canonicalized_for_se3": self._canonicalize,
                 "r3_compatible": False,
-                "m1_d3_upstream_disclosures": {
-                    "policy": "Verbatim upstream mode-matching preserved per M1-D3; only thin 1-pocket std==0 NaN guard added",
+                "upstream_disclosures": {
+                    "policy": "Verbatim upstream mode-matching preserved; thin 1-pocket std==0 NaN guard added",
                     "allostery_py_170_197": "Unguarded numpy.std(...) division in psse_dict and hydro_zscore causes NaN on 1-pocket or uniform-variance targets (guarded safely -> 0.0).",
                     "allostery_py_219_227": "Upstream slices perturbed eigenvectors [1:10] (9 modes) rather than paper Section 2.2.2's 15 modes (preserved verbatim).",
                     "allostery_py_220_225": "Upstream resets rem_mode=None before eigen_vectors2.pop(rem_mode), triggering silently caught TypeError and non-injective mode matching (preserved verbatim).",
@@ -708,13 +551,13 @@ class APOPSolver(AllostericSolver):
         n = len(structure.residues)
         if n == 0:
             raise ValueError("APOPSolver requires a non-empty CleanedStructure.")
-        if _is_ca_only_or_r3(structure):
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "APOPSolver requires all-atom heavy coordinates for FPocket + APOP GNM "
                 "(Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
             )
 
-        apop_repo = self._apop_repo if self._apop_repo is not None else REPO_ROOT / ".tools" / "repos" / "APOP"
+        apop_repo = self._apop_repo if self._apop_repo is not None else tools_root() / "repos" / "APOP"
         if not (apop_repo / "src" / "allostery.py").exists():
             raise FileNotFoundError(
                 f"Official APOP repository not found at {apop_repo}. "

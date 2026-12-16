@@ -14,8 +14,15 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from evalpipe import HARNESS_VERSION
 from evalpipe.hygiene import CleanedStructure, GraphBundle
-from evalpipe.models import ProjectedSite, ResolutionTier
+from evalpipe.models import (
+    BenchmarkArchetype,
+    BenchmarkStratum,
+    BenchmarkTier,
+    ProjectedSite,
+    ResolutionTier,
+)
 
 TaxonomyGroup = Literal[
     "classical",
@@ -28,7 +35,15 @@ TaxonomyGroup = Literal[
     "sanity_control",
 ]
 
-HybridSubtype = Literal["H-CC", "H-CM", "H-CD", "H-MD"]
+HybridSubtype = Literal[
+    "H-CC",
+    "H-CM",
+    "H-CD",
+    "H-MD",
+    "H-CQ",
+    "H-MQ",
+    "H-DQ",
+]
 
 R3Policy = Literal[
     "native_ca",
@@ -37,12 +52,51 @@ R3Policy = Literal[
     "unsupported",
 ]
 
-BenchmarkTier = Literal[
-    "tier1_dev",
-    "tier2_holdout",
-    "tier3_challenge",
-    "aux_rigid_negatives",
+LivenessMode = Literal[
+    "cpu_progress",
+    "wall_clock",
 ]
+
+TargetFailureStatus = Literal[
+    "failed_stall",
+    "failed_compute_ceiling",
+    "failed_crash",
+    "failed_degenerate",
+    "failed",
+    "timeout",
+    "failed_timeout",
+    "failed_error",
+]
+
+FAILED_STATUSES: frozenset[str] = frozenset(
+    {
+        "failed_stall",
+        "failed_compute_ceiling",
+        "failed_crash",
+        "failed_degenerate",
+        "failed",
+        "timeout",
+        "failed_timeout",
+        "failed_error",
+    }
+)
+
+TIMEOUT_FAILURE_STATUSES: frozenset[str] = frozenset(
+    {
+        "failed_stall",
+        "failed_compute_ceiling",
+        "timeout",
+        "failed_timeout",
+    }
+)
+
+CRASH_FAILURE_STATUSES: frozenset[str] = frozenset(
+    {
+        "failed_crash",
+        "failed",
+        "failed_error",
+    }
+)
 
 _PARADIGM_TO_DEFAULT_TAXONOMY: dict[str, str] = {
     "classical_physics": "classical",
@@ -76,10 +130,12 @@ class SolverMetadata(BaseModel):
     uses_custom_graph: bool = False
     uses_external_ml: bool = False
     r3_policy: R3Policy = "native_ca"
+    liveness_mode: LivenessMode = "cpu_progress"
     uses_se3_canonicalization: bool = False
     raw_native_se3_drift: float | None = None
     training_source: str | None = None
     leakage_clean_targets: list[str] | None = None
+    hardware_provenance: dict[str, Any] | None = None
     hyperparameters: dict[str, Any] = Field(default_factory=dict)
     version: str = "0.1.0"
 
@@ -88,21 +144,20 @@ class SolverMetadata(BaseModel):
     def _infer_taxonomy_group_default(cls, data: Any) -> Any:
         if isinstance(data, dict):
             updated = dict(data)
-            raw_tg = updated.get("taxonomy_group")
-            if raw_tg is None:
+            if updated.get("taxonomy_group") is None:
                 paradigm = updated.get("paradigm")
                 if isinstance(paradigm, str) and paradigm in _PARADIGM_TO_DEFAULT_TAXONOMY:
                     updated["taxonomy_group"] = _PARADIGM_TO_DEFAULT_TAXONOMY[paradigm]
-            elif raw_tg == "hybrid" and updated.get("hybrid_subtype") is None:
-                raise ValueError(
-                    "SolverMetadata with taxonomy_group='hybrid' must specify "
-                    "hybrid_subtype ('H-CC', 'H-CM', 'H-CD', or 'H-MD')."
-                )
             return updated
         return data
 
     @model_validator(mode="after")
     def _enforce_track_a_parity(self) -> SolverMetadata:
+        if self.taxonomy_group == "hybrid" and self.hybrid_subtype is None:
+            raise ValueError(
+                "SolverMetadata with taxonomy_group='hybrid' must specify "
+                "hybrid_subtype ('H-CC', 'H-CM', 'H-CD', 'H-MD', 'H-CQ', 'H-MQ', or 'H-DQ')."
+            )
         if self.taxonomy_group != "hybrid" and self.hybrid_subtype is not None:
             raise ValueError(
                 "hybrid_subtype may only be set when taxonomy_group == 'hybrid'."
@@ -169,13 +224,8 @@ class EvalTaskInput(BaseModel):
 
     target_id: str
     tier: BenchmarkTier
-    stratum: Literal["preformed", "cryptic", "blind", "rigid_negative"]
-    archetype: Literal[
-        "compact_globular",
-        "cryptic_rearranged",
-        "large_multidomain",
-        "obligate_dimer_ppi",
-    ]
+    stratum: BenchmarkStratum
+    archetype: BenchmarkArchetype
     resolution_tier: ResolutionTier
     b_factor_valid: bool
     n_residues: int
@@ -186,7 +236,7 @@ class EvalTaskInput(BaseModel):
 
 @runtime_checkable
 class AllostericSolver(Protocol):
-    """Protocol implemented by every Stage 1+ allosteric site discovery solver."""
+    """Protocol implemented by every allosteric site discovery solver."""
 
     metadata: SolverMetadata
 
@@ -202,41 +252,18 @@ class AllostericSolver(Protocol):
         ...
 
 
-TargetFailureStatus = Literal[
-    "failed_stall",
-    "failed_compute_ceiling",
-    "failed_crash",
-    "failed_degenerate",
-    "failed",
-    "timeout",
-    "failed_timeout",
-    "failed_error",
-]
-
-
 class TargetEvalRecord(BaseModel):
     """Per-target evaluation record under fixed-denominator accounting."""
 
     target_id: str
     tier: str
-    stratum: Literal["preformed", "cryptic", "blind", "rigid_negative"]
+    stratum: BenchmarkStratum
     archetype: str
     apo_pdb: str
     resolution_tier: str
     b_factor_valid: bool
     n_residues: int
-    status: Literal[
-        "ok",
-        "failed_stall",
-        "failed_compute_ceiling",
-        "failed_crash",
-        "failed_degenerate",
-        "failed",
-        "timeout",
-        "failed_timeout",
-        "failed_error",
-        "blind_predicted",
-    ]
+    status: Literal["ok", "blind_predicted"] | TargetFailureStatus
     error_message: str | None = None
     runtime_sec: float = 0.0
     pr_auc: float | None = None
@@ -273,7 +300,7 @@ class TargetEvalRecord(BaseModel):
 class EvaluationRunReport(BaseModel):
     """Complete provenance-locked evaluation report for a single solver on a tier."""
 
-    harness_version: str = "0.5.0"
+    harness_version: str = HARNESS_VERSION
     timestamp_utc: str
     git_commit_sha: str
     git_dirty: bool = False
@@ -354,7 +381,7 @@ class PairwiseComparisonResult(BaseModel):
 class ComparisonReport(BaseModel):
     """Multi-solver paired leaderboard and neutral superiority comparison report."""
 
-    harness_version: str = "0.5.0"
+    harness_version: str = HARNESS_VERSION
     timestamp_utc: str
     tier: str
     eval_mode: str
@@ -368,24 +395,14 @@ class ComparisonReport(BaseModel):
 
 
 class SpecificityTargetRecord(BaseModel):
-    """Per-target specificity evaluation record for positive or rigid-negative structures (H-02)."""
+    """Per-target specificity evaluation record for positive or rigid-negative structures."""
 
     target_id: str
     cohort: Literal["positive", "rigid_negative"]
     tier: str
     n_residues: int
     n_surface_eligible: int
-    status: Literal[
-        "ok",
-        "failed_stall",
-        "failed_compute_ceiling",
-        "failed_crash",
-        "failed_degenerate",
-        "failed",
-        "timeout",
-        "failed_timeout",
-        "failed_error",
-    ]
+    status: Literal["ok"] | TargetFailureStatus
     error_message: str | None = None
     runtime_sec: float = 0.0
     top1_score: float = 0.0
@@ -399,9 +416,9 @@ class SpecificityTargetRecord(BaseModel):
 
 
 class SpecificityReport(BaseModel):
-    """Size-invariant, seed-honest specificity report on tier1_dev + aux_rigid_negatives (Protocol v3.4, H-02)."""
+    """Size-invariant, seed-honest specificity report on positive + rigid-negative cohorts."""
 
-    harness_version: str = "0.5.0"
+    harness_version: str = HARNESS_VERSION
     timestamp_utc: str
     git_commit_sha: str
     git_dirty: bool = False

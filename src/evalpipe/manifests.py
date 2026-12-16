@@ -4,39 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shlex
 from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 
+from evalpipe.hygiene import (
+    AA3_TO_1,
+    MODIFIED_AA_MAP,
+    align_sequences_nw,
+    parse_mmcif_atoms,
+)
 from evalpipe.models import TierManifest, format_residue_key
-
-AA3_TO_1: dict[str, str] = {
-    "ALA": "A",
-    "ARG": "R",
-    "ASN": "N",
-    "ASP": "D",
-    "CYS": "C",
-    "GLN": "Q",
-    "GLU": "E",
-    "GLY": "G",
-    "HIS": "H",
-    "ILE": "I",
-    "LEU": "L",
-    "LYS": "K",
-    "MET": "M",
-    "MSE": "M",
-    "PHE": "F",
-    "PRO": "P",
-    "SER": "S",
-    "THR": "T",
-    "TRP": "W",
-    "TYR": "Y",
-    "VAL": "V",
-    "SEC": "C",
-    "PYL": "K",
-}
 
 
 def compute_sha256(path: str | Path) -> str:
@@ -101,103 +80,6 @@ def load_manifest(path: str | Path) -> TierManifest:
     return TierManifest.model_validate_json(p.read_text(encoding="utf-8"))
 
 
-def align_sequences_nw(
-    seq_a: str,
-    seq_b: str,
-    match_score: int = 1,
-    mismatch_score: int = -1,
-    gap_open: int = -10,
-    gap_extend: int = -1,
-) -> tuple[list[tuple[int, int]], int]:
-    """Exact global Needleman-Wunsch alignment with Gotoh affine gap penalties.
-
-    Vectorized row-wise in NumPy using the cumulative-max identity for horizontal gaps.
-
-    Returns:
-        aligned_pairs: list of ``(i, j)`` 0-based index pairs aligned to each other.
-        n_exact_matches: number of aligned positions where ``seq_a[i] == seq_b[j]``.
-    """
-    m, n = len(seq_a), len(seq_b)
-    if m == 0 or n == 0:
-        return [], 0
-
-    neg_inf = -1_000_000_000
-    a_arr = np.frombuffer(seq_a.encode("ascii"), dtype=np.uint8)
-    b_arr = np.frombuffer(seq_b.encode("ascii"), dtype=np.uint8)
-
-    M = np.full((m + 1, n + 1), neg_inf, dtype=np.int32)
-    Ix = np.full((m + 1, n + 1), neg_inf, dtype=np.int32)  # gap in seq_b (vertical)
-    Iy = np.full((m + 1, n + 1), neg_inf, dtype=np.int32)  # gap in seq_a (horizontal)
-
-    j_idx = np.arange(n + 1, dtype=np.int32)
-    ge_offset = gap_extend * j_idx
-
-    M[0, 0] = 0
-    Iy[0, 1:] = gap_open + gap_extend * j_idx[1:]
-    Ix[1:, 0] = gap_open + gap_extend * np.arange(1, m + 1, dtype=np.int32)
-
-    for i in range(1, m + 1):
-        # Vertical gap (seq_a[i-1] aligned to '-'):
-        # Ix[i, j] = max(M[i-1, j] + go + ge, Iy[i-1, j] + go + ge, Ix[i-1, j] + ge)
-        Ix[i] = np.maximum(
-            np.maximum(M[i - 1], Iy[i - 1]) + gap_open + gap_extend,
-            Ix[i - 1] + gap_extend,
-        )
-
-        # Match / mismatch (seq_a[i-1] aligned to seq_b[j-1])
-        sub = np.where(b_arr == a_arr[i - 1], match_score, mismatch_score).astype(np.int32)
-        best_prev = np.maximum(np.maximum(M[i - 1, :-1], Ix[i - 1, :-1]), Iy[i - 1, :-1])
-        M[i, 1:] = best_prev + sub
-
-        # Horizontal gap ('-' aligned to seq_b[j-1]):
-        # Iy[i, j] = max(M[i, j-1] + go + ge, Ix[i, j-1] + go + ge, Iy[i, j-1] + ge)
-        enter = np.full(n + 1, neg_inf, dtype=np.int32)
-        enter[1:] = np.maximum(M[i, :-1], Ix[i, :-1]) + gap_open + gap_extend
-        Iy[i] = np.maximum.accumulate(enter - ge_offset) + ge_offset
-
-    # Traceback from best terminal state at (m, n)
-    i, j = m, n
-    end_scores = (int(M[m, n]), int(Ix[m, n]), int(Iy[m, n]))
-    state = int(np.argmax(end_scores))  # 0=M, 1=Ix, 2=Iy
-
-    pairs: list[tuple[int, int]] = []
-    n_matches = 0
-    while i > 0 or j > 0:
-        if state == 0:
-            sc = match_score if seq_a[i - 1] == seq_b[j - 1] else mismatch_score
-            target = int(M[i, j]) - sc
-            pairs.append((i - 1, j - 1))
-            if seq_a[i - 1] == seq_b[j - 1]:
-                n_matches += 1
-            if int(M[i - 1, j - 1]) == target:
-                state = 0
-            elif int(Ix[i - 1, j - 1]) == target:
-                state = 1
-            else:
-                state = 2
-            i -= 1
-            j -= 1
-        elif state == 1:
-            if int(Ix[i, j]) == int(M[i - 1, j]) + gap_open + gap_extend:
-                state = 0
-            elif int(Ix[i, j]) == int(Iy[i - 1, j]) + gap_open + gap_extend:
-                state = 2
-            else:
-                state = 1
-            i -= 1
-        else:
-            if int(Iy[i, j]) == int(M[i, j - 1]) + gap_open + gap_extend:
-                state = 0
-            elif int(Iy[i, j]) == int(Ix[i, j - 1]) + gap_open + gap_extend:
-                state = 1
-            else:
-                state = 2
-            j -= 1
-
-    pairs.reverse()
-    return pairs, n_matches
-
-
 def compute_sequence_identity(seq_a: str, seq_b: str) -> float:
     """Exact global Needleman-Wunsch sequence identity: ``n_exact_matches / min(len_a, len_b)``."""
     seq_a_clean = seq_a.strip().upper()
@@ -211,7 +93,7 @@ def compute_sequence_identity(seq_a: str, seq_b: str) -> float:
     return float(n_matches) / float(min_len)
 
 
-def _kabsch_weighted(
+def kabsch_weighted(
     P: np.ndarray,
     Q: np.ndarray,
     weights: np.ndarray | None = None,
@@ -238,6 +120,9 @@ def _kabsch_weighted(
     R = Vt.T @ S @ U.T
     t = c_q - R @ c_p
     return R, t
+
+
+_kabsch_weighted = kabsch_weighted
 
 
 def _order_preserving_tm_dp(score_mat: np.ndarray) -> tuple[float, list[tuple[int, int]]]:
@@ -450,104 +335,49 @@ def extract_ca_and_sequence(
 ) -> tuple[np.ndarray, str, list[str]]:
     """Extract C-alpha coordinates, 1-letter sequence, and canonical keys from mmCIF.
 
-    Deterministic hygiene harmonized with ``hygiene.parse_mmcif_atoms``: keeps
-    ``model == 1``, parses ALL ``altLoc`` conformers and selects highest occupancy
-    with ``'.'``/``'?'`` > ``'A'`` > alphabetical tie-breaking, polymer ``ATOM``
-    (or ``MSE``) C-alpha records, ordered by chain list (if provided) and file order.
+    Delegates atom parsing to the canonical ``hygiene.parse_mmcif_atoms`` parser
+    (``model == 1``, highest-occupancy altLoc tie-break, polymer ``ATOM`` or modified
+    amino acids), ordered by chain list (if provided) and file order.
     """
     p = _resolve_path(cif_path)
-    lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+    atoms = parse_mmcif_atoms(p)
     chain_filter = set(chains) if chains else None
 
-    # Track best CA per (chain, auth_seq_id, ins_code) by (-occ, alt_priority, alt)
-    seen: dict[tuple[str, int, str], tuple[tuple[float, int, str], str, tuple[float, float, float]]] = {}
+    seen: dict[tuple[str, int, str], tuple[tuple[int, float, int, str], str, tuple[float, float, float]]] = {}
     order: list[tuple[str, int, str]] = []
 
-    i = 0
-    n = len(lines)
-    while i < n:
-        if lines[i].strip() == "loop_":
-            i += 1
-            cols: list[str] = []
-            while i < n and lines[i].lstrip().startswith("_"):
-                cols.append(lines[i].strip())
-                i += 1
-            if cols and cols[0].startswith("_atom_site."):
-                col_idx = {c: idx for idx, c in enumerate(cols)}
-                i_group = col_idx.get("_atom_site.group_PDB")
-                i_atom = col_idx.get("_atom_site.label_atom_id", col_idx.get("_atom_site.auth_atom_id"))
-                i_comp = col_idx.get("_atom_site.auth_comp_id", col_idx.get("_atom_site.label_comp_id"))
-                i_asym = col_idx.get("_atom_site.auth_asym_id", col_idx.get("_atom_site.label_asym_id"))
-                i_seq = col_idx.get("_atom_site.auth_seq_id", col_idx.get("_atom_site.label_seq_id"))
-                i_ins = col_idx.get("_atom_site.pdbx_PDB_ins_code")
-                i_alt = col_idx.get("_atom_site.label_alt_id")
-                i_occ = col_idx.get("_atom_site.occupancy")
-                i_model = col_idx.get("_atom_site.pdbx_PDB_model_num")
-                i_x = col_idx.get("_atom_site.Cartn_x")
-                i_y = col_idx.get("_atom_site.Cartn_y")
-                i_z = col_idx.get("_atom_site.Cartn_z")
-                n_cols = len(cols)
-
-                while i < n:
-                    ln = lines[i].strip()
-                    if not ln or ln == "loop_" or ln.startswith(("#", "_", "data_")):
-                        break
-                    i += 1
-                    if "'" not in ln and '"' not in ln:
-                        parts = ln.split()
-                    else:
-                        try:
-                            parts = shlex.split(ln)
-                        except ValueError:
-                            parts = ln.split()
-                    if len(parts) < n_cols:
-                        continue
-                    model = parts[i_model] if i_model is not None else "1"
-                    if model not in ("1", ".", "?"):
-                        continue
-                    atom_name = parts[i_atom].strip('"') if i_atom is not None else ""
-                    if atom_name != "CA":
-                        continue
-                    comp = parts[i_comp].strip('"') if i_comp is not None else ""
-                    group = parts[i_group] if i_group is not None else "ATOM"
-                    if group != "ATOM" and comp != "MSE":
-                        continue
-                    if comp not in AA3_TO_1:
-                        continue
-                    chain = parts[i_asym].strip('"') if i_asym is not None else ""
-                    if chain_filter is not None and chain not in chain_filter:
-                        continue
-                    alt = parts[i_alt].strip('"').strip("'") if i_alt is not None else "."
-                    try:
-                        seq_int = int(parts[i_seq])
-                        x = float(parts[i_x])
-                        y = float(parts[i_y])
-                        z = float(parts[i_z])
-                    except (TypeError, ValueError):
-                        continue
-                    occ = 1.0
-                    if i_occ is not None:
-                        try:
-                            occ = float(parts[i_occ])
-                        except ValueError:
-                            occ = 1.0
-                    ins_raw = parts[i_ins] if i_ins is not None else ""
-                    ins = "" if ins_raw in ("", ".", "?") else ins_raw.strip()
-                    key = (chain, seq_int, ins)
-                    rank = (-occ, 0 if alt in (".", "?", "") else 1, alt)
-                    if key not in seen:
-                        seen[key] = (rank, AA3_TO_1[comp], (x, y, z))
-                        order.append(key)
-                    elif rank < seen[key][0]:
-                        seen[key] = (rank, AA3_TO_1[comp], (x, y, z))
-                break
-        i += 1
+    for a in atoms:
+        if a["atom"] != "CA":
+            continue
+        comp = a["comp"]
+        group = a["group"]
+        if group != "ATOM" and comp not in MODIFIED_AA_MAP and comp not in ("SEC", "PYL"):
+            continue
+        if comp not in AA3_TO_1:
+            continue
+        chain = a["asym"]
+        if chain_filter is not None and chain not in chain_filter:
+            continue
+        key = (chain, int(a["seq"]), str(a["ins_code"]))
+        alt = str(a["alt"])
+        occ = float(a["occupancy"])
+        # Prefer ATOM over HETATM, then highest occupancy, then canonical altLoc.
+        rank = (0 if group == "ATOM" else 1, -occ, 0 if alt in (".", "?", "") else 1, alt)
+        if key not in seen:
+            seen[key] = (rank, AA3_TO_1[comp], a["xyz"])
+            order.append(key)
+        elif rank < seen[key][0]:
+            seen[key] = (rank, AA3_TO_1[comp], a["xyz"])
 
     if chains:
         chain_rank = {c: idx for idx, c in enumerate(chains)}
         order.sort(key=lambda k: (chain_rank.get(k[0], 999), k[1], k[2]))
 
-    coords = np.array([seen[k][2] for k in order], dtype=np.float64) if order else np.zeros((0, 3), dtype=np.float64)
+    coords = (
+        np.array([seen[k][2] for k in order], dtype=np.float64)
+        if order
+        else np.zeros((0, 3), dtype=np.float64)
+    )
     seq = "".join(seen[k][1] for k in order)
     keys = [format_residue_key(k[0], k[1], k[2]) for k in order]
     return coords, seq, keys

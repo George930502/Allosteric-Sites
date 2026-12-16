@@ -2,27 +2,34 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 from rich.table import Table
 
+from evalpipe import HARNESS_VERSION
 from evalpipe.contract import (
+    CRASH_FAILURE_STATUSES,
+    FAILED_STATUSES,
+    TIMEOUT_FAILURE_STATUSES,
     ComparisonReport,
     EvaluationRunReport,
     PairwiseComparisonResult,
     SolverMetadata,
     TargetEvalRecord,
+    TaxonomyGroup,
 )
-from evalpipe.runner import HARNESS_VERSION
 from evalpipe.stats import (
     evaluate_neutral_superiority_gate,
     holm_bonferroni,
     paired_wilcoxon_signed_rank,
 )
+
+VALID_TAXONOMY_GROUPS: frozenset[str] = frozenset(get_args(TaxonomyGroup))
 
 
 def _load_run_report(path: str | Path) -> EvaluationRunReport:
@@ -105,7 +112,7 @@ def _collapse_pairs_by_cluster_stratum(
     np.ndarray,
     list[str],
 ]:
-    """Protocol v3.4 (F-RT-03): Collapse pairs by ``(homolog_cluster, stratum)`` for strict stratum purity."""
+    """Collapse pairs by ``(homolog_cluster, stratum)`` for strict stratum purity (Protocol v3.4)."""
     clusters: dict[str, list[tuple[TargetEvalRecord, TargetEvalRecord]]] = {}
     for b, c in pairs:
         base_cid = str(b.covariates.get("homolog_cluster") or b.target_id)
@@ -175,7 +182,7 @@ def _cluster_collapsed_paired_comparison(
     p_holm_pr_auc: float | None = None,
     p_holm_auroc: float | None = None,
 ) -> dict[str, Any]:
-    """Protocol v3.4 (F-RT-01/F-RT-03): Stratum-pure family-cluster-collapsed paired comparison with Holm-Bonferroni."""
+    """Stratum-pure family-cluster-collapsed paired comparison with Holm-Bonferroni correction (Protocol v3.4)."""
     if not pairs:
         return {
             "n_clusters": 0,
@@ -255,10 +262,31 @@ def _format_track_label(
     track: str,
     uses_external_ml: bool,
     paradigm: str | None = None,
+    taxonomy_group: str | None = None,
 ) -> str:
-    """Render a clear Track label distinguishing Track B physics vs. ML/DL solvers."""
+    """Render a clear Track label distinguishing physics, ML/DL, hybrid, and quantum/NISQ solvers."""
     if track == "B":
-        return "B (ML)" if (uses_external_ml or paradigm == "ml_dl") else "B (Physics)"
+        if paradigm == "hardware_nisq" or taxonomy_group == "hardware_nisq":
+            return "B (NISQ)"
+        if paradigm == "quantum_propagator" or taxonomy_group == "quantum_propagator":
+            return "B (Quantum)"
+        if paradigm == "coarse_grained" or taxonomy_group == "coarse_grained":
+            return "B (Coarse-Grained)"
+        if uses_external_ml or paradigm == "ml_dl" or taxonomy_group in ("traditional_ml", "deep_learning"):
+            return "B (ML)"
+        if paradigm == "hybrid_prior" or taxonomy_group == "hybrid":
+            return "B (Hybrid)"
+        return "B (Physics)"
+    if track == "C":
+        if paradigm == "hardware_nisq" or taxonomy_group == "hardware_nisq":
+            return "C (NISQ)"
+        if paradigm == "quantum_propagator" or taxonomy_group == "quantum_propagator":
+            return "C (Quantum)"
+        if paradigm == "hybrid_prior" or taxonomy_group == "hybrid":
+            return "C (Hybrid)"
+        if uses_external_ml or paradigm == "ml_dl":
+            return "C (ML)"
+        return "C"
     return track
 
 
@@ -314,15 +342,11 @@ def _records_subset_rates(recs: list[TargetEvalRecord]) -> dict[str, Any]:
         ),
         "median_runtime_sec": float(np.median(runtimes)),
         "mean_runtime_sec": float(np.mean(runtimes)),
-        "n_failed": sum(1 for r in recs if r.status not in ("ok", "blind_predicted")),
-        "n_timeout": sum(
-            1
-            for r in recs
-            if r.status in ("timeout", "failed_timeout", "failed_stall", "failed_compute_ceiling")
-        ),
+        "n_failed": sum(1 for r in recs if r.status in FAILED_STATUSES),
+        "n_timeout": sum(1 for r in recs if r.status in TIMEOUT_FAILURE_STATUSES),
         "n_failed_stall": sum(1 for r in recs if r.status == "failed_stall"),
         "n_failed_compute_ceiling": sum(1 for r in recs if r.status == "failed_compute_ceiling"),
-        "n_failed_crash": sum(1 for r in recs if r.status in ("failed_crash", "failed", "failed_error")),
+        "n_failed_crash": sum(1 for r in recs if r.status in CRASH_FAILURE_STATUSES),
         "n_failed_degenerate": sum(1 for r in recs if r.status == "failed_degenerate"),
     }
 
@@ -343,7 +367,7 @@ def _track_parity(
     Literal["same_seed_regime", "seeded_vs_unseeded_warning"],
     Literal["same_ml_regime", "ml_vs_physics_cross_paradigm"],
 ]:
-    """Evaluate symmetric Track, Seed, and ML parity across all 4 formal paradigms (Protocol v3.4, H-11/H-21)."""
+    """Evaluate symmetric Track, Seed, and ML parity across all formal paradigms (Protocol v3.4)."""
     seed_parity: Literal["same_seed_regime", "seeded_vs_unseeded_warning"] = (
         "same_seed_regime"
         if base_meta.uses_orthosteric_seed == cand_meta.uses_orthosteric_seed
@@ -391,6 +415,7 @@ def compare_runs(
     global_holm_family_size: int | None = None,
     out_md: str | Path | None = None,
     out_json: str | Path | None = None,
+    base_dir: str | Path | None = None,
     n_resamples: int = 4000,
     seed: int = 42,
 ) -> ComparisonReport:
@@ -400,7 +425,7 @@ def compare_runs(
     1. Hard fairness guard: ``tier``, ``manifest_sha256``, ``eval_mode``, ``beta``,
        ``harness_version``, ``seed``, and ``invariance_check.passed`` parity MUST match
        (and no run with ``invariance_check.passed == False`` may be compared).
-    2. Symmetric Track, Seed, and ML parity guard across all 4 formal paradigms:
+    2. Symmetric Track, Seed, and ML parity guard across all formal paradigms:
        cross-track mismatches emit ``CROSS_TRACK_UNCOMPARABLE``; same-track seed-regime
        mismatches emit distinct ``SEED_REGIME_UNCOMPARABLE``.
     3. Two-pass one-sided superiority Holm-Bonferroni multiplicity correction
@@ -470,8 +495,13 @@ def compare_runs(
                 f"candidate invariance_check.passed={cand_inv_passed} ({cand_p})."
             )
 
-    # Optional Policy D2 taxonomy_group filtering
+    # Validate and apply optional taxonomy_group filtering.
     if taxonomy_group is not None and taxonomy_group != "all":
+        if taxonomy_group not in VALID_TAXONOMY_GROUPS:
+            valid_list = ", ".join(sorted(["all", *VALID_TAXONOMY_GROUPS]))
+            raise ValueError(
+                f"Invalid taxonomy_group '{taxonomy_group}'. Valid values: {valid_list}."
+            )
         filtered = [
             (p, c)
             for p, c in zip(cand_ps, candidates, strict=True)
@@ -542,7 +572,10 @@ def compare_runs(
             "hybrid_subtype": base_meta.hybrid_subtype,
             "track": base_meta.track,
             "track_label": _format_track_label(
-                base_meta.track, base_meta.uses_external_ml, base_meta.paradigm
+                base_meta.track,
+                base_meta.uses_external_ml,
+                base_meta.paradigm,
+                base_meta.taxonomy_group,
             ),
             "uses_orthosteric_seed": base_meta.uses_orthosteric_seed,
             "uses_external_ml": base_meta.uses_external_ml,
@@ -570,9 +603,9 @@ def compare_runs(
             "verdict": "BASELINE",
         }
     ]
-    # Pass 1 (Protocol v3.4 F-RT-01): Extract paired arrays, parity, and raw Wilcoxon
-    # p-values across ALL comparable candidates so true Holm-Bonferroni correction is
-    # applied identically to both primary and cluster-collapsed comparisons.
+    # Pass 1: Extract paired arrays, parity, and raw Wilcoxon p-values across all
+    # comparable candidates so exact Holm-Bonferroni correction is applied identically
+    # to both primary and cluster-collapsed comparisons.
     prepared: list[dict[str, Any]] = []
     comparable_indices: list[int] = []
     raw_pr_pvals: list[float] = []
@@ -613,9 +646,9 @@ def compare_runs(
             baseline.solver_metadata,
             cand.solver_metadata,
         )
-        # Protocol v3.4 (Blind Spot #1): Use one-sided superiority p-values
-        # (clamped to 1.0 whenever mean_diff <= 0 or median_diff <= 0) for step-down
-        # Holm-Bonferroni so inferior solvers can never consume top Holm multipliers.
+        # Use one-sided superiority p-values (clamped to 1.0 whenever mean_diff <= 0
+        # or median_diff <= 0) for step-down Holm-Bonferroni so inferior solvers never
+        # consume top Holm multipliers.
         w_pr_raw = float(paired_wilcoxon_signed_rank(pr_cand, pr_base)["p_one_sided_greater"])
         w_au_raw = float(paired_wilcoxon_signed_rank(au_cand, au_base)["p_one_sided_greater"])
 
@@ -743,7 +776,7 @@ def compare_runs(
             g_cc_p_holm_pr = None
             g_cc_p_holm_au = None
 
-        # Protocol v3.4 (F-RT-14): Use fixed seed independent of CLI argument index.
+        # Use fixed seed independent of candidate argument index for order invariance.
         gate = evaluate_neutral_superiority_gate(
             pr_cand,
             pr_base,
@@ -781,7 +814,7 @@ def compare_runs(
             "preformed": _pair_subset_summary([p for p in pairs if p[0].stratum == "preformed"]),
             "cryptic": _pair_subset_summary([p for p in pairs if p[0].stratum == "cryptic"]),
         }
-        covariate_summary = {
+        covariate_summary: dict[str, dict[str, Any]] = {
             "assembly_truncated_true": _pair_subset_summary(
                 [p for p in pairs if p[0].covariates.get("assembly_truncated") is True]
             ),
@@ -791,10 +824,16 @@ def compare_runs(
             "has_organic_cosolvent_true": _pair_subset_summary(
                 [p for p in pairs if p[0].covariates.get("has_organic_cosolvent_in_pocket") is True]
             ),
-            "FBPase_class1": _pair_subset_summary(
-                [p for p in pairs if p[0].covariates.get("homolog_cluster") == "FBPase_class1"]
-            ),
         }
+        cluster_counts = Counter(
+            str(p[0].covariates.get("homolog_cluster"))
+            for p in pairs
+            if p[0].covariates.get("homolog_cluster")
+        )
+        for cid in sorted(c for c, cnt in cluster_counts.items() if cnt >= 2):
+            covariate_summary[cid] = _pair_subset_summary(
+                [p for p in pairs if p[0].covariates.get("homolog_cluster") == cid]
+            )
         cluster_collapsed_summary = _cluster_collapsed_paired_comparison(
             pairs,
             n_resamples=n_resamples,
@@ -859,7 +898,10 @@ def compare_runs(
             "hybrid_subtype": cand_meta.hybrid_subtype,
             "track": cand_meta.track,
             "track_label": _format_track_label(
-                cand_meta.track, cand_meta.uses_external_ml, cand_meta.paradigm
+                cand_meta.track,
+                cand_meta.uses_external_ml,
+                cand_meta.paradigm,
+                cand_meta.taxonomy_group,
             ),
             "uses_orthosteric_seed": cand_meta.uses_orthosteric_seed,
             "uses_external_ml": cand_meta.uses_external_ml,
@@ -902,13 +944,18 @@ def compare_runs(
         comparisons=comparisons,
     )
 
+    out_root = Path(base_dir).resolve() if base_dir is not None else None
     if out_md is not None:
         md_p = Path(out_md)
+        if not md_p.is_absolute() and out_root is not None:
+            md_p = out_root / md_p
         md_p.parent.mkdir(parents=True, exist_ok=True)
         md_p.write_text(render_comparison_markdown(report), encoding="utf-8")
 
     if out_json is not None:
         json_p = Path(out_json)
+        if not json_p.is_absolute() and out_root is not None:
+            json_p = out_root / json_p
         json_p.parent.mkdir(parents=True, exist_ok=True)
         json_p.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
@@ -965,6 +1012,7 @@ def render_comparison_rich_table(report: ComparisonReport) -> Table:
                 str(row["track"]),
                 bool(row.get("uses_external_ml", False)),
                 row.get("paradigm"),
+                row.get("taxonomy_group"),
             )
         )
         seeded_str = "Yes" if row.get("uses_orthosteric_seed") else "No"
@@ -1028,6 +1076,7 @@ def render_comparison_markdown(report: ComparisonReport) -> str:
                 str(row["track"]),
                 bool(row.get("uses_external_ml", False)),
                 row.get("paradigm"),
+                row.get("taxonomy_group"),
             )
         )
         seeded_str = "Yes" if row.get("uses_orthosteric_seed") else "No"
@@ -1068,7 +1117,7 @@ def render_comparison_markdown(report: ComparisonReport) -> str:
                 + ")",
                 f"- **Neutral Superiority Gate:** PR-AUC Gate=`{crit.get('pass_pr_auc_gate')}`, "
                 f"AUROC Co-Gate=`{crit.get('pass_auroc_co_gate')}`, "
-                f"Prevalence Neutrality=`{crit.get('pass_prevalence_neutrality', crit.get('pass_prevalence_ols'))}`",
+                f"Prevalence Neutrality=`{crit.get('pass_prevalence_neutrality')}`",
                 "",
                 "### Per-Stratum Summary",
                 "",

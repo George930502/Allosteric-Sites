@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -20,6 +20,9 @@ from scipy.stats import norm, rankdata
 
 from evalpipe.metrics import evaluate_top5_hits, jaccard_index
 from evalpipe.models import ProjectedSite, ProjectionResult
+
+if TYPE_CHECKING:
+    from evalpipe.hygiene import CleanedStructure
 
 
 def _sanitize_finite(arr: np.ndarray) -> np.ndarray:
@@ -47,7 +50,7 @@ def _score_prioritized_cohesive_clusters(
     """Run Score-Prioritized Cohesive Core Clustering with hard diameter cap ``<= max_diameter_A``.
 
     Candidates are processed in deterministic descending score order (breaking ties by
-    F-RT-12 chain-interleaved ``cand_tie_ranks`` when supplied, else canonical residue
+    chain-interleaved ``cand_tie_ranks`` when supplied, else canonical residue
     key or Cα coordinates). Each candidate ``u`` is assigned to the qualifying existing
     cluster ``C`` satisfying BOTH:
       (a) hard diameter cap: ``max_{v in C} d(u, v) <= max_diameter_A + 1e-12``, and
@@ -58,8 +61,8 @@ def _score_prioritized_cohesive_clusters(
     cluster ``[u]``.
 
     This eliminates unweighted background-noise bridging and fringe-satellite splitting
-    (Protocol v3.4 ``F-05``, ``H-06``) while guaranteeing ``max_diameter_A`` strictly on
-    every emitted cluster and preserving exact SE(3) and residue-order permutation invariance.
+    while guaranteeing ``max_diameter_A`` strictly on every emitted cluster and
+    preserving exact SE(3) and residue-order permutation invariance.
     """
     m = cand_dmat.shape[0]
     if m == 0:
@@ -308,6 +311,51 @@ def project_raw_scores_to_residues(
     raise ValueError(f"Unsupported normalize mode: {normalize!r}")
 
 
+def compute_ortho_exclusion_mask(
+    n: int,
+    ca_coords: np.ndarray,
+    ortho_indices: Sequence[int] | set[int],
+    heavy_atoms_by_idx: Sequence[Sequence[tuple[str, str, np.ndarray]]] | None = None,
+    ortho_partner_coords: np.ndarray | None = None,
+    ortho_buffer_A: float = 0.0,
+) -> np.ndarray:
+    """Boolean mask of orthosteric residues plus optional ``ortho_buffer_A`` around partner atoms.
+
+    Masks ``ortho_indices`` directly. Default ``ortho_buffer_A = 0.0`` (orthosteric
+    residues are already curated at 4.5 Å heavy-atom contact). Applies ``ortho_buffer_A``
+    strictly around ``ortho_partner_coords`` (ligand/DNA heavy atoms) only when both
+    ``ortho_partner_coords`` and ``ortho_buffer_A > 0`` are supplied.
+    """
+    ca = np.asarray(ca_coords, dtype=np.float64).reshape(-1, 3)
+    mask = np.zeros(n, dtype=bool)
+    for idx in ortho_indices:
+        ii = int(idx)
+        if 0 <= ii < n:
+            mask[ii] = True
+
+    if ortho_partner_coords is None or ortho_buffer_A <= 0.0:
+        return mask
+
+    partner_arr = np.asarray(ortho_partner_coords, dtype=np.float64)
+    if partner_arr.size == 0:
+        return mask
+
+    tree = cKDTree(partner_arr.reshape(-1, 3))
+    for i in range(n):
+        if mask[i]:
+            continue
+        if heavy_atoms_by_idx is not None and i < len(heavy_atoms_by_idx) and heavy_atoms_by_idx[i]:
+            res_atoms = np.vstack(
+                [np.asarray(a[2], dtype=np.float64).reshape(1, 3) for a in heavy_atoms_by_idx[i]]
+            )
+        else:
+            res_atoms = ca[i : i + 1]
+        dists, _ = tree.query(res_atoms, k=1)
+        if float(np.min(dists)) <= float(ortho_buffer_A):
+            mask[i] = True
+    return mask
+
+
 def build_surface_and_distal_mask(
     ca_coords: np.ndarray,
     heavy_atoms_by_idx: Sequence[Sequence[tuple[str, str, np.ndarray]]] | None,
@@ -325,11 +373,11 @@ def build_surface_and_distal_mask(
     Masks out all ``ortho_indices`` directly (and any optional ``exclude_indices``,
     such as ``known_secondary_allosteric_residues``). Because manifest
     ``orthosteric_residues`` are already curated via 4.5 Å ligand heavy-atom contact
-    and Gate G-E1 guarantees >= 6.0 Å orthosteric-allosteric separation, the explicit
-    runtime default is ``ortho_buffer_A = 0.0`` (zero extra double-buffering). When a
-    caller explicitly supplies both ``ortho_partner_coords`` and ``ortho_buffer_A > 0``,
-    any residue with a heavy atom within ``ortho_buffer_A`` of ``ortho_partner_coords``
-    is also masked. Applies the burial-safe surface filter:
+    with >= 6.0 Å orthosteric-allosteric separation, the explicit runtime default is
+    ``ortho_buffer_A = 0.0`` (zero extra double-buffering). When a caller explicitly
+    supplies both ``ortho_partner_coords`` and ``ortho_buffer_A > 0``, any residue
+    with a heavy atom within ``ortho_buffer_A`` of ``ortho_partner_coords`` is also
+    masked. Applies the burial-safe surface filter:
     ``(rsasa >= rsasa_min) | (ca_neighbors_10a <= np.percentile(ca_neighbors_10a, burial_pct))``.
 
     Returns
@@ -346,29 +394,14 @@ def build_surface_and_distal_mask(
     rsasa_arr = _sanitize_finite(np.asarray(rsasa, dtype=np.float64)).reshape(n)
     neigh_arr = _sanitize_finite(np.asarray(ca_neighbors_10a, dtype=np.float64)).reshape(n)
 
-    ortho_set = {int(i) for i in ortho_indices if 0 <= int(i) < n}
-    is_ortho_or_buffer = np.zeros(n, dtype=bool)
-    for idx in ortho_set:
-        is_ortho_or_buffer[idx] = True
-
-    def _residue_atom_coords(idx: int) -> np.ndarray:
-        if heavy_atoms_by_idx is not None and idx < len(heavy_atoms_by_idx):
-            atoms = heavy_atoms_by_idx[idx]
-            if atoms:
-                return np.vstack([np.asarray(a[2], dtype=np.float64).reshape(1, 3) for a in atoms])
-        return ca[idx : idx + 1]
-
-    if ortho_partner_coords is not None and ortho_buffer_A > 0.0:
-        partner_arr = np.asarray(ortho_partner_coords, dtype=np.float64)
-        if partner_arr.size > 0:
-            tree = cKDTree(partner_arr.reshape(-1, 3))
-            for i in range(n):
-                if is_ortho_or_buffer[i]:
-                    continue
-                res_atoms = _residue_atom_coords(i)
-                dists, _ = tree.query(res_atoms, k=1)
-                if float(np.min(dists)) <= ortho_buffer_A:
-                    is_ortho_or_buffer[i] = True
+    is_ortho_or_buffer = compute_ortho_exclusion_mask(
+        n=n,
+        ca_coords=ca,
+        ortho_indices=ortho_indices,
+        heavy_atoms_by_idx=heavy_atoms_by_idx,
+        ortho_partner_coords=ortho_partner_coords,
+        ortho_buffer_A=ortho_buffer_A,
+    )
 
     is_excluded = np.zeros(n, dtype=bool)
     for idx in exclude_indices:
@@ -384,7 +417,7 @@ def build_surface_and_distal_mask(
 
 
 def compute_k_cand(n_surf: int) -> int:
-    """Step P3a: Adaptive surface-area-scaled candidate pool size (Protocol v3.4, H-06).
+    """Step P3a: Adaptive surface-area-scaled candidate pool size (Protocol v3.4).
 
     For ``n_surf < 15``, returns ``n_surf``. Otherwise:
     :math:`k_{\\text{cand}}(N_{\\text{surf}}) = \\min(N_{\\text{surf}}, \\min(\\max(15, \\lfloor 0.40 N_{\\text{surf}} \\rfloor), \\max(60, \\lceil 1.3 \\cdot N_{\\text{surf}}^{2/3} \\rceil)))`.
@@ -470,7 +503,6 @@ def project_to_top5_sites(
     use_geodesic: bool | None = None,
     geodesic_cutoff_A: float = 8.0,
     max_diameter_A: float = 24.0,
-    linkage_method: Literal["average", "complete"] = "average",
     min_cluster_size: int = 3,
     min_centroid_sep_A: float = 8.0,
     top_k_sites: int = 5,
@@ -480,7 +512,7 @@ def project_to_top5_sites(
 
     Canonical universal projection settings:
     - Explicit runtime ``ortho_buffer_A = 0.0`` (orthosteric residues are curated at 4.5 Å
-      heavy-atom contact; Gate G-E1 enforces >= 6.0 Å separation).
+      heavy-atom contact with >= 6.0 Å orthosteric-allosteric separation).
     - Candidate pool ``k_cand = min(n_above_floor, floor(0.40 * N_surf), max(60, ceil(1.3 * N_surf^(2/3))))``.
     - Hazen midpoint probit normal-scores ``Phi^{-1}((r - 0.5) / N_surf)`` uniformly over all
       ``N_surf`` eligible residues (monotone-transform invariant, unit-scale ``sigma_surf = 1.0``).
@@ -517,8 +549,6 @@ def project_to_top5_sites(
         or auto-detect elongated coiled-coils (``None``, default).
     max_diameter_A:
         Hard cluster diameter cap in Ångströms (default ``24.0 Å``).
-    linkage_method:
-        Retained for backward API compatibility (unused by cohesive core clustering).
     min_cluster_size:
         Minimum residues required per emitted site (default ``3``).
     min_centroid_sep_A:
@@ -568,10 +598,10 @@ def project_to_top5_sites(
     n_surf = int(eligible_idx.size)
     elig_scores = score_arr[eligible_idx] if n_surf > 0 else np.zeros(0, dtype=np.float64)
 
-    # Protocol v3.4 (H-06): Uniform floor exclusion without a 50% sparsity cliff.
-    # Never admit constant-floor background residues into k_cand, while computing
-    # Van der Waerden probit uniformly over all n_surf eligible residues below so
-    # 49% vs 51% floor background creates ZERO discontinuity.
+    # Uniform floor exclusion without a 50% sparsity cliff: never admit constant-floor
+    # background residues into k_cand, while computing Hazen midpoint probit uniformly
+    # over all n_surf eligible residues below so 49% vs 51% floor background creates
+    # zero discontinuity.
     s_min_elig = float(np.min(elig_scores)) if n_surf > 0 else 0.0
     above_floor_mask = elig_scores > s_min_elig + 1e-12 if n_surf > 0 else np.zeros(0, dtype=bool)
     n_above_floor = int(np.sum(above_floor_mask))
@@ -586,10 +616,10 @@ def project_to_top5_sites(
 
     sites: list[ProjectedSite] = []
     if k_cand >= min_cluster_size:
-        # Protocol v3.4 (F-RT-12): Chain-interleaved canonical tie-breaking eliminates
-        # Chain-A lexicographical dominance on symmetric homodimers while preserving
-        # strict permutation invariance. Within each exact score tie, residues are
-        # ordered round-robin across chains by (rank_within_chain, chain, key).
+        # Chain-interleaved canonical tie-breaking eliminates Chain-A lexicographical
+        # dominance on symmetric homodimers while preserving strict permutation invariance.
+        # Within each exact score tie, residues are ordered round-robin across chains by
+        # (rank_within_chain, chain, key).
         elig_canon = sorted(
             (int(i) for i in eligible_idx),
             key=lambda i: (-float(score_arr[i]), str(residue_keys[i])),
@@ -623,9 +653,9 @@ def project_to_top5_sites(
             elig_sorted.extend(block)
             pos_cursor = end_cursor
 
-        # Protocol v3.4 (H-06 / F-RT-12): Tightened boundary tie-block expansion capped
-        # at base_k_cand + n_chains prevents 1.3x-2.0x candidate pool inflation on discrete
-        # pocket-constant solvers while avoiding mid-tie chain splits on symmetric oligomers.
+        # Tightened boundary tie-block expansion capped at base_k_cand + n_chains prevents
+        # candidate pool inflation on discrete pocket-constant solvers while avoiding
+        # mid-tie chain splits on symmetric oligomers.
         n_chains = max(
             1,
             len(
@@ -660,10 +690,10 @@ def project_to_top5_sites(
         cand_dmat = 0.5 * (cand_dmat + cand_dmat.T)
         np.fill_diagonal(cand_dmat, 0.0)
 
-        # Protocol v3.4 (F-RT-06, H-06): Hazen midpoint probit normal-scores
-        # Phi^{-1}((rank - 0.5) / N_surf) computed UNIFORMLY over all n_surf eligible
-        # residues guarantee exact 0.00e+00 invariance to strictly monotone score transforms
-        # AND remove the 49%->51% sparsity cliff, while locking score_cohesion_sigma = 1.4.
+        # Hazen midpoint probit normal-scores Phi^{-1}((rank - 0.5) / N_surf) computed
+        # uniformly over all n_surf eligible residues guarantee exact invariance to
+        # strictly monotone score transforms without a 50% sparsity cliff, while locking
+        # score_cohesion_sigma = 1.4.
         z_full = np.full(n, -10.0, dtype=np.float64)
         scale_global_idx = eligible_idx
         scale_scores = score_arr[scale_global_idx]
@@ -731,7 +761,7 @@ def project_to_top5_sites(
                 )
             )
 
-        # Deterministic monotone-invariant ranking preserving F-RT-12 chain-interleaved tie order.
+        # Deterministic monotone-invariant ranking preserving chain-interleaved tie order.
         raw_clusters.sort(key=lambda item: (-item[0], -item[2], item[3]))
 
         selected_centroids: list[np.ndarray] = []
@@ -769,7 +799,7 @@ def project_to_top5_sites(
 
 
 def project_cleaned_structure(
-    structure: Any,
+    structure: CleanedStructure,
     scores: np.ndarray | Sequence[float],
     ortho_keys: Sequence[str] | set[str] = (),
     *,
@@ -799,7 +829,7 @@ def project_cleaned_structure(
     )
 
 
-def detect_symmetry_chain_groups(structure: Any) -> dict[str, str]:
+def detect_symmetry_chain_groups(structure: CleanedStructure) -> dict[str, str]:
     """Map each chain ID in ``structure`` to its canonical homo-oligomer symmetry group representative."""
     by_chain: dict[str, dict[str, str]] = {}
     for r in structure.residues:
@@ -865,7 +895,7 @@ def _site_symmetry_signature(
 
 
 def project_symmetry_collapsed_top5_sites(
-    structure: Any,
+    structure: CleanedStructure,
     scores: np.ndarray | Sequence[float],
     ortho_keys: Sequence[str] | set[str] = (),
     *,
@@ -906,7 +936,7 @@ def project_symmetry_collapsed_top5_sites(
 
 
 def extract_native_discrete_pocket_sites(
-    structure: Any,
+    structure: CleanedStructure,
     scores: np.ndarray | Sequence[float],
     ortho_keys: Sequence[str] | set[str] = (),
     *,
@@ -1009,7 +1039,7 @@ def extract_native_discrete_pocket_sites(
 
 
 def compute_oracle_ceiling_max_ji(
-    structure: Any,
+    structure: CleanedStructure,
     allo_keys: Sequence[str] | set[str],
     ortho_keys: Sequence[str] | set[str] = (),
     *,

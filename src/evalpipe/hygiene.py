@@ -5,6 +5,7 @@ AlphaFold pLDDT loading, and Resolution-Aware Structural Physics Guardrail (R1/R
 from __future__ import annotations
 
 import math
+import re
 import shlex
 from collections import Counter
 from collections.abc import Sequence
@@ -44,6 +45,8 @@ AA3_TO_1: dict[str, str] = {
     "GLN": "Q", "GLU": "E", "GLY": "G", "HIS": "H", "ILE": "I",
     "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P",
     "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
+    "MSE": "M", "SEC": "C", "PYL": "K", "SEP": "S", "TPO": "T",
+    "PTR": "Y",
 }
 
 # Bondi van der Waals radii (Angstroms)
@@ -267,11 +270,8 @@ def _read_cif_category(lines: list[str], prefix: str) -> list[dict[str, str]]:
     return rows
 
 
-def parse_mmcif_header(cif_path: str | Path) -> dict[str, Any]:
-    """Deterministically parse mmCIF header metadata: pdb_id, method, resolution_A, title, struct_ref_seq."""
-    path = Path(cif_path)
-    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-
+def _parse_mmcif_header_lines(lines: list[str], fallback_stem: str) -> dict[str, Any]:
+    """Parse mmCIF header metadata from pre-read lines."""
     entry_rows = _read_cif_category(lines, "_entry.")
     pdb_id = ""
     if entry_rows and "_entry.id" in entry_rows[0]:
@@ -282,7 +282,7 @@ def parse_mmcif_header(cif_path: str | Path) -> dict[str, Any]:
                 pdb_id = ln[5:].strip().upper()
                 break
     if not pdb_id:
-        pdb_id = path.stem.upper()
+        pdb_id = fallback_stem.upper()
     if pdb_id.startswith("PDB_0000") and len(pdb_id) == 12:
         pdb_id = pdb_id[8:]
 
@@ -331,9 +331,15 @@ def parse_mmcif_header(cif_path: str | Path) -> dict[str, Any]:
     }
 
 
-def parse_mmcif_atoms(cif_path: str | Path) -> list[dict[str, Any]]:
-    """Deterministic mmCIF _atom_site parser: model==1, all altLocs parsed then highest-occupancy tie-break, no H/D."""
-    lines = Path(cif_path).read_text(encoding="utf-8", errors="ignore").splitlines()
+def parse_mmcif_header(cif_path: str | Path) -> dict[str, Any]:
+    """Deterministically parse mmCIF header metadata: pdb_id, method, resolution_A, title, struct_ref_seq."""
+    path = Path(cif_path)
+    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    return _parse_mmcif_header_lines(lines, fallback_stem=path.stem)
+
+
+def _parse_mmcif_atoms_lines(lines: list[str]) -> list[dict[str, Any]]:
+    """Parse mmCIF _atom_site records from pre-read lines (model==1, occupancy+altLoc tie-break, no H/D)."""
     raw_atoms: list[dict[str, Any]] = []
     i = 0
     n = len(lines)
@@ -439,6 +445,12 @@ def parse_mmcif_atoms(cif_path: str | Path) -> list[dict[str, Any]]:
     return list(deduped.values())
 
 
+def parse_mmcif_atoms(cif_path: str | Path) -> list[dict[str, Any]]:
+    """Deterministic mmCIF _atom_site parser: model==1, all altLocs parsed then highest-occupancy tie-break, no H/D."""
+    lines = Path(cif_path).read_text(encoding="utf-8", errors="ignore").splitlines()
+    return _parse_mmcif_atoms_lines(lines)
+
+
 def _fibonacci_sphere_points(n_points: int = 300) -> np.ndarray:
     """Deterministic unit-sphere golden spiral points."""
     idx = np.arange(n_points, dtype=np.float64) + 0.5
@@ -517,41 +529,108 @@ def compute_rsasa(
     return rsasa
 
 
-def _needleman_wunsch_map(obs_seq: str, canon_seq: str) -> dict[int, int]:
-    """Global Needleman-Wunsch alignment mapping 0-based obs_seq index -> 1-based canon_seq position."""
-    m = len(obs_seq)
-    n = len(canon_seq)
-    if m == 0 or n == 0:
-        return {}
-    match_score = 2
-    mismatch_score = -1
-    gap_penalty = -2
+def align_sequences_nw(
+    seq_a: str,
+    seq_b: str,
+    match_score: int = 1,
+    mismatch_score: int = -1,
+    gap_open: int = -10,
+    gap_extend: int = -1,
+) -> tuple[list[tuple[int, int]], int]:
+    """Exact global Needleman-Wunsch alignment with Gotoh affine gap penalties.
 
-    dp = np.zeros((m + 1, n + 1), dtype=np.int32)
-    dp[:, 0] = np.arange(m + 1, dtype=np.int32) * gap_penalty
-    dp[0, :] = np.arange(n + 1, dtype=np.int32) * gap_penalty
+    Vectorized row-wise in NumPy using the cumulative-max identity for horizontal gaps.
+
+    Returns:
+        aligned_pairs: list of ``(i, j)`` 0-based index pairs aligned to each other.
+        n_exact_matches: number of aligned positions where ``seq_a[i] == seq_b[j]``.
+    """
+    m, n = len(seq_a), len(seq_b)
+    if m == 0 or n == 0:
+        return [], 0
+
+    neg_inf = -1_000_000_000
+    a_arr = np.frombuffer(seq_a.encode("ascii", errors="replace"), dtype=np.uint8)
+    b_arr = np.frombuffer(seq_b.encode("ascii", errors="replace"), dtype=np.uint8)
+
+    M = np.full((m + 1, n + 1), neg_inf, dtype=np.int32)
+    Ix = np.full((m + 1, n + 1), neg_inf, dtype=np.int32)
+    Iy = np.full((m + 1, n + 1), neg_inf, dtype=np.int32)
+
+    j_idx = np.arange(n + 1, dtype=np.int32)
+    ge_offset = gap_extend * j_idx
+
+    M[0, 0] = 0
+    Iy[0, 1:] = gap_open + gap_extend * j_idx[1:]
+    Ix[1:, 0] = gap_open + gap_extend * np.arange(1, m + 1, dtype=np.int32)
 
     for i in range(1, m + 1):
-        oi = obs_seq[i - 1]
-        for j in range(1, n + 1):
-            diag = dp[i - 1, j - 1] + (match_score if oi == canon_seq[j - 1] else mismatch_score)
-            up = dp[i - 1, j] + gap_penalty
-            left = dp[i, j - 1] + gap_penalty
-            dp[i, j] = max(diag, up, left)
+        Ix[i] = np.maximum(
+            np.maximum(M[i - 1], Iy[i - 1]) + gap_open + gap_extend,
+            Ix[i - 1] + gap_extend,
+        )
 
-    mapping: dict[int, int] = {}
+        sub = np.where(b_arr == a_arr[i - 1], match_score, mismatch_score).astype(np.int32)
+        best_prev = np.maximum(np.maximum(M[i - 1, :-1], Ix[i - 1, :-1]), Iy[i - 1, :-1])
+        M[i, 1:] = best_prev + sub
+
+        enter = np.full(n + 1, neg_inf, dtype=np.int32)
+        enter[1:] = np.maximum(M[i, :-1], Ix[i, :-1]) + gap_open + gap_extend
+        Iy[i] = np.maximum.accumulate(enter - ge_offset) + ge_offset
+
     i, j = m, n
-    while i > 0 and j > 0:
-        score = match_score if obs_seq[i - 1] == canon_seq[j - 1] else mismatch_score
-        if dp[i, j] == dp[i - 1, j - 1] + score:
-            mapping[i - 1] = j  # 1-based canonical position
+    end_scores = (int(M[m, n]), int(Ix[m, n]), int(Iy[m, n]))
+    state = int(np.argmax(end_scores))
+
+    pairs: list[tuple[int, int]] = []
+    n_matches = 0
+    while i > 0 or j > 0:
+        if state == 0:
+            sc = match_score if seq_a[i - 1] == seq_b[j - 1] else mismatch_score
+            target = int(M[i, j]) - sc
+            pairs.append((i - 1, j - 1))
+            if seq_a[i - 1] == seq_b[j - 1]:
+                n_matches += 1
+            if int(M[i - 1, j - 1]) == target:
+                state = 0
+            elif int(Ix[i - 1, j - 1]) == target:
+                state = 1
+            else:
+                state = 2
             i -= 1
             j -= 1
-        elif dp[i, j] == dp[i - 1, j] + gap_penalty:
+        elif state == 1:
+            if int(Ix[i, j]) == int(M[i - 1, j]) + gap_open + gap_extend:
+                state = 0
+            elif int(Ix[i, j]) == int(Iy[i - 1, j]) + gap_open + gap_extend:
+                state = 2
+            else:
+                state = 1
             i -= 1
         else:
+            if int(Iy[i, j]) == int(M[i, j - 1]) + gap_open + gap_extend:
+                state = 0
+            elif int(Iy[i, j]) == int(Ix[i, j - 1]) + gap_open + gap_extend:
+                state = 1
+            else:
+                state = 2
             j -= 1
-    return mapping
+
+    pairs.reverse()
+    return pairs, n_matches
+
+
+def _needleman_wunsch_map(obs_seq: str, canon_seq: str) -> dict[int, int]:
+    """Global Needleman-Wunsch alignment mapping 0-based obs_seq index -> 1-based canon_seq position."""
+    pairs, _ = align_sequences_nw(
+        obs_seq,
+        canon_seq,
+        match_score=2,
+        mismatch_score=-1,
+        gap_open=0,
+        gap_extend=-2,
+    )
+    return {i: j + 1 for i, j in pairs}
 
 
 def align_to_canonical_sequence(
@@ -667,10 +746,23 @@ def load_alphafold_plddt(
     uniprot_id: str,
     alphafold_dir: str | Path = "data/structures/alphafold",
 ) -> dict[int, float]:
-    """Load per-residue AlphaFold pLDDT scores from AF-<uniprot>-F1-model_v6.cif."""
-    cif_path = Path(alphafold_dir) / f"AF-{uniprot_id}-F1-model_v6.cif"
-    if not cif_path.exists():
-        raise FileNotFoundError(f"AlphaFold model CIF not found: {cif_path}")
+    """Load per-residue AlphaFold pLDDT scores from ``AF-<uniprot>-F1-model_v*.cif``."""
+    af_dir = Path(alphafold_dir)
+    candidates = sorted(
+        af_dir.glob(f"AF-{uniprot_id}-F1-model_v*.cif"),
+        key=lambda p: (
+            int(m.group(1))
+            if (m := re.search(r"model_v(\d+)\.cif$", p.name)) is not None
+            else -1,
+            p.name,
+        ),
+        reverse=True,
+    )
+    if not candidates:
+        raise FileNotFoundError(
+            f"AlphaFold model CIF not found matching AF-{uniprot_id}-F1-model_v*.cif in {af_dir}"
+        )
+    cif_path = candidates[0]
     lines = cif_path.read_text(encoding="utf-8", errors="ignore").splitlines()
 
     plddt: dict[int, float] = {}
@@ -682,7 +774,7 @@ def load_alphafold_plddt(
             plddt[seq_id] = val
 
     if not plddt:
-        atoms = parse_mmcif_atoms(cif_path)
+        atoms = _parse_mmcif_atoms_lines(lines)
         for a in atoms:
             if a["group"] == "ATOM" and a["atom"] == "CA" and a["b_factor"] is not None:
                 plddt[a["seq"]] = float(a["b_factor"])
@@ -807,7 +899,7 @@ def classify_resolution_tier(
     title: str,
     sidechain_heavy_fraction: float,
 ) -> ResolutionTier:
-    """Classify structure into Resolution Tier R1, R2, or R3 (Protocol v3.4, H-01).
+    """Classify structure into Resolution Tier R1, R2, or R3 (Protocol v3.4).
 
     Homology models, Cα-only / incomplete side-chain structures (``sc_frac < 0.50``),
     and low-resolution structures (``> 5.0 Å``) are classified as Tier R3.
@@ -865,7 +957,7 @@ def evaluate_b_factor_validity(
     return True, f"Valid X-ray B-factors (mean={mean_b:.2f}, std={std_b:.2f})", z_b
 
 
-def load_and_clean_structure(
+def load_and_clean_structure_with_atoms(
     cif_path: str | Path,
     chains: list[str] | None = None,
     min_seq: int | None = None,
@@ -875,11 +967,12 @@ def load_and_clean_structure(
     *,
     fallback_resolution_A: float | None = None,
     fallback_method: str | None = None,
-) -> CleanedStructure:
-    """Load, strip, annotate, and guard an mmCIF structure into a deterministic CleanedStructure."""
+) -> tuple[CleanedStructure, list[dict[str, Any]]]:
+    """Load, strip, annotate, and guard an mmCIF structure in a single file read, returning ``(structure, raw_atoms)``."""
     path = Path(cif_path)
-    header = parse_mmcif_header(path)
-    atoms = parse_mmcif_atoms(path)
+    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    header = _parse_mmcif_header_lines(lines, fallback_stem=path.stem)
+    atoms = _parse_mmcif_atoms_lines(lines)
 
     chain_set = set(chains) if chains is not None else None
     grouped: dict[tuple[str, int, str], dict[str, Any]] = {}
@@ -1008,9 +1101,9 @@ def load_and_clean_structure(
     heavy_atoms_by_idx: list[list[tuple[str, str, np.ndarray]]] = [
         entry["heavy_atoms"] for _, entry in ordered_items
     ]
-    # Protocol v3.4 (F-RT-07): heavy-atom rSASA is physically undefined on Tier R3
-    # (C-alpha-only / low-res EM); zeroing rsasa_array prevents C-alpha-sphere rSASA
-    # hallucination and forces burial-safe C-alpha neighbor masking in projection.
+    # Heavy-atom rSASA is physically undefined on Tier R3 (C-alpha-only / low-res EM);
+    # zeroing rsasa_array prevents C-alpha-sphere rSASA hallucination and forces
+    # burial-safe C-alpha neighbor masking in projection.
     if resolution_tier == ResolutionTier.R3:
         rsasa_array = np.zeros(n_res, dtype=np.float64)
     else:
@@ -1054,7 +1147,7 @@ def load_and_clean_structure(
     het_counter = Counter(comp for _, _, _, comp in stripped_instances)
     stripped_het_counts = dict(sorted(het_counter.items()))
 
-    return CleanedStructure(
+    cleaned = CleanedStructure(
         pdb_id=header["pdb_id"],
         cif_path=str(path),
         chains=selected_chains,
@@ -1075,6 +1168,32 @@ def load_and_clean_structure(
         key_to_idx=key_to_idx,
         heavy_atoms_by_idx=heavy_atoms_by_idx,
     )
+    return cleaned, atoms
+
+
+def load_and_clean_structure(
+    cif_path: str | Path,
+    chains: list[str] | None = None,
+    min_seq: int | None = None,
+    max_seq: int | None = None,
+    seq_ranges: dict[str, tuple[int, int]] | None = None,
+    canonical_sequences: dict[str, str] | None = None,
+    *,
+    fallback_resolution_A: float | None = None,
+    fallback_method: str | None = None,
+) -> CleanedStructure:
+    """Load, strip, annotate, and guard an mmCIF structure into a deterministic CleanedStructure."""
+    cleaned, _ = load_and_clean_structure_with_atoms(
+        cif_path,
+        chains=chains,
+        min_seq=min_seq,
+        max_seq=max_seq,
+        seq_ranges=seq_ranges,
+        canonical_sequences=canonical_sequences,
+        fallback_resolution_A=fallback_resolution_A,
+        fallback_method=fallback_method,
+    )
+    return cleaned
 
 
 def _build_backbone_mask(
@@ -1082,7 +1201,7 @@ def _build_backbone_mask(
     ca_dmat: np.ndarray | None = None,
     max_ca_dist_A: float = 4.5,
 ) -> np.ndarray:
-    """Boolean (N, N) symmetric covalent backbone adjacency mask with physical Cα-Cα <= 4.5 Å guard (H-13)."""
+    """Boolean (N, N) symmetric covalent backbone adjacency mask with physical Cα-Cα <= 4.5 Å guard."""
     n = len(residues)
     mask = np.zeros((n, n), dtype=bool)
     for i in range(n - 1):
@@ -1188,7 +1307,7 @@ def build_structural_graph(
     if tier == ResolutionTier.R2:
         cb_dmat = np.linalg.norm(structure.cb_coords[:, None, :] - structure.cb_coords[None, :, :], axis=-1)
         cand_i, cand_j = np.where(np.triu((cb_dmat > 0.0) & (cb_dmat <= cb_cutoff_r2) & (~backbone_mask), k=1))
-        for i_np, j_np in zip(cand_i, cand_j):
+        for i_np, j_np in zip(cand_i, cand_j, strict=True):
             i, j = int(i_np), int(j_np)
             base_e = _cg_pair_affinity(structure.residues[i].comp, structure.residues[j].comp)
             decay = math.exp(-0.2 * max(0.0, float(cb_dmat[i, j]) - 4.5))
@@ -1252,7 +1371,7 @@ def build_structural_graph(
     geo_i, geo_j = np.where(
         np.triu((ca_dmat > 0.0) & (ca_dmat <= ca_cutoff_r1) & (~backbone_mask), k=1)
     )
-    for i_np, j_np in zip(geo_i, geo_j):
+    for i_np, j_np in zip(geo_i, geo_j, strict=True):
         i, j = int(i_np), int(j_np)
         d = float(ca_dmat[i, j])
         e_base = -0.5 * ((3.8 / max(d, 1.0)) ** 2)
@@ -1388,6 +1507,12 @@ COFACTOR_COMPS: frozenset[str] = frozenset(
 WATER_COMPS: frozenset[str] = frozenset({"HOH", "DOD", "WAT"})
 
 
+_TRUNCATION_RANGE_HINT_RE = re.compile(
+    r"\b(?:residues?|res\.?|aa|domain|head|motor|kinase|chain\s+[a-z0-9]+)\s*[:=(]?\s*\d{1,5}\s*[-–]\s*\d{2,5}\b",
+    re.IGNORECASE,
+)
+
+
 def compute_preprocessing_covariates(
     structure: CleanedStructure,
     cif_path: str | Path,
@@ -1396,6 +1521,7 @@ def compute_preprocessing_covariates(
     *,
     entry_notes: str | None = None,
     homolog_cluster: str | None = None,
+    raw_atoms: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compute structural preprocessing & confounding covariates for a cleaned apo structure (Protocol v3.4).
 
@@ -1416,20 +1542,22 @@ def compute_preprocessing_covariates(
     assembly_truncated = False
     if entry_notes:
         notes_l = entry_notes.lower()
-        if any(tok in notes_l for tok in ("truncat", "domain only", "chain a only", "1-780", "monomer")):
+        if any(tok in notes_l for tok in ("truncat", "domain only", "chain a only", "monomer")) or bool(
+            _TRUNCATION_RANGE_HINT_RE.search(notes_l)
+        ):
             assembly_truncated = True
 
     apo_organic_set: set[str] = set()
     apo_inorganic_set: set[str] = set()
 
-    if path.exists():
-        raw_atoms = parse_mmcif_atoms(path)
+    atoms_for_cov = raw_atoms if raw_atoms is not None else (parse_mmcif_atoms(path) if path.exists() else None)
+    if atoms_for_cov is not None:
         polymer_chains_in_cif: set[str] = set()
         polymer_res_on_selected: set[tuple[str, int, str]] = set()
         selected_chain_set = set(structure.chains)
         het_atoms: list[tuple[str, np.ndarray]] = []
 
-        for a in raw_atoms:
+        for a in atoms_for_cov:
             comp = a["comp"]
             group = a["group"]
             ch = a["asym"]
@@ -1516,17 +1644,13 @@ def compute_preprocessing_covariates(
     }
 
 
-def downgrade_structure_to_r3_synthetic(
-    structure: CleanedStructure,
-    *,
-    beta: float = 0.5,
-) -> tuple[CleanedStructure, GraphBundle]:
-    """Downgrade an R1/R2 CleanedStructure to a synthetic Cα-only Tier R3 structure and graph (Protocol v3.4).
+def degrade_structure_to_r3(structure: CleanedStructure) -> CleanedStructure:
+    """Degrade an R1/R2 ``CleanedStructure`` to a synthetic Cα-only Tier R3 structure (Protocol v3.4).
 
-    Enables zero-leakage synthetic ``R1 -> R3`` resolution ablations on ``tier1_dev``
-    without touching Tier 3 challenge targets: strips all side-chain heavy atoms,
-    zeros B-factors (``b_factor_valid=False``), sets ``resolution_tier=ResolutionTier.R3``,
-    and builds the Cα distance-exponential R3 graph (``heavy_atom_edge_count == 0``).
+    Strips all non-Cα heavy atoms, zeroes B-factors (``b_factor_valid=False``),
+    zeros ``rsasa_array`` so projection relies purely on burial-safe Cα neighbor
+    counts, sets ``resolution_tier=ResolutionTier.R3``, and sets
+    ``cif_path="<in-memory-r3>"`` so disk mmCIF coordinates cannot leak.
     """
     n = len(structure.residues)
     ca_coords = structure.ca_coords.copy()
@@ -1537,9 +1661,8 @@ def downgrade_structure_to_r3_synthetic(
     heavy_atoms_ca_only: list[list[tuple[str, str, np.ndarray]]] = [
         [("CA", "C", ca_coords[i].copy())] for i in range(n)
     ]
-    # Protocol v3.4 (F-RT-07): C-alpha-sphere rSASA hallucinates 100% surface exposure
-    # (flipping 739 buried residues across tier1_dev); set rsasa_array=0.0 on Tier R3
-    # so projection relies purely on burial-safe C-alpha neighbor counts.
+    # C-alpha-sphere rSASA overestimates surface exposure on stripped backbones;
+    # set rsasa_array=0.0 on Tier R3 so projection relies on burial-safe C-alpha neighbor counts.
     rsasa_array = np.zeros(n, dtype=np.float64)
 
     r3_residues = [
@@ -1554,7 +1677,7 @@ def downgrade_structure_to_r3_synthetic(
         for i, r in enumerate(structure.residues)
     ]
 
-    r3_struct = CleanedStructure(
+    return CleanedStructure(
         pdb_id=structure.pdb_id,
         cif_path="<in-memory-r3>",
         chains=list(structure.chains),
@@ -1575,6 +1698,15 @@ def downgrade_structure_to_r3_synthetic(
         key_to_idx=dict(structure.key_to_idx),
         heavy_atoms_by_idx=heavy_atoms_ca_only,
     )
+
+
+def downgrade_structure_to_r3_synthetic(
+    structure: CleanedStructure,
+    *,
+    beta: float = 0.5,
+) -> tuple[CleanedStructure, GraphBundle]:
+    """Downgrade an R1/R2 CleanedStructure to a synthetic Cα-only Tier R3 structure and graph (Protocol v3.4)."""
+    r3_struct = degrade_structure_to_r3(structure)
     r3_graph = build_structural_graph(r3_struct, beta=beta)
     return r3_struct, r3_graph
 

@@ -7,6 +7,31 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from evalpipe import HARNESS_VERSION
+
+DEFAULT_DATASET_VERSION: str = "1.2"
+
+BenchmarkTier = Literal[
+    "tier1_dev",
+    "tier2_holdout",
+    "tier3_challenge",
+    "aux_rigid_negatives",
+]
+
+BenchmarkStratum = Literal[
+    "preformed",
+    "cryptic",
+    "blind",
+    "rigid_negative",
+]
+
+BenchmarkArchetype = Literal[
+    "compact_globular",
+    "cryptic_rearranged",
+    "large_multidomain",
+    "obligate_dimer_ppi",
+]
+
 
 def format_residue_key(chain: str, auth_seq_id: int, ins_code: str = "") -> str:
     """Format canonical residue key '<auth_asym_id>:<auth_seq_id><ins_code>'."""
@@ -44,19 +69,9 @@ class BenchmarkEntry(BaseModel):
     """Single apo/holo benchmark target or scientific control entry."""
 
     target_id: str
-    tier: Literal[
-        "tier1_dev",
-        "tier2_holdout",
-        "tier3_challenge",
-        "aux_rigid_negatives",
-    ]
-    stratum: Literal["preformed", "cryptic", "blind", "rigid_negative"]
-    archetype: Literal[
-        "compact_globular",
-        "cryptic_rearranged",
-        "large_multidomain",
-        "obligate_dimer_ppi",
-    ]
+    tier: BenchmarkTier
+    stratum: BenchmarkStratum
+    archetype: BenchmarkArchetype
     uniprot_id: str
     apo_pdb: str
     apo_chains: list[str]
@@ -76,6 +91,8 @@ class BenchmarkEntry(BaseModel):
     homolog_cluster: str | None = None
     pocket_rmsd_A: float | None = None
     n_residues_apo: int
+    min_seq: int | None = None
+    max_seq: int | None = None
     is_control: bool = False
     scope_note: str = ""
     notes: str = ""
@@ -85,7 +102,8 @@ class TierManifest(BaseModel):
     """Locked benchmark tier manifest."""
 
     tier: str
-    version: str = "1.0"
+    version: str = DEFAULT_DATASET_VERSION
+    harness_version: str = HARNESS_VERSION
     created_utc: str
     n_entries: int
     entries: list[BenchmarkEntry]

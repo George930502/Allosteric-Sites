@@ -27,15 +27,12 @@ Every external subprocess runs strictly inside ``tempfile.TemporaryDirectory()``
 
 from __future__ import annotations
 
-import contextlib
 import json
 import math
 import os
-import shutil
 import subprocess
 import tempfile
 import time
-import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -43,48 +40,36 @@ from typing import Any
 import numpy as np
 
 from allostery._learned_shared import (
-    biophys_python_path,
-    build_pdb_residue_lookup,
-    canonicalize_se3_structure,
     extract_canonical_chain_sequences,
     get_leakage_clean_targets,
     get_model_checkpoint_sha256,
     ml_cache_env,
     ml_env_python,
     ml_tool_path,
-    resolve_orthosteric_indices,
-    resolve_solver_timeout_sec,
-    resolve_tool,
     run_python_worker,
-    write_cleaned_pdb,
 )
-from allostery.hybrid.classical_hybrid import write_sequential_cleaned_pdb
+from allostery._shared import (
+    PRODY_EIGH_SHIM,
+    biophys_python_path,
+    build_pdb_residue_lookup,
+    canonicalize_se3_structure,
+    is_ca_only_structure,
+    parse_fpocket_pocket_atom_residues,
+    resolve_orthosteric_indices,
+    resolve_remote_config,
+    resolve_solver_timeout_sec,
+    run_docker_worker,
+    run_fpocket,
+    write_cleaned_pdb,
+    write_sequential_cleaned_pdb,
+)
 from allostery.interface import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
-from evalpipe.models import ResolutionTier
-
-# Exact AlloPred (Greener & Sternberg 2015) training-set min/max normalization ranges
-# from .tools/repos/allopred/run_allopred.py lines 217-223.
-_ALLOPRED_SVM_FEATURES: tuple[tuple[str, str], ...] = (
-    ("Number of Alpha Spheres :_r", "raw"),
-    ("E_200", "ranked"),
-    ("Score :_r", "raw"),
-    ("E_all", "ranked"),
-    ("dist_to_active_r", "raw"),
-    ("pocket_size_r", "raw"),
-    ("fpocket_rank_r", "raw"),
-)
-_ALLOPRED_FEATURE_RANGES: dict[str, tuple[float, float]] = {
-    "Number of Alpha Spheres :_r": (36.0, 2276.0),
-    "Score :_r": (-6.782, 70.118),
-    "dist_to_active_r": (0.1, 110.6),
-    "pocket_size_r": (2.0, 275.0),
-    "fpocket_rank_r": (0.0, 83.0),
-}
 
 # Self-contained Python 3 driver executed inside .tools/envs/biophys/bin/python
 # to run exact official AlloPred ProDy NMA perturbation + feature extraction + svm_classify.
-_ALLOPRED_DRIVER_SCRIPT = r"""
+_ALLOPRED_DRIVER_SCRIPT = (
+    r"""
 import json
 import os
 import subprocess
@@ -103,28 +88,9 @@ for _thr_var in (
     os.environ[_thr_var] = "1"
 
 import numpy as np
-import scipy.linalg as _sla
-
-# Mechanical shim #1: ProDy 2.4.1 passes deprecated turbo/eigvals kwargs to scipy.linalg.eigh
-_orig_eigh = _sla.eigh
-
-
-def _compat_eigh(a, b=None, lower=True, eigvals_only=False, overwrite_a=False,
-                 overwrite_b=False, turbo=True, eigvals=None, type=1,
-                 check_finite=True, subset_by_index=None, subset_by_value=None,
-                 driver=None):
-    if eigvals is not None and subset_by_index is None:
-        subset_by_index = eigvals
-    return _orig_eigh(
-        a, b=b, lower=lower, eigvals_only=eigvals_only,
-        overwrite_a=overwrite_a, overwrite_b=overwrite_b, type=type,
-        check_finite=check_finite, subset_by_index=subset_by_index,
-        subset_by_value=subset_by_value, driver=driver,
-    )
-
-
-_sla.eigh = _compat_eigh
-
+"""
+    + PRODY_EIGH_SHIM
+    + r"""
 SPRING_FRAC = 1.5
 NMA_CUTOFF = 15
 _WORKER_STATE = {}
@@ -477,6 +443,7 @@ def main():
 if __name__ == "__main__":
     main()
 """
+)
 
 
 def map_allopred_pocket_scores(
@@ -530,14 +497,15 @@ class AlloPredSolver:
         allopred_repo: Path | None = None,
         python_bin: Path | None = None,
         timeout_sec: float | None = None,
-        canonicalize: bool = True,
+        canonicalize_se3: bool = True,
+        canonicalize: bool | None = None,
     ) -> None:
         self._fpocket_bin = fpocket_bin
         self._svm_classify_bin = svm_classify_bin
         self._allopred_repo = allopred_repo
         self._python_bin = python_bin
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
-        self._canonicalize = bool(canonicalize)
+        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="allopred",
             family="physics_ml_hybrid",
@@ -578,7 +546,7 @@ class AlloPredSolver:
     ) -> SolverOutput:
         del graph, seed
         t0 = time.perf_counter()
-        if structure.resolution_tier == ResolutionTier.R3:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "AlloPredSolver requires heavy-atom coordinates for FPocket (Tier R1/R2); "
                 "Tier R3 C-alpha-only structures are unsupported."
@@ -600,7 +568,6 @@ class AlloPredSolver:
                 runtime_sec=time.perf_counter() - t0,
             )
 
-        fpocket_exe = self._fpocket_bin if self._fpocket_bin is not None else resolve_tool("fpocket")
         svm_exe = (
             self._svm_classify_bin
             if self._svm_classify_bin is not None
@@ -648,21 +615,12 @@ class AlloPredSolver:
 
             # Step 1: Run fpocket
             effective_timeout = resolve_solver_timeout_sec(self._timeout_sec)
-            fp_proc = subprocess.run(
-                [str(fpocket_exe), "-f", str(pdb_path)],
-                cwd=tmpdir,
+            run_fpocket(
+                pdb_path,
+                fpocket_bin=self._fpocket_bin,
                 env=ml_cache_env(),
-                capture_output=True,
-                text=True,
-                timeout=effective_timeout,
-                start_new_session=True,
-                check=False,
+                timeout_sec=effective_timeout,
             )
-            if fp_proc.returncode != 0:
-                raise RuntimeError(
-                    f"fpocket exited with status {fp_proc.returncode} for AlloPred: "
-                    f"{(fp_proc.stderr or fp_proc.stdout).strip()[:400]}"
-                )
 
             # Step 2: Run official AlloPred NMA + SVM-light driver inside biophys Python
             driver_path = tmp_path / "_allopred_driver.py"
@@ -767,25 +725,11 @@ def parse_fpocket_pocket_residues(
     residue_lookup: dict[tuple[str, int, str], int],
 ) -> list[int]:
     """Extract sorted unique original residue indices from an ``fpocket`` ``pocketK_atm.pdb``."""
-    matched: set[int] = set()
-    for line in pocket_pdb_text.splitlines():
-        if not line.startswith("ATOM"):
-            continue
-        if len(line) < 27:
-            continue
-        pdb_chain = line[21:22].strip() or "A"
-        resseq_str = line[22:26].strip()
-        icode = line[26:27].strip()
-        try:
-            resseq = int(resseq_str)
-        except ValueError:
-            continue
-        idx = residue_lookup.get((pdb_chain, resseq, icode))
-        if idx is None and icode:
-            idx = residue_lookup.get((pdb_chain, resseq, ""))
-        if idx is not None:
-            matched.add(idx)
-    return sorted(matched)
+    return parse_fpocket_pocket_atom_residues(
+        pocket_pdb_text,
+        residue_lookup,
+        default_chain="A",
+    )
 
 
 def deterministic_fpocket_volume(
@@ -858,29 +802,15 @@ def project_pocket_scores_to_residues(
     return scores
 
 
-def _normalize_vec(v: np.ndarray, fallback: np.ndarray) -> np.ndarray:
-    norm = float(np.linalg.norm(v))
-    if norm > 1e-8:
-        return v / norm
-    return fallback.copy()
-
-
 def build_backbone_coords_per_chain(
     structure: CleanedStructure,
-    *,
-    reconstruct_missing_nc: bool = True,
 ) -> list[dict[str, Any]]:
     """Build exact ``(L, 3, 3)`` ``[N, CA, C]`` backbone arrays per chain for ESM-IF1.
 
-    When all three backbone atoms ``N``, ``CA``, ``C`` are present in
-    ``structure.heavy_atoms_by_idx`` (standard R1/R2 structures), uses the exact
-    experimental coordinates identically to ``esm.inverse_folding.util``.
-    When ``reconstruct_missing_nc=False`` (used by :class:`IFSiteSolver` on R1/R2
-    structures), any isolated missing terminal ``N`` or ``C`` atom is preserved as
-    ``np.nan`` matching ``esm.inverse_folding.util.extract_coords_from_structure()``,
+    Uses the exact experimental coordinates from ``structure.heavy_atoms_by_idx``
+    identically to ``esm.inverse_folding.util.extract_coords_from_structure()``.
+    Any isolated missing terminal ``N`` or ``C`` atom is preserved as ``np.nan``
     so ESM-IF1's GVP encoder natively masks only those incomplete residues.
-    When ``reconstruct_missing_nc=True``, reconstructs virtual ``N`` and ``C`` positions
-    deterministically and SE(3)-equivariantly from the local Cα trace.
     """
     by_chain: dict[str, list[tuple[int, str, str, int]]] = {}
     for idx, res in enumerate(structure.residues):
@@ -906,68 +836,21 @@ def build_backbone_coords_per_chain(
             if "C" in atom_map:
                 coords[pos, 2, :] = atom_map["C"]
 
-        ca_trace = coords[:, 1, :]
-        used_virtual_nc = False
         n_missing_nc = 0
         n_complete_backbone = 0
         for pos in range(length):
             need_n = not bool(np.all(np.isfinite(coords[pos, 0, :])))
             need_c = not bool(np.all(np.isfinite(coords[pos, 2, :])))
-            if not (need_n or need_c):
-                n_complete_backbone += 1
-                continue
-            n_missing_nc += 1
-            if not reconstruct_missing_nc:
-                continue
-            used_virtual_nc = True
-            ca_i = ca_trace[pos]
-            if length == 1:
-                t_prev = np.array([1.0, 0.0, 0.0], dtype=np.float64)
-                t_next = np.array([1.0, 0.0, 0.0], dtype=np.float64)
-                n_perp = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            if need_n or need_c:
+                n_missing_nc += 1
             else:
-                if pos > 0:
-                    v_prev = ca_i - ca_trace[pos - 1]
-                else:
-                    v_prev = ca_trace[1] - ca_i
-                if pos + 1 < length:
-                    v_next = ca_trace[pos + 1] - ca_i
-                else:
-                    v_next = ca_i - ca_trace[pos - 1]
-                t_prev = _normalize_vec(v_prev, np.array([1.0, 0.0, 0.0], dtype=np.float64))
-                t_next = _normalize_vec(v_next, t_prev)
-                # Local curvature normal (strictly SE(3)-equivariant, including chain termini)
-                bisec = t_next - t_prev
-                if float(np.linalg.norm(bisec)) <= 1e-6 and length >= 3:
-                    if pos == 0:
-                        t_a = _normalize_vec(ca_trace[1] - ca_trace[0], t_prev)
-                        t_b = _normalize_vec(ca_trace[2] - ca_trace[1], t_prev)
-                        bisec = t_b - t_a
-                    elif pos == length - 1:
-                        t_a = _normalize_vec(ca_trace[-2] - ca_trace[-3], t_prev)
-                        t_b = _normalize_vec(ca_trace[-1] - ca_trace[-2], t_prev)
-                        bisec = t_b - t_a
-                if float(np.linalg.norm(bisec)) > 1e-6:
-                    n_perp = bisec / float(np.linalg.norm(bisec))
-                else:
-                    cross_ref = np.cross(t_prev, np.array([0.0, 0.0, 1.0], dtype=np.float64))
-                    if float(np.linalg.norm(cross_ref)) < 1e-6:
-                        cross_ref = np.cross(t_prev, np.array([0.0, 1.0, 0.0], dtype=np.float64))
-                    n_perp = _normalize_vec(cross_ref, np.array([0.0, 1.0, 0.0], dtype=np.float64))
-
-            if need_n:
-                dir_n = _normalize_vec(-0.92 * t_prev + 0.39 * n_perp, -t_prev)
-                coords[pos, 0, :] = ca_i + 1.458 * dir_n
-            if need_c:
-                dir_c = _normalize_vec(0.92 * t_next + 0.39 * n_perp, t_next)
-                coords[pos, 2, :] = ca_i + 1.525 * dir_c
+                n_complete_backbone += 1
 
         chains_out.append(
             {
                 "chain": chain_id,
                 "orig_indices": orig_indices,
                 "coords": coords.astype(np.float32).tolist(),
-                "used_virtual_nc": used_virtual_nc,
                 "n_missing_nc": n_missing_nc,
                 "n_complete_backbone": n_complete_backbone,
             }
@@ -1144,15 +1027,18 @@ class DeepAlloSolver:
     def __init__(
         self,
         *,
-        canonicalize: bool = True,
+        canonicalize_se3: bool = True,
+        canonicalize: bool | None = None,
+        timeout_sec: float | None = None,
         timeout: float | None = None,
         raw_native_se3_drift: float = 0.011627,
     ) -> None:
-        self._canonicalize = bool(canonicalize)
-        self._timeout = float(timeout) if timeout is not None else None
+        eff_timeout = timeout_sec if timeout_sec is not None else timeout
+        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
+        self._timeout_sec = float(eff_timeout) if eff_timeout is not None else None
         self.metadata = SolverMetadata(
             solver_name="deepallo",
-            family="plm_foundation",
+            family="learned_hybrid",
             paradigm="hybrid_prior",
             taxonomy_group="hybrid",
             hybrid_subtype="H-MD",
@@ -1198,15 +1084,13 @@ class DeepAlloSolver:
         if n == 0:
             raise ValueError("Cannot run DeepAlloSolver on an empty structure.")
 
-        max_atoms = max((len(atoms) for atoms in structure.heavy_atoms_by_idx), default=0)
-        if structure.resolution_tier.value == "R3" or max_atoms <= 1:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "DeepAlloSolver requires all-atom heavy-atom geometry for fpocket; "
                 "incompatible with R3 Cα-only structures."
             )
 
         work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
-        fpocket_bin = resolve_tool("fpocket")
 
         pockets_payload: list[dict[str, Any]] = []
         pocket_res_lists: list[list[int]] = []
@@ -1216,20 +1100,7 @@ class DeepAlloSolver:
             residue_map = write_cleaned_pdb(work_struct, pdb_path)
             residue_lookup = build_pdb_residue_lookup(residue_map)
 
-            proc = subprocess.run(
-                [str(fpocket_bin), "-f", str(pdb_path)],
-                cwd=tmpdir,
-                capture_output=True,
-                text=True,
-                timeout=resolve_solver_timeout_sec(self._timeout),
-                start_new_session=True,
-                check=False,
-            )
-            if proc.returncode != 0:
-                detail = (proc.stderr or proc.stdout).strip()[-500:]
-                raise RuntimeError(f"fpocket failed with status {proc.returncode}: {detail}")
-
-            out_dir = tmp / "target_out"
+            out_dir = run_fpocket(pdb_path, timeout_sec=self._timeout_sec)
             info_path = out_dir / "target_info.txt"
             pockets_dir = out_dir / "pockets"
             if info_path.exists() and pockets_dir.exists():
@@ -1292,7 +1163,7 @@ class DeepAlloSolver:
                 ml_env_python("ml_deepallo"),
                 _DEEPALLO_WORKER_SCRIPT,
                 payload,
-                timeout=self._timeout,
+                timeout=self._timeout_sec,
                 prefix="deepallo_ml_",
             )
             scores = project_pocket_scores_to_residues(
@@ -1326,15 +1197,18 @@ class IFSiteSolver:
     def __init__(
         self,
         *,
-        canonicalize: bool = True,
+        canonicalize_se3: bool = True,
+        canonicalize: bool | None = None,
+        timeout_sec: float | None = None,
         timeout: float | None = None,
         raw_native_se3_drift: float = 0.116378,
     ) -> None:
-        self._canonicalize = bool(canonicalize)
-        self._timeout = float(timeout) if timeout is not None else None
+        eff_timeout = timeout_sec if timeout_sec is not None else timeout
+        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
+        self._timeout_sec = float(eff_timeout) if eff_timeout is not None else None
         self.metadata = SolverMetadata(
             solver_name="ifsite",
-            family="plm_foundation",
+            family="learned_hybrid",
             paradigm="hybrid_prior",
             taxonomy_group="hybrid",
             hybrid_subtype="H-MD",
@@ -1354,7 +1228,7 @@ class IFSiteSolver:
                 "n_lgbm_models": 40,
                 "aggregation": "mean_ensemble_probability",
                 "multi_chain_continuous_adaptation": (
-                    "Disclosed M1-D4 wrapper adaptation: scores all chains in the biological "
+                    "Wrapper adaptation: scores all chains in the biological "
                     "assembly and emits continuous 40-model mean probability (acc/40.0) for "
                     "evalpipe PR-AUC/AUROC rather than upstream single-chain chains[:1] unanimous "
                     "40/40 binary intersection + PyMOL 1.5 A point-cloud DBSCAN."
@@ -1380,19 +1254,18 @@ class IFSiteSolver:
         residue_keys = [r.key for r in structure.residues]
         if n == 0:
             raise ValueError("Cannot run IFSiteSolver on an empty structure.")
-        max_atoms = max((len(atoms) for atoms in structure.heavy_atoms_by_idx), default=0)
-        if structure.resolution_tier.value == "R3" or max_atoms <= 1:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "IFSiteSolver requires experimental backbone [N, CA, C] coordinates (Tier R1/R2); "
-                "Tier R3 C-alpha-only structures are unsupported (HF-01)."
+                "Tier R3 C-alpha-only structures are unsupported."
             )
 
         work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
-        chains = build_backbone_coords_per_chain(work_struct, reconstruct_missing_nc=False)
+        chains = build_backbone_coords_per_chain(work_struct)
         if sum(int(ch.get("n_complete_backbone", 0)) for ch in chains) == 0:
             raise RuntimeError(
                 "IFSiteSolver requires experimental backbone [N, CA, C] coordinates; "
-                "found zero complete backbone residues (HF-01)."
+                "found zero complete backbone residues."
             )
         payload = {
             "models_dir": str(ml_tool_path("repos/binding-sites/models")),
@@ -1402,7 +1275,7 @@ class IFSiteSolver:
             ml_env_python("ml_torch"),
             _IFSITE_WORKER_SCRIPT,
             payload,
-            timeout=self._timeout,
+            timeout=self._timeout_sec,
             prefix="ifsite_",
         )
 
@@ -1429,33 +1302,13 @@ class IFSiteSolver:
 
 
 # ---------------------------------------------------------------------------
-# 5. DeepPocketSolver (H-CD: FPocket + 3D CNN Ranker + 3D U-Net Segmenter)
+# 4. DeepPocketSolver (H-CD: FPocket + 3D CNN Ranker + 3D U-Net Segmenter)
 # ---------------------------------------------------------------------------
-
-
-def _make_docker_container_name(solver_slug: str) -> str:
-    """Return a unique Docker container name observable by the evalpipe CPU-progress watchdog."""
-    slug = "".join(ch if ch.isalnum() or ch == "-" else "-" for ch in solver_slug.lower()).strip("-")
-    return f"evalpipe-{slug}-{uuid.uuid4().hex[:12]}"
-
-
-def _cleanup_docker_container(docker_bin: str, container_name: str) -> None:
-    """Force-remove a named Docker container on timeout/interrupt/failure (best-effort)."""
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        subprocess.run(
-            [docker_bin, "rm", "-f", container_name],
-            capture_output=True,
-            text=True,
-            timeout=30.0,
-            start_new_session=True,
-            check=False,
-        )
-
 
 _DEEPPOCKET_WORKER_SCRIPT = r"""
 import json
 import os
-import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -1463,7 +1316,6 @@ import molgrid
 import numpy as np
 import prody
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 
 repo_dir = Path(sys.argv[1])
@@ -1490,10 +1342,16 @@ molgrid.set_gpu_enabled(use_cuda)
 work_dir = pdb_path.parent
 os.chdir(str(work_dir))
 
-rc = os.system(f"fpocket -f {pdb_path.name} > /dev/null 2>&1")
+fp_proc = subprocess.run(
+    ["fpocket", "-f", pdb_path.name],
+    cwd=str(work_dir),
+    capture_output=True,
+    text=True,
+    check=False,
+)
 fpocket_dir = work_dir / f"{pdb_path.stem}_out" / "pockets"
 pocket_pdbs = sorted(fpocket_dir.glob("pocket*_atm.pdb")) if fpocket_dir.exists() else []
-if rc != 0 or not pocket_pdbs:
+if fp_proc.returncode != 0 or not pocket_pdbs:
     out_json.write_text(json.dumps({"n_pockets": 0, "pockets": []}), encoding="utf-8")
     sys.exit(0)
 
@@ -1692,13 +1550,6 @@ def parse_deeppocket_payload(
     return np.where(np.isfinite(scores), scores, 0.0)
 
 
-def _default_remote_root() -> Path:
-    env_root = os.environ.get("ALLOSTERY_REMOTE_ROOT")
-    if env_root:
-        return Path(env_root).expanduser()
-    return Path.home() / "allosteric-sites-remote"
-
-
 class DeepPocketSolver:
     """Official ``devalab/DeepPocket`` Hybrid ``H-CD`` solver (Aggarwal et al., *JCIM* 2021)."""
 
@@ -1711,19 +1562,20 @@ class DeepPocketSolver:
         seg_top_k: int = 5,
         seg_threshold: float = 0.5,
         mask_dist: float = 3.5,
-        canonicalize: bool = True,
+        canonicalize_se3: bool = True,
+        canonicalize: bool | None = None,
         timeout_sec: float | None = None,
     ) -> None:
         self._docker_image = docker_image or os.environ.get(
             "DEEPPOCKET_DOCKER_IMAGE", "allostery/deeppocket:py310"
         )
-        remote_root = _default_remote_root()
+        remote_root = resolve_remote_config().root
         self._repo_dir = repo_dir or (remote_root / "tools" / "DeepPocket")
         self._checkpoints_dir = checkpoints_dir or (remote_root / "checkpoints" / "deeppocket")
         self._seg_top_k = int(seg_top_k)
         self._seg_threshold = float(seg_threshold)
         self._mask_dist = float(mask_dist)
-        self._canonicalize = bool(canonicalize)
+        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="deeppocket",
@@ -1767,8 +1619,7 @@ class DeepPocketSolver:
         n = len(structure.residues)
         if n == 0:
             raise ValueError("DeepPocketSolver requires a non-empty CleanedStructure.")
-        max_atoms = max((len(atoms) for atoms in structure.heavy_atoms_by_idx), default=0)
-        if structure.resolution_tier == ResolutionTier.R3 or max_atoms <= 1:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "DeepPocketSolver requires all-atom heavy coordinates (Tier R1/R2); "
                 "Tier R3 C-alpha-only structures are unsupported."
@@ -1779,15 +1630,11 @@ class DeepPocketSolver:
         if not self._repo_dir.exists() or not class_ckpt.exists() or not seg_ckpt.exists():
             raise FileNotFoundError(
                 f"DeepPocket repo/checkpoints not found ({self._repo_dir}, {self._checkpoints_dir}). "
-                "Run on Linux/lab-pro6000 with provisioned allostery/deeppocket:py310 runtime."
+                f"Provision DeepPocket under ALLOSTERY_REMOTE_ROOT (or .tools/) with Docker image "
+                f"'{self._docker_image}'."
             )
-        docker_bin = shutil.which("docker")
-        if docker_bin is None:
-            raise FileNotFoundError("docker executable not found; DeepPocket requires allostery/deeppocket:py310.")
 
         work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
-        uid = os.getuid() if hasattr(os, "getuid") else 0
-        gid = os.getgid() if hasattr(os, "getgid") else 0
 
         with tempfile.TemporaryDirectory(prefix="deeppocket_") as tmpdir:
             tmp = Path(tmpdir)
@@ -1797,55 +1644,28 @@ class DeepPocketSolver:
             residue_map = write_sequential_cleaned_pdb(work_struct, pdb_path)
             worker_py.write_text(_DEEPPOCKET_WORKER_SCRIPT, encoding="utf-8")
 
-            container_name = _make_docker_container_name("deeppocket")
-            cmd = [
-                docker_bin,
-                "run",
-                "--rm",
-                "--name",
-                container_name,
-                "--user",
-                f"{uid}:{gid}",
-                "-e",
-                "HOME=/tmp",
-                "-e",
-                "OMP_NUM_THREADS=1",
-                "-e",
-                "OPENBLAS_NUM_THREADS=1",
-                "-v",
-                f"{tmp}:/work",
-                "-v",
-                f"{self._repo_dir}:/opt/deeppocket:ro",
-                "-v",
-                f"{self._checkpoints_dir}:/opt/checkpoints:ro",
-                "-w",
-                "/work",
-                self._docker_image,
-                "python",
-                "/work/run_deeppocket.py",
-                "/opt/deeppocket",
-                "/opt/checkpoints/first_model_fold1_best_test_auc_85001.pth.tar",
-                "/opt/checkpoints/seg0_best_test_IOU_91.pth.tar",
-                "/work/target.pdb",
-                str(self._seg_top_k),
-                str(self._seg_threshold),
-                str(self._mask_dist),
-                "/work/deeppocket_out.json",
-            ]
-            proc: subprocess.CompletedProcess[str] | None = None
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=str(tmp),
-                    capture_output=True,
-                    text=True,
-                    timeout=resolve_solver_timeout_sec(self._timeout_sec),
-                    start_new_session=True,
-                    check=False,
-                )
-            finally:
-                if proc is None or proc.returncode != 0:
-                    _cleanup_docker_container(docker_bin, container_name)
+            proc = run_docker_worker(
+                solver_slug="deeppocket",
+                docker_image=self._docker_image,
+                work_dir=tmp,
+                mounts=[
+                    (self._repo_dir, "/opt/deeppocket", "ro"),
+                    (self._checkpoints_dir, "/opt/checkpoints", "ro"),
+                ],
+                container_args=[
+                    "python",
+                    "/work/run_deeppocket.py",
+                    "/opt/deeppocket",
+                    "/opt/checkpoints/first_model_fold1_best_test_auc_85001.pth.tar",
+                    "/opt/checkpoints/seg0_best_test_IOU_91.pth.tar",
+                    "/work/target.pdb",
+                    str(self._seg_top_k),
+                    str(self._seg_threshold),
+                    str(self._mask_dist),
+                    "/work/deeppocket_out.json",
+                ],
+                timeout_sec=self._timeout_sec,
+            )
             if proc.returncode != 0 or not out_json.exists():
                 raise RuntimeError(
                     f"DeepPocket Docker worker failed (exit {proc.returncode}) on {structure.pdb_id}: "
@@ -1865,14 +1685,13 @@ class DeepPocketSolver:
 
 
 # ---------------------------------------------------------------------------
-# 6. MEFAlloSiteSolver (H-MD 3-way: FPocket + SeqDesc + 12 AutoGluon 0.6.2)
+# 5. MEFAlloSiteSolver (H-MD 3-way: FPocket + SeqDesc + 12 AutoGluon 0.6.2)
 # ---------------------------------------------------------------------------
 
 _MEF_ALLOSITE_WORKER_SCRIPT = r"""
 import json
 import math
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -1899,12 +1718,18 @@ work_dir = pdb_path.parent
 os.chdir(str(work_dir))
 
 # Step 1: Run fpocket 4.0 inside container
-rc = os.system(f"fpocket -f {pdb_path.name} > /dev/null 2>&1")
+fp_proc = subprocess.run(
+    ["fpocket", "-f", pdb_path.name],
+    cwd=str(work_dir),
+    capture_output=True,
+    text=True,
+    check=False,
+)
 out_dir = work_dir / f"{pdb_path.stem}_out"
 pockets_dir = out_dir / "pockets"
 info_path = out_dir / f"{pdb_path.stem}_info.txt"
 pocket_pdbs = sorted(pockets_dir.glob("pocket*_atm.pdb")) if pockets_dir.exists() else []
-if rc != 0 or not pocket_pdbs or not info_path.exists():
+if fp_proc.returncode != 0 or not pocket_pdbs or not info_path.exists():
     out_json.write_text(json.dumps({"n_pockets": 0, "pockets": []}), encoding="utf-8")
     sys.exit(0)
 
@@ -2178,16 +2003,17 @@ class MEFAlloSiteSolver:
         docker_image: str | None = None,
         repo_dir: Path | None = None,
         mathfeature_dir: Path | None = None,
-        canonicalize: bool = True,
+        canonicalize_se3: bool = True,
+        canonicalize: bool | None = None,
         timeout_sec: float | None = None,
     ) -> None:
         self._docker_image = docker_image or os.environ.get(
             "MEF_ALLOSITE_DOCKER_IMAGE", "allostery/mef-allosite:py37"
         )
-        remote_root = _default_remote_root()
+        remote_root = resolve_remote_config().root
         self._repo_dir = repo_dir or (remote_root / "tools" / "MEF-AlloSite")
         self._mathfeature_dir = mathfeature_dir or (remote_root / "tools" / "MathFeature")
-        self._canonicalize = bool(canonicalize)
+        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="mef_allosite",
@@ -2232,8 +2058,7 @@ class MEFAlloSiteSolver:
         n = len(structure.residues)
         if n == 0:
             raise ValueError("MEFAlloSiteSolver requires a non-empty CleanedStructure.")
-        max_atoms = max((len(atoms) for atoms in structure.heavy_atoms_by_idx), default=0)
-        if structure.resolution_tier == ResolutionTier.R3 or max_atoms <= 1:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "MEFAlloSiteSolver requires all-atom heavy coordinates for FPocket (Tier R1/R2); "
                 "Tier R3 C-alpha-only structures are unsupported."
@@ -2242,17 +2067,11 @@ class MEFAlloSiteSolver:
         if not (self._repo_dir / "AutogluonModels").exists():
             raise FileNotFoundError(
                 f"MEF-AlloSite repo/checkpoints not found at {self._repo_dir}. "
-                "Run on Linux/lab-pro6000 with provisioned allostery/mef-allosite:py37 Docker image."
-            )
-        docker_bin = shutil.which("docker")
-        if docker_bin is None:
-            raise FileNotFoundError(
-                "docker executable not found; MEF-AlloSite requires allostery/mef-allosite:py37."
+                f"Provision MEF-AlloSite under ALLOSTERY_REMOTE_ROOT (or .tools/) with Docker "
+                f"image '{self._docker_image}'."
             )
 
         work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
-        uid = os.getuid() if hasattr(os, "getuid") else 0
-        gid = os.getgid() if hasattr(os, "getgid") else 0
 
         with tempfile.TemporaryDirectory(prefix="mef_allosite_") as tmpdir:
             tmp = Path(tmpdir)
@@ -2262,33 +2081,16 @@ class MEFAlloSiteSolver:
             residue_map = write_sequential_cleaned_pdb(work_struct, pdb_path)
             worker_py.write_text(_MEF_ALLOSITE_WORKER_SCRIPT, encoding="utf-8")
 
-            container_name = _make_docker_container_name("mef-allosite")
-            cmd = [
-                docker_bin,
-                "run",
-                "--rm",
-                "--name",
-                container_name,
-                "--user",
-                f"{uid}:{gid}",
-                "-e",
-                "HOME=/tmp",
-                "-e",
-                "OMP_NUM_THREADS=1",
-                "-e",
-                "OPENBLAS_NUM_THREADS=1",
-                "-v",
-                f"{tmp}:/work",
-                "-v",
-                f"{self._repo_dir}:/opt/mef:ro",
-            ]
+            mounts: list[tuple[Path, str, str]] = [(self._repo_dir, "/opt/mef", "ro")]
             if self._mathfeature_dir.exists():
-                cmd.extend(["-v", f"{self._mathfeature_dir}:/opt/mathfeature:ro"])
-            cmd.extend(
-                [
-                    "-w",
-                    "/work",
-                    self._docker_image,
+                mounts.append((self._mathfeature_dir, "/opt/mathfeature", "ro"))
+
+            proc = run_docker_worker(
+                solver_slug="mef-allosite",
+                docker_image=self._docker_image,
+                work_dir=tmp,
+                mounts=mounts,
+                container_args=[
                     "python",
                     "/work/run_mef_allosite.py",
                     "/opt/mef",
@@ -2296,22 +2098,9 @@ class MEFAlloSiteSolver:
                     "/work/target.pdb",
                     "1" if self._canonicalize else "0",
                     "/work/mef_allosite_out.json",
-                ]
+                ],
+                timeout_sec=self._timeout_sec,
             )
-            proc: subprocess.CompletedProcess[str] | None = None
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=str(tmp),
-                    capture_output=True,
-                    text=True,
-                    timeout=resolve_solver_timeout_sec(self._timeout_sec),
-                    start_new_session=True,
-                    check=False,
-                )
-            finally:
-                if proc is None or proc.returncode != 0:
-                    _cleanup_docker_container(docker_bin, container_name)
             if proc.returncode != 0 or not out_json.exists():
                 raise RuntimeError(
                     f"MEF-AlloSite Docker worker failed (exit {proc.returncode}) on {structure.pdb_id}: "

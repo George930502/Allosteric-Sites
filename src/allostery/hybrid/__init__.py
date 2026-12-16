@@ -1,11 +1,11 @@
-"""Hybrid Allosteric & Binding-Site Solvers (Formal 4th Paradigm under Policy D2).
+"""Hybrid Allosteric & Binding-Site Solvers.
 
-Exports 7 active verified published-formula Hybrid solvers across all four D2 subtypes
+Exports 7 active verified published-formula Hybrid solvers across all four hybrid subtypes
 (``H-CC``, ``H-CM``, ``H-CD``, ``H-MD``):
 
 - ``H-CC`` (Classical + Classical, zero ML):
   - ``ESSAFPocketSolver`` (``essa_fpocket``): ProDy 2.4.1 ``ESSA.scanPockets`` + ``rankPockets``.
-  - ``APOPSolver`` (``apop``): Official ``Ambuj-UF/APOP`` verbatim wrapper (``M1-D3``).
+  - ``APOPSolver`` (``apop``): Official ``Ambuj-UF/APOP`` verbatim wrapper.
 - ``H-CM`` (Classical + Traditional ML):
   - ``AlloPredSolver`` (``allopred``): FPocket + ProDy ANM perturbation + SVM-light.
 - ``H-CD`` (Classical + Deep Learning):
@@ -29,7 +29,7 @@ from allostery.hybrid.learned_hybrid import (
     IFSiteSolver,
     MEFAlloSiteSolver,
 )
-from evalpipe.contract import AllostericSolver
+from allostery.interface import AllostericSolver
 
 HYBRID_HCC_SOLVERS: tuple[str, ...] = (
     "essa_fpocket",

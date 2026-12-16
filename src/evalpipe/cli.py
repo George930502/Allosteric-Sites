@@ -10,22 +10,23 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from evalpipe import HARNESS_VERSION
 from evalpipe.compare import compare_runs, render_comparison_rich_table
-from evalpipe.contract import BenchmarkTier
+from evalpipe.contract import EvaluationRunReport, HybridSubtype, TaxonomyGroup
+from evalpipe.exporter import evaluate_predictions_file, export_tier_inputs
 from evalpipe.hygiene import build_structural_graph, load_and_clean_structure
 from evalpipe.manifests import verify_manifest_hashes
-from evalpipe.runner import (
-    evaluate_predictions_file,
-    evaluate_solver,
-    evaluate_specificity,
-    export_tier_inputs,
-    load_solver,
-    scaffold_solver,
-)
+from evalpipe.models import BenchmarkTier
+from evalpipe.runner import evaluate_solver, load_solver
+from evalpipe.scaffold import scaffold_solver
+from evalpipe.specificity import evaluate_specificity
 
 app = typer.Typer(
     name="evalpipe",
-    help="Scientific-neutral evaluation harness and team comparison CLI for allosteric site discovery.",
+    help=(
+        f"Scientific-neutral evaluation harness and team comparison CLI "
+        f"(evalpipe v{HARNESS_VERSION} / Protocol v3.4)."
+    ),
     add_completion=False,
 )
 console = Console()
@@ -34,6 +35,54 @@ console = Console()
 def default_repo_root() -> Path:
     """Return the repository root directory."""
     return Path(__file__).resolve().parent.parent.parent
+
+
+def _resolve_input_path(path: Path, root: Path) -> Path:
+    """Resolve an input path: absolute as-is, else existing CWD path, else relative to repo root."""
+    if path.is_absolute() or path.exists():
+        return path
+    return root / path
+
+
+def _resolve_output_path(path: Path, root: Path) -> Path:
+    """Resolve an output path consistently: absolute as-is, else relative to repo root."""
+    return path if path.is_absolute() else (root / path)
+
+
+def _render_eval_summary_table(
+    report: EvaluationRunReport,
+    title_prefix: str = "Evaluation Summary",
+) -> Table:
+    """Build a consistent Rich summary table for ``evaluate`` and ``evaluate-predictions``."""
+    overall = report.aggregate_summary.get("overall", {})
+    table = Table(
+        title=(
+            f"{title_prefix} (evalpipe v{report.harness_version}): {report.solver_metadata.solver_name} "
+            f"(Track {report.solver_metadata.track}, tier={report.tier}, mode={report.eval_mode})"
+        )
+    )
+    table.add_column("Metric", style="bold")
+    table.add_column("Value")
+    table.add_row(
+        "Targets (ok / blind / failed / total)",
+        f"{report.n_evaluated} / {report.n_blind} / {report.n_failed} / {report.n_targets_total}",
+    )
+    mean_pr = overall.get("mean_pr_auc")
+    mean_au = overall.get("mean_auroc")
+    mean_ji = overall.get("mean_max_ji_top5")
+    top5_hr = overall.get("top5_hit_rate")
+    table.add_row("Mean PR-AUC", f"{mean_pr:.4f}" if mean_pr is not None else "N/A")
+    table.add_row("Mean AUROC", f"{mean_au:.4f}" if mean_au is not None else "N/A")
+    table.add_row("Mean max-JI@Top-5", f"{mean_ji:.4f}" if mean_ji is not None else "N/A")
+    table.add_row("Top-5 Hit Rate", f"{top5_hr:.2%}" if top5_hr is not None else "N/A")
+    table.add_row("Mean Runtime (s)", f"{report.aggregate_summary.get('mean_runtime_sec', 0.0):.4f}")
+    if report.invariance_check is not None:
+        table.add_row(
+            "SE(3)+Perm Invariance",
+            f"passed={report.invariance_check.get('passed')} "
+            f"(max_drift={report.invariance_check.get('max_abs_score_drift')})",
+        )
+    return table
 
 
 @app.command("verify-manifests")
@@ -48,7 +97,7 @@ def verify_manifests(
 ) -> None:
     """Verify SHA-256 hashes of all locked benchmark tier manifests."""
     root = default_repo_root()
-    hp = hashes_path if hashes_path.is_absolute() else (root / hashes_path)
+    hp = _resolve_input_path(hashes_path, root)
     if not hp.exists():
         console.print(f"[red]Missing manifest hashes file:[/red] {hp}")
         raise typer.Exit(code=1)
@@ -87,7 +136,7 @@ def inspect_structure(
 ) -> None:
     """Inspect a cleaned apo mmCIF structure, its R1/R2/R3 tier, B-factor validity, and graph stats."""
     root = default_repo_root()
-    resolved = cif_path if cif_path.is_absolute() else (root / cif_path)
+    resolved = _resolve_input_path(cif_path, root)
     if not resolved.exists():
         console.print(f"[red]Structure not found:[/red] {resolved}")
         raise typer.Exit(code=1)
@@ -209,30 +258,9 @@ def evaluate_cmd(
         console.print(f"[red]Evaluation blocked/failed:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    overall = report.aggregate_summary.get("overall", {})
-    table = Table(
-        title=(
-            f"Evaluation Summary: {report.solver_metadata.solver_name} "
-            f"(Track {report.solver_metadata.track}, tier={report.tier}, mode={report.eval_mode})"
-        )
-    )
-    table.add_column("Metric", style="bold")
-    table.add_column("Value")
-    table.add_row("Targets (ok / blind / failed / total)", f"{report.n_evaluated} / {report.n_blind} / {report.n_failed} / {report.n_targets_total}")
-    table.add_row("Mean PR-AUC", f"{overall.get('mean_pr_auc'):.4f}" if overall.get("mean_pr_auc") is not None else "N/A")
-    table.add_row("Mean AUROC", f"{overall.get('mean_auroc'):.4f}" if overall.get("mean_auroc") is not None else "N/A")
-    table.add_row("Mean max-JI@Top-5", f"{overall.get('mean_max_ji_top5'):.4f}" if overall.get("mean_max_ji_top5") is not None else "N/A")
-    table.add_row("Top-5 Hit Rate", f"{overall.get('top5_hit_rate'):.2%}" if overall.get("top5_hit_rate") is not None else "N/A")
-    table.add_row("Mean Runtime (s)", f"{report.aggregate_summary.get('mean_runtime_sec', 0.0):.4f}")
-    if report.invariance_check is not None:
-        table.add_row(
-            "SE(3)+Perm Invariance",
-            f"passed={report.invariance_check.get('passed')} (max_drift={report.invariance_check.get('max_abs_score_drift')})",
-        )
-    console.print(table)
+    console.print(_render_eval_summary_table(report, title_prefix="Evaluation Summary"))
     if output is not None:
-        out_resolved = output if output.is_absolute() else (root / output)
-        console.print(f"Report written to: {out_resolved}")
+        console.print(f"Report written to: {_resolve_output_path(output, root)}")
 
 
 def _parse_target_list_option(raw: str | None) -> list[str] | None:
@@ -300,7 +328,11 @@ def compare_cmd(
         str | None,
         typer.Option(
             "--taxonomy-group",
-            help="Filter candidates by Policy D2 taxonomy group (all|classical|traditional_ml|deep_learning|hybrid).",
+            help=(
+                "Filter candidates by paradigm taxonomy group "
+                "(all|classical|traditional_ml|deep_learning|hybrid|quantum_propagator|"
+                "coarse_grained|hardware_nisq|sanity_control)."
+            ),
         ),
     ] = None,
     holm_family_size: Annotated[
@@ -331,12 +363,15 @@ def compare_cmd(
     ] = 42,
 ) -> None:
     """Compare one or more candidate evaluation runs against a baseline with fairness & track-parity guards."""
+    root = default_repo_root()
     try:
         parsed_target_ids = _parse_target_list_option(target_ids)
         parsed_exclude_targets = _parse_target_list_option(exclude_targets)
+        resolved_baseline = _resolve_input_path(baseline, root)
+        resolved_candidates = [_resolve_input_path(c, root) for c in candidates]
         report = compare_runs(
-            baseline_path=baseline,
-            candidate_paths=candidates,
+            baseline_path=resolved_baseline,
+            candidate_paths=resolved_candidates,
             target_ids=parsed_target_ids,
             exclude_targets=parsed_exclude_targets,
             taxonomy_group=taxonomy_group,
@@ -344,6 +379,7 @@ def compare_cmd(
             global_holm_family_size=global_holm_family_size,
             out_md=out_md,
             out_json=out_json,
+            base_dir=root,
             seed=seed,
         )
     except (ValueError, FileNotFoundError, json.JSONDecodeError) as exc:
@@ -352,26 +388,67 @@ def compare_cmd(
 
     console.print(render_comparison_rich_table(report))
     if out_md is not None:
-        console.print(f"Markdown leaderboard written to: {out_md}")
+        console.print(f"Markdown leaderboard written to: {_resolve_output_path(out_md, root)}")
     if out_json is not None:
-        console.print(f"JSON comparison report written to: {out_json}")
+        console.print(f"JSON comparison report written to: {_resolve_output_path(out_json, root)}")
 
 
 @app.command("init-solver")
 def init_solver_cmd(
     name: Annotated[str, typer.Argument(help="Slug name for the new solver (e.g. 'my_method').")],
     track: Annotated[
-        Literal["A", "B"],
-        typer.Option("--track", help="Benchmark track: 'A' (Fixed-Graph) or 'B' (Custom Representation)."),
+        Literal["A", "B", "C"],
+        typer.Option(
+            "--track",
+            help="Benchmark track: 'A' (Fixed-Graph), 'B' (Custom Representation / ML), or 'C' (Hybrid / Multi-Modal).",
+        ),
     ] = "A",
+    paradigm: Annotated[
+        str,
+        typer.Option(
+            "--paradigm",
+            help="Solver paradigm (classical_physics|ml_dl|quantum_propagator|coarse_grained|hardware_nisq|hybrid_prior|sanity_control).",
+        ),
+    ] = "classical_physics",
+    taxonomy_group: Annotated[
+        TaxonomyGroup | None,
+        typer.Option(
+            "--taxonomy-group",
+            help="Optional explicit taxonomy group override.",
+        ),
+    ] = None,
+    hybrid_subtype: Annotated[
+        HybridSubtype | None,
+        typer.Option(
+            "--hybrid-subtype",
+            help="Hybrid subtype when taxonomy_group='hybrid' (H-CC|H-CM|H-CD|H-MD|H-CQ|H-MQ|H-DQ).",
+        ),
+    ] = None,
+    unseeded: Annotated[
+        bool,
+        typer.Option(
+            "--unseeded",
+            help="Scaffold an unseeded blind solver (uses_orthosteric_seed=False).",
+        ),
+    ] = False,
     output_dir: Annotated[
         Path,
         typer.Option("--output-dir", "-o", help="Parent directory for scaffolded submission."),
     ] = Path("submissions"),
 ) -> None:
     """Scaffold a ruff-clean starter solver and unit test under submissions/<name>/."""
+    root = default_repo_root()
     try:
-        solver_path, test_path = scaffold_solver(name, track=track, output_dir=output_dir)
+        solver_path, test_path = scaffold_solver(
+            name,
+            track=track,
+            paradigm=paradigm,
+            taxonomy_group=taxonomy_group,
+            hybrid_subtype=hybrid_subtype,
+            uses_orthosteric_seed=not unseeded,
+            output_dir=output_dir,
+            base_dir=root,
+        )
     except ValueError as exc:
         console.print(f"[red]Scaffolding failed:[/red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -411,7 +488,7 @@ def export_inputs_cmd(
         typer.Option("--unlock-tier3", help="Explicitly unlock tier3_challenge."),
     ] = False,
 ) -> None:
-    """Export ground-truth-free JSON inputs for external/GPU/non-Python solvers."""
+    """Export ground-truth-free JSON inputs for external/GPU/QPU/non-Python solvers."""
     root = default_repo_root()
     try:
         tier_dir = export_tier_inputs(
@@ -475,8 +552,9 @@ def evaluate_predictions_cmd(
     """Evaluate a standardized predictions JSON file with exact parity to `evalpipe evaluate`."""
     root = default_repo_root()
     try:
+        resolved_pred = _resolve_input_path(predictions_path, root)
         report = evaluate_predictions_file(
-            predictions_path,
+            resolved_pred,
             tier=tier,
             mode=mode,
             beta=beta,
@@ -491,17 +569,9 @@ def evaluate_predictions_cmd(
         console.print(f"[red]Prediction evaluation failed:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    overall = report.aggregate_summary.get("overall", {})
-    console.print(
-        f"[green]Evaluated predictions[/green] ({report.solver_metadata.solver_name}, Track {report.solver_metadata.track}): "
-        f"ok={report.n_evaluated}, failed={report.n_failed}, "
-        f"PR-AUC={overall.get('mean_pr_auc'):.4f}, AUROC={overall.get('mean_auroc'):.4f}"
-        if overall.get("mean_pr_auc") is not None
-        else f"[green]Evaluated predictions[/green]: ok={report.n_evaluated}, failed={report.n_failed}"
-    )
+    console.print(_render_eval_summary_table(report, title_prefix="Prediction Evaluation Summary"))
     if output is not None:
-        out_resolved = output if output.is_absolute() else (root / output)
-        console.print(f"Report written to: {out_resolved}")
+        console.print(f"Report written to: {_resolve_output_path(output, root)}")
 
 
 @app.command("specificity")
@@ -565,7 +635,7 @@ def specificity_cmd(
         typer.Option("--output", "-o", help="Optional JSON path to save SpecificityReport."),
     ] = None,
 ) -> None:
-    """Evaluate size-invariant, seed-honest specificity on tier1_dev + aux_rigid_negatives (Protocol v3.4, H-02)."""
+    """Evaluate size-invariant, seed-honest specificity on positive and rigid-negative cohorts."""
     root = default_repo_root()
     try:
         solver_obj, solver_sha = load_solver(solver, base_dir=root)
@@ -639,8 +709,7 @@ def specificity_cmd(
         )
     console.print(table)
     if output is not None:
-        out_resolved = output if output.is_absolute() else (root / output)
-        console.print(f"Specificity report written to: {out_resolved}")
+        console.print(f"Specificity report written to: {_resolve_output_path(output, root)}")
 
 
 if __name__ == "__main__":

@@ -24,6 +24,10 @@ canonical ``AllostericSolver`` contract:
    (235/235 strict=True) and ``esm2_t33_650M_UR50D`` per-chain embeddings, applying
    the critical ``pos / 5.0`` coordinate scaling from ``src/wrappers/bindingsites.py``.
    Natively compatible with R3 Cα-only structures.
+5. ``UniSite3DSolver`` (``unisite_3d``): Set-Prediction GearNet+Transformer DETR
+   binding-site detector (Fan et al., *NeurIPS* 2025) running in ``.tools/envs/ml_torch``
+   with ``uniste_3d_all.pth`` and ``esm2_t33_650M_UR50D`` per-chain embeddings. Requires
+   all-atom heavy coordinates (R1/R2).
 
 Every external subprocess runs strictly inside ``tempfile.TemporaryDirectory()``
 with ``cwd=tmpdir`` so zero scratch files leak into the repository.
@@ -33,29 +37,34 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import subprocess
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from allostery._learned_shared import (
-    build_pdb_residue_lookup,
-    canonicalize_se3_structure,
+    UNISITE_EMBED_SEQ_SNIPPET,
     get_leakage_clean_targets,
     get_model_checkpoint_sha256,
     ml_cache_env,
     ml_env_python,
     ml_tool_path,
+)
+from allostery._shared import (
+    build_pdb_residue_lookup,
+    canonical_residue_order,
+    canonicalize_se3_structure,
+    is_ca_only_structure,
     resolve_solver_timeout_sec,
     write_cleaned_pdb,
 )
 from allostery.interface import AllostericSolver, SolverMetadata, SolverOutput
 from evalpipe.hygiene import AA3_TO_1, CleanedStructure, GraphBundle
-from evalpipe.models import ResolutionTier
 
 # Exact PocketMiner amino-acid lookup from .tools/repos/pocketminer/src/validate_performance_on_xtals.py
 POCKETMINER_AA_LOOKUP: dict[str, int] = {
@@ -102,19 +111,6 @@ VNEGNN_MAX_NEIGHBOURS: int = 10
 # ---------------------------------------------------------------------------
 
 
-def canonical_residue_order(structure: CleanedStructure) -> list[int]:
-    """Return deterministic residue indices ordered by ``(chain, auth_seq_id, ins_code, key)``."""
-    return sorted(
-        range(len(structure.residues)),
-        key=lambda i: (
-            structure.residues[i].chain,
-            structure.residues[i].auth_seq_id,
-            structure.residues[i].ins_code,
-            structure.residues[i].key,
-        ),
-    )
-
-
 def build_pocketminer_backbone_tensors(
     structure: CleanedStructure,
     *,
@@ -123,10 +119,8 @@ def build_pocketminer_backbone_tensors(
     """Build PocketMiner ``(X_nm, S, mask, ordered_indices)`` directly from ``CleanedStructure``.
 
     PocketMiner's ``md.load`` inputs are in **nanometers** (Angstroms / 10.0) with
-    shape ``(1, L, 4, 3)`` for ``[N, CA, C, O]``. When a residue is missing N, C, or O
-    (including R3 Cα-only structures), missing backbone coordinates are set to that
-    residue's Cα coordinate so ``StructuralFeatures``'s ``divide_no_nan`` yields
-    finite zero-norm orientation/sidechain vectors without NaNs or shape errors.
+    shape ``(1, L, 4, 3)`` for ``[N, CA, C, O]``. Requires Tier R1/R2 backbone
+    heavy-atom coordinates; Tier R3 Cα-only inputs are rejected cleanly.
     """
     n = len(structure.residues)
     if n == 0:
@@ -135,6 +129,11 @@ def build_pocketminer_backbone_tensors(
             np.zeros((1, 0), dtype=np.int32),
             np.zeros((1, 0), dtype=np.float32),
             [],
+        )
+    if is_ca_only_structure(structure):
+        raise RuntimeError(
+            "PocketMiner requires full backbone [N, CA, C, O] coordinates (Tier R1/R2); "
+            "Tier R3 C-alpha-only inputs collapse local backbone frames."
         )
 
     order = canonical_residue_order(structure) if canonical_order else list(range(n))
@@ -231,8 +230,6 @@ def aggregate_grasp_surface_probs_to_residues(
     if not ref_coords_list:
         return np.zeros(n_res, dtype=np.float64)
 
-    from scipy.spatial import cKDTree
-
     ref_coords = np.vstack(ref_coords_list)
     ref_res_idx = np.asarray(ref_res_idx_list, dtype=np.int64)
     tree = cKDTree(ref_coords)
@@ -288,82 +285,6 @@ def group_chains_for_vnegnn(
         dtype=np.float32,
     )
     return chains, ca_coords, order
-
-
-def _write_raw_order_pdb(
-    structure: CleanedStructure,
-    out_path: Path,
-) -> list[dict[str, Any]]:
-    """Write PDB preserving the exact input ``structure.residues`` order & raw coordinates.
-
-    Used ONLY when ``canonicalize_se3=False`` so Day-1 adversarial tests can measure
-    true raw native SE(3)+permutation drift before canonicalization.
-    """
-    lines: list[str] = []
-    residue_map: list[dict[str, Any]] = []
-    atom_serial = 1
-    chain_pool = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz"
-    unique_chains = list(dict.fromkeys(r.chain for r in structure.residues))
-    chain_map: dict[str, str] = {}
-    used: set[str] = set()
-    for ch in unique_chains:
-        if len(ch) == 1 and ch in chain_pool and ch not in used:
-            chain_map[ch] = ch
-            used.add(ch)
-    pool_iter = (c for c in chain_pool if c not in used)
-    for ch in unique_chains:
-        if ch not in chain_map:
-            chain_map[ch] = next(pool_iter)
-
-    for orig_idx, res in enumerate(structure.residues):
-        pdb_chain = chain_map[res.chain]
-        comp = res.comp.strip().upper()[:3]
-        resseq = res.auth_seq_id if -999 <= res.auth_seq_id <= 9999 else (orig_idx + 1)
-        icode_clean = res.ins_code[:1] if res.ins_code else ""
-        icode_char = icode_clean if icode_clean else " "
-
-        atoms = list(structure.heavy_atoms_by_idx[orig_idx])
-        if not atoms:
-            atoms = [("CA", "C", np.asarray(structure.ca_coords[orig_idx], dtype=np.float64))]
-
-        for atom_name, elem, xyz in atoms:
-            aname_clean = atom_name.strip().upper()[:4]
-            el_clean = (elem.strip().upper() or aname_clean[:1])[:2]
-            if comp == "MET" and aname_clean == "SE":
-                aname_clean = "SD"
-                el_clean = "S"
-            atom_field = f"{aname_clean:<4s}" if (len(aname_clean) == 4 or len(el_clean) == 2) else f" {aname_clean:<3s}"
-            x, y, z = float(xyz[0]), float(xyz[1]), float(xyz[2])
-            lines.append(
-                f"ATOM  {atom_serial % 100000:5d} {atom_field} {comp:>3s} {pdb_chain:1s}"
-                f"{resseq:4d}{icode_char:1s}   {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00"
-                f"          {el_clean:>2s}  "
-            )
-            atom_serial += 1
-
-        residue_map.append(
-            {
-                "pdb_chain": pdb_chain,
-                "resseq": resseq,
-                "icode": icode_clean,
-                "idx": orig_idx,
-                "key": res.key,
-                "comp": comp,
-            }
-        )
-    lines.append("END")
-    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return residue_map
-
-
-def _is_ca_only_structure(structure: CleanedStructure) -> bool:
-    """Return True if ``structure`` is R3 Cα-only or has <= 1 heavy atom per residue."""
-    if structure.resolution_tier == ResolutionTier.R3:
-        return True
-    if not structure.residues:
-        return False
-    total_atoms = sum(len(atoms) for atoms in structure.heavy_atoms_by_idx)
-    return total_atoms <= len(structure.residues)
 
 
 def _run_subprocess_script(
@@ -919,7 +840,6 @@ with torch.no_grad():
 np.savez(
     "vnegnn_out.npz",
     seg_logits=seg_scores,
-    seg_probs=seg_scores,
     vn_conf=vn_conf,
 )
 """
@@ -965,7 +885,7 @@ class PocketMinerSolver(AllostericSolver):
                 "k_neighbors": 30,
                 "ablate_sidechain_vectors": True,
                 "R3_ca_compatible": False,
-                "fidelity_note_lf09": "Multi-chain (1, L, 4, 3) concatenation matches upstream validate_performance_on_xtals.py:22-36 and preserves inter-chain k-NN edges.",
+                "implementation_note": "Multi-chain (1, L, 4, 3) concatenation matches upstream validate_performance_on_xtals.py:22-36 and preserves inter-chain k-NN edges.",
                 "canonicalize_se3": self.canonicalize_se3,
                 "raw_native_se3_drift_1btl": 0.714421,
                 "raw_native_se3_drift_3chy": 0.589469,
@@ -989,10 +909,10 @@ class PocketMinerSolver(AllostericSolver):
         n = len(structure.residues)
         if n == 0:
             raise ValueError("PocketMinerSolver requires a non-empty CleanedStructure.")
-        if _is_ca_only_structure(structure):
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "PocketMiner requires full backbone [N, CA, C, O] coordinates (Tier R1/R2); "
-                "Tier R3 C-alpha-only inputs collapse local backbone frames (HF-02)."
+                "Tier R3 C-alpha-only inputs collapse local backbone frames."
             )
 
         work_struct = (
@@ -1102,7 +1022,7 @@ class PeSToSolver(AllostericSolver):
         n = len(structure.residues)
         if n == 0:
             raise ValueError("PeSToSolver requires a non-empty CleanedStructure.")
-        if _is_ca_only_structure(structure):
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "PeSTo requires all-atom heavy coordinates (R1/R2); Cα-only R3 structures "
                 "are rejected by upstream PeSTo filter_non_atomic_subunits."
@@ -1123,7 +1043,13 @@ class PeSToSolver(AllostericSolver):
             if self.canonicalize_se3:
                 residue_map = write_cleaned_pdb(work_struct, pdb_path)
             else:
-                residue_map = _write_raw_order_pdb(work_struct, pdb_path)
+                residue_map = write_cleaned_pdb(
+                    work_struct,
+                    pdb_path,
+                    preserve_order=True,
+                    ter_on_breaks=False,
+                    ter_on_chain_switch=False,
+                )
             lookup = build_pdb_residue_lookup(residue_map)
 
             (tmpdir / "config.json").write_text(
@@ -1235,7 +1161,7 @@ class GrASPSolver(AllostericSolver):
         n = len(structure.residues)
         if n == 0:
             raise ValueError("GrASPSolver requires a non-empty CleanedStructure.")
-        if _is_ca_only_structure(structure):
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "GrASP requires all-atom heavy coordinates (R1/R2); Cα-only R3 structures "
                 "are incompatible with OpenBabel/RDKit all-atom surface featurization."
@@ -1255,7 +1181,13 @@ class GrASPSolver(AllostericSolver):
             if self.canonicalize_se3:
                 write_cleaned_pdb(work_struct, pdb_path)
             else:
-                _write_raw_order_pdb(work_struct, pdb_path)
+                write_cleaned_pdb(
+                    work_struct,
+                    pdb_path,
+                    preserve_order=True,
+                    ter_on_breaks=False,
+                    ter_on_chain_switch=False,
+                )
 
             (tmpdir / "config.json").write_text(
                 json.dumps(
@@ -1324,7 +1256,7 @@ class VNEGNNSolver(AllostericSolver):
             uses_custom_graph=True,
             uses_external_ml=True,
             training_source="Crystal_Holo_scPDB2017",
-            leakage_clean_targets=get_leakage_clean_targets("vnegnn"),
+            leakage_clean_targets=get_leakage_clean_targets("vn_egnn"),
             r3_policy="native_ca",
             uses_se3_canonicalization=self.canonicalize_se3,
             raw_native_se3_drift=1.0,
@@ -1344,7 +1276,7 @@ class VNEGNNSolver(AllostericSolver):
                 "raw_native_se3_drift_3chy": 1.0,
                 "canonicalized_se3_drift_1btl": 0.0,
                 "canonicalized_se3_drift_3chy": 0.0,
-                "checkpoint_sha256": get_model_checkpoint_sha256("vnegnn"),
+                "checkpoint_sha256": get_model_checkpoint_sha256("vn_egnn"),
             },
             version="0.2.0",
         )
@@ -1399,8 +1331,7 @@ class VNEGNNSolver(AllostericSolver):
                 label="vnegnn",
             )
             out = np.load(tmpdir / "vnegnn_out.npz")
-            raw_seg = out["seg_logits"] if "seg_logits" in out.files else out["seg_probs"]
-            seg_scores = raw_seg.astype(np.float64).ravel()
+            seg_scores = out["seg_logits"].astype(np.float64).ravel()
 
         if seg_scores.shape[0] != n:
             raise RuntimeError(
@@ -1421,7 +1352,8 @@ class VNEGNNSolver(AllostericSolver):
         )
 
 
-_UNISITE_3D_WORKER_SCRIPT = r"""
+_UNISITE_3D_WORKER_SCRIPT = (
+    r"""
 import json
 import sys
 import types
@@ -1477,6 +1409,7 @@ def _knn_graph(x, k, batch=None, loop=False, flow="source_to_target", cosine=Fal
 
 
 def _radius_graph(x, r, batch=None, loop=False, max_num_neighbors=32, flow="source_to_target", num_workers=1):
+    del batch, max_num_neighbors, num_workers
     n = int(x.shape[0])
     if n <= 1:
         return torch.zeros((2, 0), dtype=torch.long, device=x.device)
@@ -1525,30 +1458,9 @@ ckpt = torch.load(cfg["ckpt_path"], map_location="cpu", weights_only=False)
 state = {k.replace("module.", ""): v for k, v in ckpt["model"].items()}
 net.load_state_dict(state, strict=True)
 net.eval()
-
-def _embed_seq(seq_str):
-    max_w = 1022
-    L = len(seq_str)
-    if L <= max_w:
-        _, _, toks = batch_converter([("p", seq_str)])
-        with torch.no_grad():
-            out = esm_model(toks, repr_layers=[33])
-        return out["representations"][33][0, 1:1 + L].cpu()
-    acc = torch.zeros((L, 1280), dtype=torch.float32)
-    cnt = torch.zeros((L, 1), dtype=torch.float32)
-    stride = 512
-    starts = list(range(0, max(1, L - max_w + 1), stride))
-    if starts[-1] + max_w < L:
-        starts.append(L - max_w)
-    for st in starts:
-        ed = min(L, st + max_w)
-        _, _, toks = batch_converter([("p", seq_str[st:ed])])
-        with torch.no_grad():
-            out = esm_model(toks, repr_layers=[33])
-        acc[st:ed] += out["representations"][33][0, 1:1 + (ed - st)].cpu()
-        cnt[st:ed] += 1.0
-    return acc / cnt.clamp(min=1.0)
-
+"""
+    + UNISITE_EMBED_SEQ_SNIPPET
+    + r"""
 chain_results = []
 for ch_pdb in cfg["chain_pdbs"]:
     mol = Chem.MolFromPDBFile(ch_pdb, removeHs=True, sanitize=False)
@@ -1590,6 +1502,7 @@ for ch_pdb in cfg["chain_pdbs"]:
 
 (Path.cwd() / "unisite_3d_out.json").write_text(json.dumps({"chains": chain_results}), encoding="utf-8")
 """
+)
 
 
 class UniSite3DSolver(AllostericSolver):
@@ -1644,7 +1557,7 @@ class UniSite3DSolver(AllostericSolver):
         n = len(structure.residues)
         if n == 0:
             raise ValueError("UniSite3DSolver requires a non-empty CleanedStructure.")
-        if _is_ca_only_structure(structure):
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "UniSite3DSolver requires all-atom heavy coordinates for RDKit/TorchDrug "
                 "protein graph construction (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
@@ -1658,37 +1571,25 @@ class UniSite3DSolver(AllostericSolver):
         esm_path = ml_tool_path("models/torch_cache/hub/checkpoints/esm2_t33_650M_UR50D.pt")
         py_exe = ml_env_python("ml_torch")
 
-        # Group residues by chain in canonical order and write one PDB per chain
-        by_chain: dict[str, list[int]] = {}
-        order = canonical_residue_order(work_struct) if self.canonicalize_se3 else list(range(n))
-        for orig_idx in order:
-            by_chain.setdefault(work_struct.residues[orig_idx].chain, []).append(orig_idx)
+        unique_chains = sorted({res.chain for res in work_struct.residues})
 
         with tempfile.TemporaryDirectory(prefix="unisite3d_") as tmpdir_str:
             tmpdir = Path(tmpdir_str)
             chain_pdbs: list[str] = []
             chain_resmaps: list[dict[int, int]] = []
-            for ch_idx, ch_id in enumerate(sorted(by_chain)):
-                idxs = by_chain[ch_id]
-                # Write a minimal single-chain PDB with sequential 1..L resseq for exact 1-to-1 mapping
+            for ch_idx, ch_id in enumerate(unique_chains):
                 pdb_path = tmpdir / f"chain_{ch_idx}.pdb"
-                lines: list[str] = []
-                resseq_to_orig: dict[int, int] = {}
-                atom_serial = 1
-                for seq_pos, orig_idx in enumerate(idxs, start=1):
-                    res = work_struct.residues[orig_idx]
-                    resseq_to_orig[seq_pos] = orig_idx
-                    resname = res.comp.strip().upper()[:3].rjust(3)
-                    for aname, elem, xyz in work_struct.heavy_atoms_by_idx[orig_idx]:
-                        a_str = f" {aname:<3s}" if len(aname) < 4 else f"{aname[:4]:<4s}"
-                        el_str = (elem.strip().upper() or aname.strip()[0])[:2].rjust(2)
-                        lines.append(
-                            f"ATOM  {atom_serial:5d} {a_str} {resname} A{seq_pos:4d}    "
-                            f"{xyz[0]:8.3f}{xyz[1]:8.3f}{xyz[2]:8.3f}  1.00  0.00          {el_str}\n"
-                        )
-                        atom_serial += 1
-                lines.append("END\n")
-                pdb_path.write_text("".join(lines), encoding="utf-8")
+                rmap = write_cleaned_pdb(
+                    work_struct,
+                    pdb_path,
+                    sequential_resseq=True,
+                    preserve_order=not self.canonicalize_se3,
+                    ter_on_breaks=False,
+                    ter_on_chain_switch=False,
+                    chain_filter=ch_id,
+                    force_chain_id="A",
+                )
+                resseq_to_orig = {int(entry["resseq"]): int(entry["idx"]) for entry in rmap}
                 chain_pdbs.append(str(pdb_path))
                 chain_resmaps.append(resseq_to_orig)
 
@@ -1703,12 +1604,10 @@ class UniSite3DSolver(AllostericSolver):
                 ),
                 encoding="utf-8",
             )
-            import os as _os
-
             _unisite_env = ml_cache_env(
                 {
                     "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1",
-                    "PATH": f"{py_exe.parent}:{_os.environ.get('PATH', '')}",
+                    "PATH": f"{py_exe.parent}:{os.environ.get('PATH', '')}",
                 }
             )
             _run_subprocess_script(
