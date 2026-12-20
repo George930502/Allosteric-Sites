@@ -6,18 +6,14 @@ dependencies (NumPy, SciPy, Pydantic, ``evalpipe``).
 
 Implements:
 1. ``OhmSolver`` (``ohm``) + ``OhmDetrendedSolver`` (``ohm_detrended``)
-   [Wang et al. 2020, Nat. Commun.].
+   [Wang et al. 2020, Nat. Commun.; Tier R1/R2 heavy-atom only, ``r3_policy="unsupported"``].
 2. ``FrustratometerSolver`` (``frustratometer_awsem``)
-   [Ferreiro 2007 / Parra 2016 / ParraLab 2026 AWSEM].
-3. ``ProFlexRigiditySolver`` (``proflex_rigidity``)
-   [Jacobs et al. 2001, FIRST/ProFlex 3D pebble-game rigidity percolation].
+   [Ferreiro 2007 / Parra 2016 / ParraLab 2026 AWSEM; Tier R1/R2 heavy-atom only].
 """
 
 from __future__ import annotations
 
-import heapq
 import math
-import os
 import subprocess
 import tempfile
 import time
@@ -32,25 +28,22 @@ from allostery._shared import (
     RNUM_ICODE_RE,
     biophys_python_path,
     build_pdb_residue_lookup,
-    canonical_permutation,
     canonicalize_se3_structure,
+    is_ca_only_structure,
     resolve_orthosteric_indices,
     resolve_solver_timeout_sec,
     resolve_tool,
     write_cleaned_pdb,
 )
-from allostery.classical._shared import (
-    adfr_tool_path,
+from allostery.classical._physics_math import (
     isotonic_distance_detrend_matrix,
     isotonic_distance_detrend_scores,
-    proflex_home_path,
 )
 from allostery.interface import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
-from evalpipe.models import ResolutionTier
 
 # ---------------------------------------------------------------------------
-# 1. Ohm (Wang et al. 2020) — Official C++20 binary on R1/R2, Cα MC on R3
+# 1. Ohm (Wang et al. 2020) — Official C++20 binary (Tier R1/R2 only)
 # ---------------------------------------------------------------------------
 
 
@@ -107,148 +100,63 @@ def _parse_ohm_vector(vec_path: Path) -> np.ndarray:
     return np.asarray([float(t) for t in tokens], dtype=np.float64)
 
 
-def _parse_ohm_matrix(mat_path: Path, n_expected: int) -> np.ndarray:
-    """Parse Ohm's 2D correlation/bond matrix file (with or without ``n n`` header)."""
+def _parse_ohm_matrix(mat_path: Path, n_expected: int = 0) -> np.ndarray:
+    """Parse Ohm's 2D correlation/bond matrix file (with or without ``M M`` header).
+
+    Preserves the file's true 2D ``(M, N)`` matrix geometry before remapping via
+    ``ohm_to_orig`` rather than flat-``ravel()`` truncating or scrambling rows when
+    ``len(ohm_to_orig) != M``.
+    """
     lines = [ln.strip() for ln in mat_path.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+    dim_fallback = max(0, int(n_expected))
     if not lines:
-        return np.zeros((n_expected, n_expected), dtype=np.float64)
+        return np.zeros((dim_fallback, dim_fallback), dtype=np.float64)
+
     first_parts = lines[0].split()
-    start_row = 1 if len(first_parts) == 2 and int(float(first_parts[0])) == n_expected else 0
+    start_row = 0
+    header_shape: tuple[int, int] | None = None
+    if len(first_parts) == 2 and len(lines) > 1 and all(tok.isascii() and tok.isdigit() for tok in first_parts):
+        h_rows, h_cols = int(first_parts[0]), int(first_parts[1])
+        body_lines = lines[1:]
+        body_token_count = sum(len(ln.split()) for ln in body_lines)
+        if h_rows > 0 and h_rows == h_cols and body_token_count == h_rows * h_cols:
+            start_row = 1
+            header_shape = (h_rows, h_cols)
+
     rows: list[list[float]] = []
     for ln in lines[start_row:]:
         vals = [float(x) for x in ln.split()]
         if vals:
             rows.append(vals)
     if not rows:
-        return np.zeros((n_expected, n_expected), dtype=np.float64)
-    arr = np.asarray(rows, dtype=np.float64)
-    if arr.shape != (n_expected, n_expected):
-        flat = arr.ravel()
-        out = np.zeros((n_expected, n_expected), dtype=np.float64)
-        k = min(flat.size, n_expected * n_expected)
-        out.ravel()[:k] = flat[:k]
-        return out
-    return arr
+        return np.zeros((dim_fallback, dim_fallback), dtype=np.float64)
 
+    if header_shape is not None:
+        flat_vals = [v for r in rows for v in r]
+        if len(flat_vals) == header_shape[0] * header_shape[1]:
+            return np.asarray(flat_vals, dtype=np.float64).reshape(header_shape)
 
-def _run_ohm_r3_ca_percolation(
-    structure: CleanedStructure,
-    graph: GraphBundle,
-    ortho_indices: list[int],
-    *,
-    alpha: float = 4.5,
-    prob_cutoff: float = 0.05,
-    rounds: int = 10000,
-    seed: int = 42,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Explicit Cα contact-probability non-revisiting Monte Carlo percolation for Tier R3.
+    row_lens = {len(r) for r in rows}
+    if len(row_lens) == 1:
+        return np.asarray(rows, dtype=np.float64)
 
-    Canonicalizes node ordering by ``residue.key`` before running ``rounds``
-    deterministic non-revisiting perturbation-propagation trials on non-backbone
-    edges of ``graph.weight_matrix``.
-    """
-    n = len(structure.residues)
-    if n == 0:
-        return np.zeros(0, dtype=np.float64), np.zeros((0, 0), dtype=np.float64)
-
-    keys = [r.key for r in structure.residues]
-    order, inv_order = canonical_permutation(keys)
-
-    W = np.asarray(graph.weight_matrix, dtype=np.float64)
-    bb = np.asarray(graph.backbone_mask, dtype=bool)
-    W_nb = np.where(~bb, np.maximum(W, 0.0), 0.0)
-    np.fill_diagonal(W_nb, 0.0)
-    W_canon = W_nb[np.ix_(order, order)]
-
-    pos_vals = W_canon[W_canon > 0.0]
-    if pos_vals.size == 0 or not ortho_indices:
-        return np.zeros(n, dtype=np.float64), np.zeros((n, n), dtype=np.float64)
-
-    max_w = float(np.max(pos_vals))
-    alpha_eff = alpha / 10.0 + 0.05
-    prob_mat = 1.0 - np.exp(-alpha_eff * (W_canon / max(max_w, 1e-12)))
-    prob_mat = np.where(prob_mat > prob_cutoff, prob_mat, 0.0)
-    prob_mat = 0.5 * (prob_mat + prob_mat.T)
-    np.fill_diagonal(prob_mat, 0.0)
-
-    adj: list[list[tuple[int, float]]] = [[] for _ in range(n)]
-    for i in range(n):
-        nbrs = np.flatnonzero(prob_mat[i] > 0.0)
-        for j in nbrs:
-            adj[i].append((int(j), float(prob_mat[i, j])))
-
-    canon_ortho = sorted(int(inv_order[idx]) for idx in ortho_indices)
-    rng = np.random.default_rng(seed)
-
-    visit_counts = np.zeros(n, dtype=np.float64)
-    co_visit = np.zeros((n, n), dtype=np.float64)
-
-    for _ in range(rounds):
-        visited = np.zeros(n, dtype=bool)
-        q: deque[int] = deque()
-        for src in canon_ortho:
-            if not visited[src]:
-                visited[src] = True
-                q.append(src)
-        while q:
-            u = q.popleft()
-            for v, prob in adj[u]:
-                if not visited[v] and rng.random() < prob:
-                    visited[v] = True
-                    q.append(v)
-        vis_idx = np.flatnonzero(visited)
-        visit_counts[vis_idx] += 1.0
-        if vis_idx.size > 1:
-            co_visit[np.ix_(vis_idx, vis_idx)] += 1.0
-
-    probs = visit_counts / float(rounds)
-    # Ohm shortest-path distance normalization in -log(P) space
-    lim = 1e-5
-    dist = np.full(n, np.inf, dtype=np.float64)
-    for src in canon_ortho:
-        dist[src] = 0.0
-    # Dijkstra from multi-source orthosteric set
-    heap: list[tuple[float, int]] = [(0.0, src) for src in canon_ortho]
-    heapq.heapify(heap)
-    while heap:
-        d_u, u = heapq.heappop(heap)
-        if d_u > dist[u]:
-            continue
-        for v, prob in adj[u]:
-            w_edge = -math.log(max(prob, lim))
-            nd = d_u + w_edge
-            if nd < dist[v]:
-                dist[v] = nd
-                heapq.heappush(heap, (nd, v))
-
-    exp_dist = np.where(np.isfinite(dist), np.maximum(np.exp(-dist), lim), lim)
-    aci_canon = np.zeros(n, dtype=np.float64)
-    for i in range(n):
-        p_raw = float(probs[i])
-        d_raw = float(exp_dist[i])
-        # Unreached nodes have p_raw < lim and d_raw <= lim; assign 0.0 instead of log(lim)/log(lim)=1.0
-        if p_raw < lim and d_raw <= lim * 1.01:
-            aci_canon[i] = 0.0
-            continue
-        p_i = max(p_raw, lim)
-        if p_i >= 1.0 - 1e-12:
-            aci_canon[i] = 0.0
-        else:
-            aci_canon[i] = math.log(d_raw) / math.log(p_i)
-
-    # Symmetric pairwise percolation correlation matrix (Jaccard / co-activation)
-    denom = visit_counts[:, None] + visit_counts[None, :] - co_visit
-    corr_canon = np.where(denom > 0.0, co_visit / np.maximum(denom, 1.0), 0.0)
-    corr_canon = 0.5 * (corr_canon + corr_canon.T)
-    np.fill_diagonal(corr_canon, 0.0)
-
-    aci = aci_canon[inv_order]
-    corr = corr_canon[np.ix_(inv_order, inv_order)]
-    return aci, corr
+    # Preserve 2D row/column indexing even for ragged rows (never flat-ravel across rows)
+    max_cols = max(row_lens)
+    out = np.zeros((len(rows), max_cols), dtype=np.float64)
+    for r_idx, row in enumerate(rows):
+        out[r_idx, : len(row)] = row
+    return out
 
 
 class OhmSolver:
-    """Ohm atom-contact percolation (Wang et al. 2020, Nat. Commun.)."""
+    """Ohm atom-contact percolation (Wang et al. 2020, Nat. Commun., upstream-verbatim).
+
+    Executes the official ``dokhlab/ohm`` C++20 binaries (``ohm-contacts`` + ``ohm``)
+    verbatim on heavy-atom R1/R2 structures (``r3_policy="unsupported"``). Preserves
+    upstream Layer C implementation behaviors transparently (upper-triangle contact
+    overwrite causing raw PDB-order sensitivity mitigated by SE(3)+order canonicalization,
+    global backbone-backbone exclusion, and ``alpha_eff = alpha / 10 + 0.05`` damping).
+    """
 
     def __init__(
         self,
@@ -261,6 +169,7 @@ class OhmSolver:
         ohm_contacts_bin: Path | None = None,
         ohm_diffuse_bin: Path | None = None,
         timeout_sec: float | None = None,
+        canonicalize_se3: bool = True,
     ) -> None:
         self._distance_cutoff = float(distance_cutoff)
         self._alpha = float(alpha)
@@ -270,6 +179,7 @@ class OhmSolver:
         self._ohm_contacts_bin = ohm_contacts_bin
         self._ohm_diffuse_bin = ohm_diffuse_bin
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
+        self._canonicalize = bool(canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="ohm",
             family="percolation_modes",
@@ -279,8 +189,9 @@ class OhmSolver:
             uses_orthosteric_seed=True,
             uses_custom_graph=True,
             uses_external_ml=False,
-            r3_policy="native_ca",
-            uses_se3_canonicalization=True,
+            r3_policy="unsupported",
+            uses_se3_canonicalization=self._canonicalize,
+            raw_native_se3_drift=1.25,
             hyperparameters={
                 "tool": "ohm",
                 "r0_cutoff_A": self._distance_cutoff,
@@ -289,13 +200,15 @@ class OhmSolver:
                 "probability_cutoff": self._probability_cutoff,
                 "rounds": self._rounds,
                 "corr_rounds": self._corr_rounds,
-                "backbone_handling": "ohm-contacts native (backbone-backbone excluded, adjacent sidechains preserved)",
+                "backbone_handling": "ohm-contacts native (global backbone-backbone excluded per upstream contacts.cpp:62-67)",
                 "unreached_node_handling": "zeroed_via_mdist_floor",
+                "raw_native_se3_drift": {"1BTL": 1.25},
+                "upstream_layer_c_note": "Upstream dokhlab/ohm C++ verbatim: diffuse.cpp:53-60 overwrites lower triangle with upper triangle (causing 1BTL drift 0.2813 under pure order-reversal / 1.2500 under full SE(3)+permutation, mitigated to 0.0 by canonicalization), contacts.cpp excludes all BB-BB pairs, and diffuse.cpp:757 rescales alpha -> alpha/10+0.05.",
                 "uses_force_field": False,
                 "emits_connectivity_matrix": True,
-                "r3_fallback": "ca_contact_probability_mc_percolation",
+                "r3_compatible": False,
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def _solve_arrays(
@@ -306,28 +219,22 @@ class OhmSolver:
         *,
         seed: int = 42,
     ) -> tuple[np.ndarray, np.ndarray]:
+        del graph
+        if is_ca_only_structure(structure):
+            raise RuntimeError(
+                "OhmSolver requires heavy-atom coordinates (Tier R1/R2); "
+                "Tier R3 C-alpha-only structures are unsupported."
+            )
+
         n = len(structure.residues)
         ortho_indices = resolve_orthosteric_indices(structure, orthosteric_keys)
         if not ortho_indices:
             return np.zeros(n, dtype=np.float64), np.zeros((n, n), dtype=np.float64)
 
-        if structure.resolution_tier == ResolutionTier.R3:
-            return _run_ohm_r3_ca_percolation(
-                structure,
-                graph,
-                ortho_indices,
-                alpha=self._alpha,
-                prob_cutoff=self._probability_cutoff,
-                rounds=self._rounds,
-                seed=seed,
-            )
-
-        contacts_exe = (
-            self._ohm_contacts_bin if self._ohm_contacts_bin is not None else resolve_tool("ohm-contacts")
-        )
+        contacts_exe = self._ohm_contacts_bin if self._ohm_contacts_bin is not None else resolve_tool("ohm-contacts")
         diffuse_exe = self._ohm_diffuse_bin if self._ohm_diffuse_bin is not None else resolve_tool("ohm")
 
-        canon = canonicalize_se3_structure(structure)
+        work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
         with tempfile.TemporaryDirectory(prefix="ohm_") as tmpdir:
             tmp = Path(tmpdir)
             pdb_path = tmp / "apo.pdb"
@@ -338,7 +245,11 @@ class OhmSolver:
             mdist_path = tmp / "apo.mdist"
             corr_path = tmp / "apo.corr"
 
-            residue_map = write_cleaned_pdb(canon, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                preserve_order=not self._canonicalize,
+            )
 
             effective_timeout = resolve_solver_timeout_sec(self._timeout_sec)
             proc_c = subprocess.run(
@@ -361,8 +272,7 @@ class OhmSolver:
             )
             if proc_c.returncode != 0 or not mat_path.exists():
                 raise RuntimeError(
-                    f"ohm-contacts failed (exit {proc_c.returncode}): "
-                    f"{(proc_c.stderr or proc_c.stdout).strip()[:400]}"
+                    f"ohm-contacts failed (exit {proc_c.returncode}): {(proc_c.stderr or proc_c.stdout).strip()[:400]}"
                 )
 
             ohm_to_orig = _parse_ohm_index_file(ind_path, residue_map)
@@ -447,7 +357,7 @@ class OhmSolver:
             )
             corr = np.zeros((n, n), dtype=np.float64)
             if proc_all.returncode == 0 and corr_path.exists():
-                n_ohm = len(ohm_to_orig)
+                n_ohm = max(ohm_to_orig, default=0)
                 raw_corr = _parse_ohm_matrix(corr_path, n_ohm)
                 raw_corr = np.where(np.isfinite(raw_corr), raw_corr, 0.0)
                 for i_ohm, orig_i in ohm_to_orig.items():
@@ -484,7 +394,7 @@ class OhmSolver:
 
 
 class OhmDetrendedSolver:
-    """Distance-detrended companion to ``OhmSolver`` (PAVA isotonic residualization)."""
+    """Distance-detrended ablation companion to ``OhmSolver`` (PAVA isotonic residualization)."""
 
     def __init__(self, **ohm_kwargs: Any) -> None:
         self._base = OhmSolver(**ohm_kwargs)
@@ -497,13 +407,15 @@ class OhmDetrendedSolver:
             uses_orthosteric_seed=True,
             uses_custom_graph=True,
             uses_external_ml=False,
-            r3_policy="native_ca",
-            uses_se3_canonicalization=True,
+            r3_policy="unsupported",
+            uses_se3_canonicalization=self._base.metadata.uses_se3_canonicalization,
+            raw_native_se3_drift=1.1213,
             hyperparameters={
                 **self._base.metadata.hyperparameters,
+                "raw_native_se3_drift": {"1BTL": 1.1213},
                 "distance_detrending": "pava_monotone_nonincreasing",
             },
-            version="0.1.0",
+            version="0.2.0",
         )
 
     def solve(
@@ -529,12 +441,11 @@ class OhmDetrendedSolver:
         )
 
 
-
 # ---------------------------------------------------------------------------
 # 2. Frustratometer AWSEM (Ferreiro 2007 / Parra 2016 / ParraLab 2026)
 # ---------------------------------------------------------------------------
 
-_FRUSTRATOMETER_WORKER_SCRIPT = r'''
+_FRUSTRATOMETER_WORKER_SCRIPT = r"""
 import random
 import sys
 from pathlib import Path
@@ -569,12 +480,10 @@ model.eval()
 batch = collate_frustratometer([dataset[0]])
 with torch.no_grad():
     model.predict_step(batch, 0)
-'''
+"""
 
 
-_FRUSTRATOMETER_PDB_CHAIN_IDS: str = (
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-)
+_FRUSTRATOMETER_PDB_CHAIN_IDS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 
 def parse_frustratometer_5adens_file(
@@ -649,9 +558,7 @@ def parse_frustratometer_5adens_file(
 
     # Invert upstream write_5adens placeholder chain IDs (PDB_CHAIN_IDS[k] -> sorted_pdb_chains[k])
     # unless the file already carries authentic non-placeholder PDB chain IDs.
-    use_chain_remap = not (
-        observed_chains <= pdb_chain_set and not (observed_chains <= expected_placeholder_chains)
-    )
+    use_chain_remap = not (observed_chains <= pdb_chain_set and not (observed_chains <= expected_placeholder_chains))
 
     for resseq, icode, raw_chain, val in parsed_rows:
         chain = emitted_to_pdb_chain.get(raw_chain, raw_chain) if use_chain_remap else raw_chain
@@ -755,6 +662,7 @@ class FrustratometerSolver:
         density_metric: str = "n_highly_frustrated",
         python_bin: Path | None = None,
         timeout_sec: float | None = None,
+        canonicalize_se3: bool = True,
     ) -> None:
         if density_metric not in ("n_highly_frustrated", "rel_highly_frustrated"):
             raise ValueError(f"Unsupported density_metric: {density_metric!r}")
@@ -762,6 +670,7 @@ class FrustratometerSolver:
         self._density_metric = density_metric
         self._python_bin = python_bin
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
+        self._canonicalize = bool(canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="frustratometer_awsem",
             family="percolation_modes",
@@ -772,7 +681,8 @@ class FrustratometerSolver:
             uses_custom_graph=True,
             uses_external_ml=False,
             r3_policy="unsupported",
-            uses_se3_canonicalization=True,
+            uses_se3_canonicalization=self._canonicalize,
+            raw_native_se3_drift=11.0,
             hyperparameters={
                 "tool": "pytorch-frustratometer",
                 "force_field": "AWSEM",
@@ -784,10 +694,11 @@ class FrustratometerSolver:
                 "ndecoys": self._ndecoys,
                 "cutoff_A": 9.5,
                 "min_seq_sep": 3,
+                "raw_native_se3_drift": {"1BTL": 11.0},
                 "emits_connectivity_matrix": True,
                 "r3_compatible": False,
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -800,14 +711,14 @@ class FrustratometerSolver:
     ) -> SolverOutput:
         del graph, orthosteric_keys
         t0 = time.perf_counter()
-        if structure.resolution_tier == ResolutionTier.R3:
+        if is_ca_only_structure(structure):
             raise RuntimeError(
                 "FrustratometerSolver requires heavy-atom coordinates for AWSEM configurational "
                 "frustration (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
             )
 
         n = len(structure.residues)
-        canon = canonicalize_se3_structure(structure)
+        work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
         py_exe = self._python_bin if self._python_bin is not None else biophys_python_path()
 
         with tempfile.TemporaryDirectory(prefix="frust_") as tmpdir:
@@ -815,7 +726,11 @@ class FrustratometerSolver:
             pdb_path = tmp / "apo.pdb"
             out_dir = tmp / "out"
             out_dir.mkdir(parents=True, exist_ok=True)
-            residue_map = write_cleaned_pdb(canon, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                preserve_order=not self._canonicalize,
+            )
 
             proc = subprocess.run(
                 [
@@ -843,12 +758,8 @@ class FrustratometerSolver:
             dens_files = sorted(out_dir.rglob("*_configurational_5adens"))
             conf_files = sorted(out_dir.rglob("*_configurational"))
             if not dens_files:
-                raise RuntimeError(
-                    f"pytorch-frustratometer produced no *_configurational_5adens file in {out_dir}"
-                )
-            scores = parse_frustratometer_5adens_file(
-                dens_files[0], residue_map, n, metric=self._density_metric
-            )
+                raise RuntimeError(f"pytorch-frustratometer produced no *_configurational_5adens file in {out_dir}")
+            scores = parse_frustratometer_5adens_file(dens_files[0], residue_map, n, metric=self._density_metric)
             if conf_files:
                 _, mat = parse_frustratometer_configurational_file(conf_files[0], residue_map, n)
             else:
@@ -866,183 +777,10 @@ class FrustratometerSolver:
         )
 
 
-
-def parse_proflex_flex_pdb(
-    flex_pdb_path: Path,
-    residue_map: list[dict[str, Any]],
-    n_residues: int,
-) -> np.ndarray:
-    """Parse ProFlex ``*_flex_xxxx.pdb`` B-factor column into Jacobs et al. (2001) Flexibility Index.
-
-    ProFlex encodes each atom's flexibility index ``f_i in [-1.0, +1.0]`` into the
-    PDB B-factor column as ``b = (f_i + 1.0) * 49.5`` (0.0 = maximally rigid,
-    49.5 = isostatic hinge, 99.0 = maximally flexible). This parser inverts the
-    exact linear encoding ``f_i = b / 49.5 - 1.0`` and averages over each residue's
-    heavy atoms.
-    """
-    sums = np.zeros(n_residues, dtype=np.float64)
-    counts = np.zeros(n_residues, dtype=np.float64)
-    if not flex_pdb_path.exists():
-        return sums
-
-    lookup = build_pdb_residue_lookup(residue_map)
-    for line in flex_pdb_path.read_text(encoding="utf-8", errors="ignore").splitlines():
-        if not line.startswith("ATOM  ") or len(line) < 66:
-            continue
-        atom_name = line[12:16].strip()
-        if not atom_name or atom_name[0] == "H" or (len(atom_name) >= 2 and atom_name[0].isdigit() and atom_name[1] == "H"):
-            continue
-        chain = line[21].strip()
-        resseq_str = line[22:26].strip()
-        icode = line[26].strip()
-        try:
-            resseq = int(resseq_str)
-            bfact = float(line[60:66])
-        except ValueError:
-            continue
-        if not math.isfinite(bfact):
-            continue
-        orig_idx = lookup.get((chain, resseq, icode))
-        if orig_idx is None:
-            orig_idx = lookup.get((chain, resseq, ""))
-        if orig_idx is not None:
-            flex_idx = (bfact / 49.5) - 1.0
-            sums[orig_idx] += flex_idx
-            counts[orig_idx] += 1.0
-
-    scores = np.zeros(n_residues, dtype=np.float64)
-    nz = counts > 0.0
-    scores[nz] = sums[nz] / counts[nz]
-    return np.where(np.isfinite(scores), scores, 0.0)
-
-
-
-# ---------------------------------------------------------------------------
-# 3. ProFlexRigiditySolver (FIRST / ProFlex, GPL-2.0)
-# ---------------------------------------------------------------------------
-
-
-class ProFlexRigiditySolver:
-    """FIRST / ProFlex 3D pebble-game rigidity percolation (Jacobs et al. 2001)."""
-
-    def __init__(
-        self,
-        *,
-        proflex_bin: Path | None = None,
-        reduce_bin: Path | None = None,
-        proflex_home: Path | None = None,
-        timeout_sec: float | None = None,
-    ) -> None:
-        self._proflex_bin = proflex_bin
-        self._reduce_bin = reduce_bin
-        self._proflex_home = proflex_home
-        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
-        self.metadata = SolverMetadata(
-            solver_name="proflex_rigidity",
-            family="rigidity_percolation",
-            paradigm="classical_physics",
-            taxonomy_group="classical",
-            track="B",
-            uses_orthosteric_seed=False,
-            uses_custom_graph=True,
-            uses_external_ml=False,
-            r3_policy="unsupported",
-            uses_se3_canonicalization=True,
-            hyperparameters={
-                "tool": "MSU ProFlex 5.2 (FIRST pebble game)",
-                "protonation": "reduce -NOFLIP -Quiet",
-                "mode": "-nonf -h (non-interactive H-bond + hydrophobic tether constraint network)",
-                "score": "mean_heavy_atom_jacobs2001_flexibility_index_in_[-1,+1]",
-                "uses_force_field": False,
-                "emits_connectivity_matrix": False,
-                "r3_compatible": False,
-            },
-            version="0.2.0",
-        )
-
-    def solve(
-        self,
-        structure: CleanedStructure,
-        graph: GraphBundle,
-        orthosteric_keys: Sequence[str],
-        *,
-        seed: int = 42,
-    ) -> SolverOutput:
-        del graph, orthosteric_keys, seed
-        t0 = time.perf_counter()
-        if structure.resolution_tier == ResolutionTier.R3:
-            raise RuntimeError(
-                "ProFlexRigiditySolver requires all-atom hydrogen-bond geometry (Tier R1/R2); "
-                "Tier R3 C-alpha-only structures are unsupported."
-            )
-
-        n = len(structure.residues)
-        pf_exe = self._proflex_bin if self._proflex_bin is not None else resolve_tool("proflex")
-        red_exe = self._reduce_bin if self._reduce_bin is not None else adfr_tool_path("reduce")
-        pf_home = self._proflex_home if self._proflex_home is not None else proflex_home_path()
-
-        canon = canonicalize_se3_structure(structure)
-        stem = structure.pdb_id.lower() or "apo"
-        with tempfile.TemporaryDirectory(prefix="proflex_") as tmpdir:
-            tmp = Path(tmpdir)
-            pdb_path = tmp / f"{stem}.pdb"
-            h_pdb_path = tmp / f"{stem}_H.pdb"
-            residue_map = write_cleaned_pdb(canon, pdb_path)
-
-            # Protonate via reduce (-NOFLIP preserves exact heavy-atom SE(3) coords)
-            effective_timeout = resolve_solver_timeout_sec(self._timeout_sec)
-            p_red = subprocess.run(
-                [str(red_exe), "-NOFLIP", "-Quiet", pdb_path.name],
-                cwd=str(tmp),
-                capture_output=True,
-                text=True,
-                timeout=effective_timeout,
-                start_new_session=True,
-                check=False,
-            )
-            if not p_red.stdout or "ATOM  " not in p_red.stdout:
-                raise RuntimeError(
-                    f"reduce protonation produced no ATOM records (exit {p_red.returncode}) on {structure.pdb_id}: "
-                    f"{p_red.stderr.strip()[:400]}"
-                )
-            h_pdb_path.write_text(p_red.stdout, encoding="utf-8")
-
-            env = dict(os.environ)
-            env["PROFLEX_HOME"] = str(pf_home)
-            p_pf = subprocess.run(
-                [str(pf_exe), "-nonf", "-h", h_pdb_path.name],
-                cwd=str(tmp),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=effective_timeout,
-                start_new_session=True,
-                check=False,
-            )
-            flex_files = sorted(tmp.glob("*_flex_*.pdb"))
-            if not flex_files:
-                raise RuntimeError(
-                    f"ProFlex produced no *_flex_*.pdb output (exit {p_pf.returncode}) on {structure.pdb_id}: "
-                    f"{(p_pf.stderr or p_pf.stdout).strip()[:400]}"
-                )
-            scores = parse_proflex_flex_pdb(flex_files[0], residue_map, n)
-
-        return SolverOutput(
-            target_id=structure.pdb_id,
-            residue_keys=[r.key for r in structure.residues],
-            residue_scores=[float(v) for v in scores],
-            connectivity_matrix=None,
-            metadata=self.metadata,
-            runtime_sec=time.perf_counter() - t0,
-        )
-
-
 __all__ = [
     "FrustratometerSolver",
     "OhmDetrendedSolver",
     "OhmSolver",
-    "ProFlexRigiditySolver",
     "parse_frustratometer_5adens_file",
     "parse_frustratometer_configurational_file",
-    "parse_proflex_flex_pdb",
 ]

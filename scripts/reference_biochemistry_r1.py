@@ -6,7 +6,7 @@ Strictly static-apo / static-holo analysis with ZERO classical MD inputs:
 3. Exact Kirchhoff spanning-tree thermostatistics (Ciftci-Erman framework):
    bare C-alpha geometric Laplacian vs. physicochemical energy-weighted Laplacian across beta sweep.
 
-Scope & Resolution Guardrail Note (Protocol v3.4):
+Scope & Resolution Guardrail Note (Protocol v3.5):
 - This script serves as the Tier R1 atomistic reference oracle (machine-precision
   differential baseline for ``src/evalpipe/hygiene.py`` on Tier R1 targets such as 4OBE and 1OPL).
 - Its ``5TBY`` section reflects pre-guardrail historical exploratory analysis only; in
@@ -19,13 +19,17 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import shlex
+import sys
 from collections import Counter
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import scipy.linalg
+
+from evalpipe import DATASET_VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
 STRUCT_DIR = ROOT / "data/structures"
@@ -36,18 +40,60 @@ BETA_SWEEP = [0.2, 0.5, 1.0, 1.5, 2.0]
 
 BACKBONE_ATOMS = {"N", "CA", "C", "O", "OXT"}
 
-# Ground-truth pocket residue definitions from docs/background/target_structural_dossier.md (<= 4.5 A heavy-atom cutoff)
+# Ground-truth pocket residue definitions from docs/background/benchmark_target_catalog.md (<= 4.5 A heavy-atom cutoff)
 KRAS_ORTHOSTERIC = {11, 12, 13, 14, 15, 16, 17, 18, 28, 30, 32, 116, 117, 119, 120, 145, 146, 147}
 KRAS_ALLOSTERIC_FULL = {9, 10, 11, 12, 13, 16, 34, 58, 59, 60, 61, 62, 63, 68, 69, 72, 95, 96, 99, 100, 103}
 KRAS_ALLOSTERIC_DISTAL = {58, 59, 60, 61, 62, 63, 68, 69, 72, 95, 96, 99, 100, 103}
 
 ABL1_ORTHOSTERIC = {
-    267, 272, 275, 288, 289, 290, 304, 305, 308, 309, 312, 317, 318,
-    332, 334, 336, 337, 340, 373, 378, 380, 389, 398, 399, 400, 401,
+    267,
+    272,
+    275,
+    288,
+    289,
+    290,
+    304,
+    305,
+    308,
+    309,
+    312,
+    317,
+    318,
+    332,
+    334,
+    336,
+    337,
+    340,
+    373,
+    378,
+    380,
+    389,
+    398,
+    399,
+    400,
+    401,
 }
 ABL1_ALLOSTERIC_DISTAL = {
-    351, 356, 359, 360, 363, 448, 451, 452, 453, 454, 456,
-    481, 482, 483, 484, 487, 512, 521, 525, 529,
+    351,
+    356,
+    359,
+    360,
+    363,
+    448,
+    451,
+    452,
+    453,
+    454,
+    456,
+    481,
+    482,
+    483,
+    484,
+    487,
+    512,
+    521,
+    525,
+    529,
 }
 
 # Chemical definitions for heavy-atom interaction classification
@@ -126,6 +172,69 @@ class ResidueRecord:
     ins_code: str = ""
 
 
+def _tokenize_mmcif_row(line: str) -> list[str]:
+    """Tokenize one STAR/mmCIF data row without treating mid-token quotes as delimiters.
+
+    Under STAR/mmCIF syntax, single (``'``) and double (``"``) quotes open a quoted
+    string only at a token boundary (start of line or immediately after whitespace)
+    and close it only when followed by whitespace or end-of-line. Mid-identifier
+    apostrophes such as ``C5'`` or ``O3'`` therefore remain intact even when multiple
+    appear on the same row.
+    """
+    if "'" not in line and '"' not in line:
+        return line.split()
+    tokens: list[str] = []
+    n = len(line)
+    i = 0
+    while i < n:
+        while i < n and line[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        ch = line[i]
+        if ch in ("'", '"'):
+            j = i + 1
+            closed = -1
+            while j < n:
+                if line[j] == ch and (j + 1 == n or line[j + 1].isspace()):
+                    closed = j
+                    break
+                j += 1
+            if closed != -1:
+                tokens.append(line[i + 1 : closed])
+                i = closed + 1
+                continue
+        start = i
+        while i < n and not line[i].isspace():
+            i += 1
+        tokens.append(line[start:i])
+    return tokens
+
+
+def _normalize_residue_key_set(
+    res_set: set[int] | set[tuple[int, str]],
+) -> set[tuple[int, str]]:
+    """Normalize integer or ``(seq, ins_code)`` residue selectors to canonical ``(seq, ins_code)`` tuples."""
+    return {(int(k[0]), str(k[1])) if isinstance(k, tuple) else (int(k), "") for k in res_set}
+
+
+def _are_covalent_backbone_neighbors(
+    r_a: ResidueRecord,
+    r_b: ResidueRecord,
+    ca_dist: float,
+) -> bool:
+    """Return True when consecutive same-chain residues are sequentially covalently bonded."""
+    if r_a.chain != r_b.chain:
+        return False
+    if abs(r_b.seq - r_a.seq) == 1 or (r_b.seq == r_a.seq and r_b.ins_code != r_a.ins_code):
+        c_xyz = next((xyz for name, _, xyz in r_a.heavy_atoms if name == "C"), None)
+        n_xyz = next((xyz for name, _, xyz in r_b.heavy_atoms if name == "N"), None)
+        if c_xyz is not None and n_xyz is not None:
+            return float(np.linalg.norm(c_xyz - n_xyz)) <= 2.0
+        return ca_dist <= 4.5
+    return False
+
+
 def parse_mmcif_atoms(cif_path: Path) -> list[dict[str, Any]]:
     """Deterministic mmCIF _atom_site parser including element symbols and B_iso_or_equiv."""
     lines = cif_path.read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -160,13 +269,7 @@ def parse_mmcif_atoms(cif_path: Path) -> list[dict[str, Any]]:
                     ln = lines[i].strip()
                     if not ln or ln == "loop_" or ln.startswith(("#", "_", "data_")):
                         break
-                    if "'" not in ln and '"' not in ln:
-                        parts = ln.split()
-                    else:
-                        try:
-                            parts = shlex.split(ln)
-                        except ValueError:
-                            parts = ln.split()
+                    parts = _tokenize_mmcif_row(ln)
                     i += 1
                     if len(parts) < len(cols):
                         continue
@@ -194,21 +297,17 @@ def parse_mmcif_atoms(cif_path: Path) -> list[dict[str, Any]]:
                                 b_val = float(b_str)
                             except ValueError:
                                 b_val = None
-                    atom_name = parts[need["atom"]].strip('"')
-                    elem = (
-                        parts[need["element"]].strip('"').upper()
-                        if need["element"] is not None
-                        else atom_name[:1].upper()
-                    )
-                    ins_raw = parts[need["ins"]].strip('"') if need["ins"] is not None else ""
+                    atom_name = parts[need["atom"]]
+                    elem = parts[need["element"]].upper() if need["element"] is not None else atom_name[:1].upper()
+                    ins_raw = parts[need["ins"]] if need["ins"] is not None else ""
                     ins_code = "" if ins_raw in (".", "?") else ins_raw
                     atoms.append(
                         {
                             "group": parts[need["group"]],
                             "atom": atom_name,
                             "element": elem,
-                            "comp": parts[need["comp"]].strip('"').upper(),
-                            "asym": parts[need["asym"]].strip('"'),
+                            "comp": parts[need["comp"]].upper(),
+                            "asym": parts[need["asym"]],
                             "seq": seq_int,
                             "ins_code": ins_code,
                             "xyz": (x, y, z),
@@ -315,14 +414,23 @@ def _rankdata_average(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return ranks, np.asarray(tie_counts, dtype=np.float64)
 
 
-def mann_whitney_u_and_auroc(pos_scores: list[float] | np.ndarray, neg_scores: list[float] | np.ndarray) -> dict[str, float]:
+def mann_whitney_u_and_auroc(
+    pos_scores: list[float] | np.ndarray, neg_scores: list[float] | np.ndarray
+) -> dict[str, float]:
     """Compute exact AUROC and tie-corrected Mann-Whitney U two-sided & one-sided p-values."""
     pos = np.asarray(pos_scores, dtype=np.float64)
     neg = np.asarray(neg_scores, dtype=np.float64)
     n1 = int(pos.size)
     n2 = int(neg.size)
     if n1 == 0 or n2 == 0:
-        return {"n_pos": float(n1), "n_neg": float(n2), "u_stat": 0.0, "auroc": 0.5, "p_two_sided": 1.0, "p_greater": 1.0}
+        return {
+            "n_pos": float(n1),
+            "n_neg": float(n2),
+            "u_stat": 0.0,
+            "auroc": 0.5,
+            "p_two_sided": 1.0,
+            "p_greater": 1.0,
+        }
 
     combined = np.concatenate([pos, neg])
     ranks, ties = _rankdata_average(combined)
@@ -364,37 +472,37 @@ def analyze_b_factors_for_structure(pdb_id: str, atoms: list[dict[str, Any]]) ->
     """Compute per-chain C-alpha and side-chain B-factor distributions and safe z-scores."""
     chains = sorted({a["asym"] for a in atoms if a["group"] == "ATOM" and a["atom"] == "CA"})
     chain_stats: dict[str, Any] = {}
-    per_chain_z: dict[str, dict[int, dict[str, float | None]]] = {}
+    per_chain_z: dict[str, dict[tuple[int, str], dict[str, float | None]]] = {}
 
     for ch in chains:
         res_list = extract_residues(atoms, chains=[ch])
-        ca_seqs = [r.seq for r in res_list if r.ca_b is not None]
+        ca_keys = [(r.seq, r.ins_code) for r in res_list if r.ca_b is not None]
         ca_vals = np.asarray([r.ca_b for r in res_list if r.ca_b is not None], dtype=np.float64)
         ca_z, ca_mean, ca_std, ca_zero_var = zscore_values(ca_vals)
 
-        sc_seqs = [r.seq for r in res_list if r.sidechain_b is not None]
+        sc_keys = [(r.seq, r.ins_code) for r in res_list if r.sidechain_b is not None]
         sc_vals = np.asarray([r.sidechain_b for r in res_list if r.sidechain_b is not None], dtype=np.float64)
         sc_z, sc_mean, sc_std, sc_zero_var = zscore_values(sc_vals)
 
-        ca_z_map = {seq: float(z) for seq, z in zip(ca_seqs, ca_z)}
-        sc_z_map = {seq: float(z) for seq, z in zip(sc_seqs, sc_z)}
+        ca_z_map = {res_key: float(z) for res_key, z in zip(ca_keys, ca_z)}
+        sc_z_map = {res_key: float(z) for res_key, z in zip(sc_keys, sc_z)}
         per_chain_z[ch] = {
-            r.seq: {
+            (r.seq, r.ins_code): {
                 "ca_b": r.ca_b,
-                "ca_z": ca_z_map.get(r.seq),
+                "ca_z": ca_z_map.get((r.seq, r.ins_code)),
                 "sidechain_b": r.sidechain_b,
-                "sidechain_z": sc_z_map.get(r.seq),
+                "sidechain_z": sc_z_map.get((r.seq, r.ins_code)),
             }
             for r in res_list
         }
         chain_stats[ch] = {
-            "ca_count": len(ca_seqs),
+            "ca_count": len(ca_keys),
             "ca_b_mean": round(ca_mean, 4),
             "ca_b_std": round(ca_std, 4),
             "ca_b_min": round(float(np.min(ca_vals)), 4) if ca_vals.size else None,
             "ca_b_max": round(float(np.max(ca_vals)), 4) if ca_vals.size else None,
             "ca_zero_variance": ca_zero_var,
-            "sidechain_count": len(sc_seqs),
+            "sidechain_count": len(sc_keys),
             "sidechain_b_mean": round(sc_mean, 4),
             "sidechain_b_std": round(sc_std, 4),
             "sidechain_zero_variance": sc_zero_var,
@@ -405,26 +513,41 @@ def analyze_b_factors_for_structure(pdb_id: str, atoms: list[dict[str, Any]]) ->
 
 def compare_apo_holo_b_factors(
     label: str,
-    apo_z_map: dict[int, dict[str, float | None]],
-    holo_z_map: dict[int, dict[str, float | None]],
-    orthosteric: set[int],
-    allosteric_distal: set[int],
-    allosteric_full: set[int] | None = None,
+    apo_z_map: dict[int | tuple[int, str], dict[str, float | None]],
+    holo_z_map: dict[int | tuple[int, str], dict[str, float | None]],
+    orthosteric: set[int] | set[tuple[int, str]],
+    allosteric_distal: set[int] | set[tuple[int, str]],
+    allosteric_full: set[int] | set[tuple[int, str]] | None = None,
 ) -> dict[str, Any]:
     """Compare apo vs. holo B-factors across orthosteric, allosteric, and background regions."""
-    exclude_bg = orthosteric | (allosteric_full if allosteric_full is not None else allosteric_distal)
-    regions: dict[str, set[int]] = {
-        "orthosteric": orthosteric,
-        "allosteric_distal": allosteric_distal,
-    }
-    if allosteric_full is not None:
-        regions["allosteric_full"] = allosteric_full
 
-    def _region_summary(z_map: dict[int, dict[str, float | None]], seq_set: set[int]) -> dict[str, Any]:
-        ca_b = [z_map[s]["ca_b"] for s in seq_set if s in z_map and z_map[s]["ca_b"] is not None]
-        ca_z = [z_map[s]["ca_z"] for s in seq_set if s in z_map and z_map[s]["ca_z"] is not None]
-        sc_b = [z_map[s]["sidechain_b"] for s in seq_set if s in z_map and z_map[s]["sidechain_b"] is not None]
-        sc_z = [z_map[s]["sidechain_z"] for s in seq_set if s in z_map and z_map[s]["sidechain_z"] is not None]
+    def _norm_z_map(
+        z_map: dict[int | tuple[int, str], dict[str, float | None]],
+    ) -> dict[tuple[int, str], dict[str, float | None]]:
+        return {(k if isinstance(k, tuple) else (int(k), "")): v for k, v in z_map.items()}
+
+    apo_norm = _norm_z_map(apo_z_map)
+    holo_norm = _norm_z_map(holo_z_map)
+    ortho_norm = _normalize_residue_key_set(orthosteric)
+    allo_dist_norm = _normalize_residue_key_set(allosteric_distal)
+    allo_full_norm = _normalize_residue_key_set(allosteric_full) if allosteric_full is not None else None
+
+    exclude_bg = ortho_norm | (allo_full_norm if allo_full_norm is not None else allo_dist_norm)
+    regions: dict[str, set[tuple[int, str]]] = {
+        "orthosteric": ortho_norm,
+        "allosteric_distal": allo_dist_norm,
+    }
+    if allo_full_norm is not None:
+        regions["allosteric_full"] = allo_full_norm
+
+    def _region_summary(
+        z_map: dict[tuple[int, str], dict[str, float | None]],
+        key_set: set[tuple[int, str]],
+    ) -> dict[str, Any]:
+        ca_b = [z_map[s]["ca_b"] for s in key_set if s in z_map and z_map[s]["ca_b"] is not None]
+        ca_z = [z_map[s]["ca_z"] for s in key_set if s in z_map and z_map[s]["ca_z"] is not None]
+        sc_b = [z_map[s]["sidechain_b"] for s in key_set if s in z_map and z_map[s]["sidechain_b"] is not None]
+        sc_z = [z_map[s]["sidechain_z"] for s in key_set if s in z_map and z_map[s]["sidechain_z"] is not None]
         return {
             "n_ca": len(ca_b),
             "ca_b_mean": round(float(np.mean(ca_b)), 4) if ca_b else None,
@@ -433,24 +556,24 @@ def compare_apo_holo_b_factors(
             "sidechain_z_mean": round(float(np.mean(sc_z)), 4) if sc_z else None,
         }
 
-    apo_bg = set(apo_z_map.keys()) - exclude_bg
-    holo_bg = set(holo_z_map.keys()) - exclude_bg
+    apo_bg = set(apo_norm.keys()) - exclude_bg
+    holo_bg = set(holo_norm.keys()) - exclude_bg
 
     comparison: dict[str, Any] = {"pair": label, "regions": {}}
-    for rname, seqs in [*regions.items(), ("background", apo_bg)]:
-        h_seqs = holo_bg if rname == "background" else seqs
-        apo_s = _region_summary(apo_z_map, seqs)
-        holo_s = _region_summary(holo_z_map, h_seqs)
-        shared = sorted(seqs & h_seqs & set(apo_z_map.keys()) & set(holo_z_map.keys()))
+    for rname, keys in [*regions.items(), ("background", apo_bg)]:
+        h_keys = holo_bg if rname == "background" else keys
+        apo_s = _region_summary(apo_norm, keys)
+        holo_s = _region_summary(holo_norm, h_keys)
+        shared = sorted(keys & h_keys & set(apo_norm.keys()) & set(holo_norm.keys()))
         deltas_ca_z = [
-            float(holo_z_map[s]["ca_z"]) - float(apo_z_map[s]["ca_z"])
+            float(holo_norm[s]["ca_z"]) - float(apo_norm[s]["ca_z"])
             for s in shared
-            if apo_z_map[s]["ca_z"] is not None and holo_z_map[s]["ca_z"] is not None
+            if apo_norm[s]["ca_z"] is not None and holo_norm[s]["ca_z"] is not None
         ]
         deltas_sc_z = [
-            float(holo_z_map[s]["sidechain_z"]) - float(apo_z_map[s]["sidechain_z"])
+            float(holo_norm[s]["sidechain_z"]) - float(apo_norm[s]["sidechain_z"])
             for s in shared
-            if apo_z_map[s]["sidechain_z"] is not None and holo_z_map[s]["sidechain_z"] is not None
+            if apo_norm[s]["sidechain_z"] is not None and holo_norm[s]["sidechain_z"] is not None
         ]
         comparison["regions"][rname] = {
             "apo": apo_s,
@@ -461,10 +584,14 @@ def compare_apo_holo_b_factors(
         }
 
     # Enrichment of apo/holo allosteric distal z-B-factors vs background
-    apo_allo_z = [float(apo_z_map[s]["ca_z"]) for s in allosteric_distal if s in apo_z_map and apo_z_map[s]["ca_z"] is not None]
-    apo_bg_z = [float(apo_z_map[s]["ca_z"]) for s in apo_bg if s in apo_z_map and apo_z_map[s]["ca_z"] is not None]
-    holo_allo_z = [float(holo_z_map[s]["ca_z"]) for s in allosteric_distal if s in holo_z_map and holo_z_map[s]["ca_z"] is not None]
-    holo_bg_z = [float(holo_z_map[s]["ca_z"]) for s in holo_bg if s in holo_z_map and holo_z_map[s]["ca_z"] is not None]
+    apo_allo_z = [
+        float(apo_norm[s]["ca_z"]) for s in allo_dist_norm if s in apo_norm and apo_norm[s]["ca_z"] is not None
+    ]
+    apo_bg_z = [float(apo_norm[s]["ca_z"]) for s in apo_bg if s in apo_norm and apo_norm[s]["ca_z"] is not None]
+    holo_allo_z = [
+        float(holo_norm[s]["ca_z"]) for s in allo_dist_norm if s in holo_norm and holo_norm[s]["ca_z"] is not None
+    ]
+    holo_bg_z = [float(holo_norm[s]["ca_z"]) for s in holo_bg if s in holo_norm and holo_norm[s]["ca_z"] is not None]
 
     comparison["allosteric_distal_vs_background_z_ca"] = {
         "apo": mann_whitney_u_and_auroc(apo_allo_z, apo_bg_z),
@@ -510,8 +637,7 @@ def build_interaction_network(residues: list[ResidueRecord]) -> dict[str, Any]:
     # Edge classification dictionaries keyed by (i, j) with i < j
     edges: dict[tuple[int, int], dict[str, int]] = {}
     per_res_counts: list[dict[str, int]] = [
-        {"hbond": 0, "salt_bridge": 0, "hydrophobic": 0, "aromatic": 0}
-        for _ in range(n)
+        {"hbond": 0, "salt_bridge": 0, "hydrophobic": 0, "aromatic": 0} for _ in range(n)
     ]
 
     # Candidate pairs within 20.0 A C-alpha cutoff (safe upper bound for <= 5.5 A heavy-atom contacts, e.g. extended ARG-TRP)
@@ -521,8 +647,8 @@ def build_interaction_network(residues: list[ResidueRecord]) -> dict[str, Any]:
         j = int(j_np)
         ri = residues[i]
         rj = residues[j]
-        # Exclude trivial |i-j| <= 1 covalent backbone pairs on the same chain
-        if ri.chain == rj.chain and abs(ri.seq - rj.seq) <= 1:
+        # Exclude trivial covalently bonded consecutive backbone pairs (matching evalpipe.hygiene)
+        if j == i + 1 and _are_covalent_backbone_neighbors(ri, rj, float(ca_dmat[i, j])):
             continue
 
         hb_cnt = 0
@@ -603,9 +729,9 @@ def build_interaction_network(residues: list[ResidueRecord]) -> dict[str, Any]:
 def summarize_site_biochemistry(
     residues: list[ResidueRecord],
     net: dict[str, Any],
-    orthosteric: set[int] | None = None,
-    allosteric_distal: set[int] | None = None,
-    allosteric_full: set[int] | None = None,
+    orthosteric: set[int] | set[tuple[int, str]] | None = None,
+    allosteric_distal: set[int] | set[tuple[int, str]] | None = None,
+    allosteric_full: set[int] | set[tuple[int, str]] | None = None,
 ) -> dict[str, Any]:
     """Summarize chemical interaction density, burial, and AA class distribution across site regions."""
     per_res = net["per_res_counts"]
@@ -624,9 +750,7 @@ def summarize_site_biochemistry(
             "mean_hydrophobic_partners": round(float(np.mean([per_res[i]["hydrophobic"] for i in indices])), 3),
             "mean_aromatic_partners": round(float(np.mean([per_res[i]["aromatic"] for i in indices])), 3),
             "mean_ca_neighbors_10A": round(float(np.mean([burial[i] for i in indices])), 3),
-            "aa_class_fractions": {
-                cls: round(aa_counts.get(cls, 0) / n_sub, 4) for cls in AA_CLASSES
-            },
+            "aa_class_fractions": {cls: round(aa_counts.get(cls, 0) / n_sub, 4) for cls in AA_CLASSES},
         }
 
     out: dict[str, Any] = {
@@ -637,10 +761,13 @@ def summarize_site_biochemistry(
     }
 
     if orthosteric is not None and allosteric_distal is not None:
-        exclude_bg = orthosteric | (allosteric_full if allosteric_full is not None else allosteric_distal)
-        ortho_idx = [i for i, r in enumerate(residues) if r.seq in orthosteric]
-        allo_dist_idx = [i for i, r in enumerate(residues) if r.seq in allosteric_distal]
-        bg_all_idx = [i for i, r in enumerate(residues) if r.seq not in exclude_bg]
+        ortho_keys = _normalize_residue_key_set(orthosteric)
+        allo_dist_keys = _normalize_residue_key_set(allosteric_distal)
+        allo_full_keys = _normalize_residue_key_set(allosteric_full) if allosteric_full is not None else None
+        exclude_bg = ortho_keys | (allo_full_keys if allo_full_keys is not None else allo_dist_keys)
+        ortho_idx = [i for i, r in enumerate(residues) if (r.seq, r.ins_code) in ortho_keys]
+        allo_dist_idx = [i for i, r in enumerate(residues) if (r.seq, r.ins_code) in allo_dist_keys]
+        bg_all_idx = [i for i, r in enumerate(residues) if (r.seq, r.ins_code) not in exclude_bg]
         bg_surf_idx = [i for i in bg_all_idx if burial[i] <= median_burial]
         regions: dict[str, Any] = {
             "orthosteric": _subset_stats(ortho_idx),
@@ -648,8 +775,8 @@ def summarize_site_biochemistry(
             "background_all": _subset_stats(bg_all_idx),
             "background_surface": _subset_stats(bg_surf_idx),
         }
-        if allosteric_full is not None:
-            allo_full_idx = [i for i, r in enumerate(residues) if r.seq in allosteric_full]
+        if allo_full_keys is not None:
+            allo_full_idx = [i for i, r in enumerate(residues) if (r.seq, r.ins_code) in allo_full_keys]
             regions["allosteric_full"] = _subset_stats(allo_full_idx)
         out["site_comparison"] = regions
     return out
@@ -684,9 +811,9 @@ def build_physicochemical_energies(
         eps[i, j] += e_base
         eps[j, i] += e_base
 
-    # 2. Sequential covalent backbone connectivity (|seq_i - seq_j| == 1 on same chain)
+    # 2. Sequential covalent backbone connectivity (|seq_i - seq_j| == 1 or insertion-code neighbor on same chain)
     for i in range(n - 1):
-        if residues[i].chain == residues[i + 1].chain and abs(residues[i + 1].seq - residues[i].seq) == 1:
+        if _are_covalent_backbone_neighbors(residues[i], residues[i + 1], float(ca_dmat[i, i + 1])):
             eps[i, i + 1] += -3.0
             eps[i + 1, i] += -3.0
 
@@ -736,7 +863,16 @@ def compute_kirchhoff_state(
     eps: np.ndarray | None = None,
     delta_beta: float = 1e-4,
 ) -> dict[str, Any]:
-    """Compute exact Kirchhoff spanning-tree thermodynamics, L^+, R_ij, and Burton-Pemantle p_e."""
+    """Compute exact Kirchhoff spanning-tree thermodynamics, L^+, R_ij, and Burton-Pemantle p_e.
+
+    When ``eps`` is provided (``w_e(beta) = exp(-beta * eps_e)``), internal energy ``U`` and
+    heat capacity ``Cv`` are evaluated via exact analytical Matrix-Tree / Jacobi derivatives
+    on the SPD reduced Laplacian ``L_r = L[1:, 1:]``:
+    ``U = -Tr(L_r^{-1} L_r')`` and ``Cv = beta^2 * (Tr(L_r^{-1} L_r'') - Tr((L_r^{-1} L_r')^2))``,
+    eliminating finite-difference cancellation amplification across BLAS backends.
+    ``delta_beta`` is retained for backward-compatible call signatures.
+    """
+    _ = delta_beta
     n = w.shape[0]
     if n < 2:
         raise ValueError("Kirchhoff graph requires at least 2 nodes.")
@@ -744,27 +880,37 @@ def compute_kirchhoff_state(
         raise ValueError(f"Inverse temperature beta must be positive and finite, got {beta}.")
 
     L = _laplacian_from_weights(w)
-    sign, log_z = _scaled_slogdet(L[1:, 1:])
+    Lr = L[1:, 1:]
+    sign, log_z = _scaled_slogdet(Lr)
     if sign <= 0 or not math.isfinite(log_z):
         raise ValueError("Graph is disconnected or singular (reduced Kirchhoff determinant <= 0).")
     log_z_f = log_z
     free_energy = -log_z_f / beta
 
     if eps is not None:
-        db = min(delta_beta, 0.25 * beta)
-        edge_mask = eps < 0.0
-        w_plus = np.zeros_like(eps)
-        w_minus = np.zeros_like(eps)
-        w_plus[edge_mask] = np.exp(-(beta + db) * eps[edge_mask])
-        w_minus[edge_mask] = np.exp(-(beta - db) * eps[edge_mask])
-        _, log_z_plus = _scaled_slogdet(_laplacian_from_weights(w_plus)[1:, 1:])
-        _, log_z_minus = _scaled_slogdet(_laplacian_from_weights(w_minus)[1:, 1:])
-        u_fd = -float(log_z_plus - log_z_minus) / (2.0 * db)
-        cv_fd = (beta**2) * float(log_z_plus - 2.0 * log_z_f + log_z_minus) / (db**2)
+        # Exact analytical derivatives: w_e(beta) = exp(-beta * eps_e) =>
+        #   w'_e = -eps_e * w_e,  w''_e = eps_e^2 * w_e.
+        pos_w = w > 0.0
+        w1 = np.where(pos_w, -eps * w, 0.0)
+        w2 = np.where(pos_w, (eps**2) * w, 0.0)
+        L1_r = _laplacian_from_weights(w1)[1:, 1:]
+        L2_r = _laplacian_from_weights(w2)[1:, 1:]
+        diag_lr = np.diag(Lr)
+        scale = float(np.median(diag_lr))
+        if not math.isfinite(scale) or scale <= 0.0:
+            scale = 1.0
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+            c_fac, lower = scipy.linalg.cho_factor(Lr / scale, lower=True, check_finite=False)
+            x1 = scipy.linalg.cho_solve((c_fac, lower), L1_r / scale, check_finite=False)
+            x2 = scipy.linalg.cho_solve((c_fac, lower), L2_r / scale, check_finite=False)
+        u_analytical = -float(np.trace(x1))
+        cv_analytical = (beta**2) * (float(np.trace(x2)) - float(np.sum(x1 * x1.T)))
+        if not (math.isfinite(u_analytical) and math.isfinite(cv_analytical)):
+            raise ValueError("Non-finite analytical Kirchhoff derivatives (U or Cv).")
     else:
         # Beta-independent geometric graph
-        u_fd = 0.0
-        cv_fd = 0.0
+        u_analytical = 0.0
+        cv_analytical = 0.0
 
     # Exact Moore-Penrose pseudoinverse via symmetric eigendecomposition excluding zero mode
     eigvals, eigvecs = np.linalg.eigh(L)
@@ -791,7 +937,7 @@ def compute_kirchhoff_state(
     # Exact Gibbs-Shannon entropy of P(T) = (1/Z) prod_{e in T} w_e:
     # S = -sum_T P(T) ln P(T) = ln Z - sum_e p_e ln w_e >= 0.
     # For w_e = exp(-beta * eps_e), this equals ln Z + beta * U_exact.
-    entropy = log_z_f + beta * u_fd if eps is not None else log_z_f - float(np.sum(p_e * np.log(w_e)))
+    entropy = log_z_f + beta * u_analytical if eps is not None else log_z_f - float(np.sum(p_e * np.log(w_e)))
 
     return {
         "beta": beta,
@@ -799,10 +945,10 @@ def compute_kirchhoff_state(
         "n_edges": int(iu.size),
         "log_Z": round(log_z_f, 6),
         "F_free_energy": round(free_energy, 6),
-        "U_internal_energy": round(u_fd, 6),
+        "U_internal_energy": round(u_analytical, 6),
         "U_exact_bp": round(u_exact, 6),
         "S_entropy": round(entropy, 6),
-        "Cv_heat_capacity": round(max(0.0, cv_fd), 6),
+        "Cv_heat_capacity": round(max(0.0, cv_analytical), 6),
         "algebraic_connectivity_lambda2": round(float(eigvals[1]), 6),
         "burton_pemantle_sum_pe": round(sum_pe, 8),
         "burton_pemantle_expected_n_minus_1": n - 1,
@@ -815,21 +961,29 @@ def compute_kirchhoff_state(
 def evaluate_orthosteric_allosteric_coupling(
     residues: list[ResidueRecord],
     R: np.ndarray,
-    orthosteric: set[int],
-    allosteric_distal: set[int],
+    orthosteric: set[int] | set[tuple[int, str]],
+    allosteric_distal: set[int] | set[tuple[int, str]],
 ) -> dict[str, Any]:
     """Evaluate orthosteric-to-distal-allosteric coupling enrichment via effective resistance."""
-    ortho_idx = [i for i, r in enumerate(residues) if r.seq in orthosteric]
-    allo_idx = [i for i, r in enumerate(residues) if r.seq in allosteric_distal and r.seq not in orthosteric]
-    bg_idx = [i for i, r in enumerate(residues) if r.seq not in orthosteric and r.seq not in allosteric_distal]
+    ortho_keys = _normalize_residue_key_set(orthosteric)
+    allo_keys = _normalize_residue_key_set(allosteric_distal)
+    ortho_idx = [i for i, r in enumerate(residues) if (r.seq, r.ins_code) in ortho_keys]
+    allo_idx = [
+        i for i, r in enumerate(residues) if (r.seq, r.ins_code) in allo_keys and (r.seq, r.ins_code) not in ortho_keys
+    ]
+    bg_idx = [
+        i
+        for i, r in enumerate(residues)
+        if (r.seq, r.ins_code) not in ortho_keys and (r.seq, r.ins_code) not in allo_keys
+    ]
 
     if not ortho_idx or not allo_idx or not bg_idx:
         return {"error": "insufficient orthosteric/allosteric/background residues"}
 
     sub_R = R[np.ix_(ortho_idx, np.arange(len(residues)))]
     mean_R = np.mean(sub_R, axis=0)
-    inv_mean_R = np.where(mean_R > 1e-15, 1.0 / mean_R, 0.0)
     with np.errstate(divide="ignore", invalid="ignore"):
+        inv_mean_R = np.where(mean_R > 1e-15, 1.0 / mean_R, 0.0)
         cond_mat = np.where(sub_R > 1e-15, 1.0 / sub_R, 0.0)
     mean_conductance = np.mean(cond_mat, axis=0)
 
@@ -852,8 +1006,8 @@ def run_kirchhoff_benchmark_for_target(
     residues: list[ResidueRecord],
     net: dict[str, Any],
     betas: list[float] = BETA_SWEEP,
-    orthosteric: set[int] | None = None,
-    allosteric_distal: set[int] | None = None,
+    orthosteric: set[int] | set[tuple[int, str]] | None = None,
+    allosteric_distal: set[int] | set[tuple[int, str]] | None = None,
 ) -> dict[str, Any]:
     """Run bare geometric vs. physicochemical Kirchhoff thermostatistics across beta sweep."""
     w_geo = build_geometric_weights(net["ca_dmat"], cutoff=8.0)
@@ -872,9 +1026,7 @@ def run_kirchhoff_benchmark_for_target(
     geo_sweep: list[dict[str, Any]] = []
     chem_sweep: list[dict[str, Any]] = []
     for beta in betas:
-        g_entry = {
-            k: v for k, v in geo_base.items() if not k.startswith("_")
-        }
+        g_entry = {k: v for k, v in geo_base.items() if not k.startswith("_")}
         g_entry["beta"] = beta
         g_entry["F_free_energy"] = round(-geo_base["log_Z"] / beta, 6)
         if geo_coupling is not None:
@@ -910,7 +1062,7 @@ def run_full_analysis(struct_dir: Path = STRUCT_DIR, output_json: Path | None = 
 
     # 1. Crystallographic B-Factor Analysis across all 7 structures
     b_factor_by_pdb: dict[str, Any] = {}
-    per_chain_z_store: dict[str, dict[str, dict[int, dict[str, float | None]]]] = {}
+    per_chain_z_store: dict[str, dict[str, dict[tuple[int, str], dict[str, float | None]]]] = {}
     for pid in ALL_PDB_IDS:
         b_res = analyze_b_factors_for_structure(pid, parsed_atoms[pid])
         per_chain_z_store[pid] = b_res.pop("_per_chain_z")
@@ -970,6 +1122,10 @@ def run_full_analysis(struct_dir: Path = STRUCT_DIR, output_json: Path | None = 
 
     result = {
         "metadata": {
+            "schema_version": "reference_biochemistry_r1_v1",
+            "dataset_version": DATASET_VERSION,
+            "generated_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "producer_script": "scripts/reference_biochemistry_r1.py",
             "pdb_ids": ALL_PDB_IDS,
             "beta_sweep": BETA_SWEEP,
             "zero_classical_md": True,
@@ -984,8 +1140,116 @@ def run_full_analysis(struct_dir: Path = STRUCT_DIR, output_json: Path | None = 
 
     if output_json is not None:
         output_json.parent.mkdir(parents=True, exist_ok=True)
-        output_json.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        output_json.write_text(
+            json.dumps(result, indent=2, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
     return result
+
+
+def _strip_volatile_metadata(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy of ``payload`` with volatile ``metadata['generated_utc']`` excluded."""
+    stripped = dict(payload)
+    meta = stripped.get("metadata")
+    if isinstance(meta, dict):
+        stripped["metadata"] = {k: v for k, v in meta.items() if k != "generated_utc"}
+    return stripped
+
+
+def _collect_json_diffs(
+    expected: Any,
+    actual: Any,
+    path: str = "$",
+    *,
+    max_diffs: int = 20,
+    float_rel_tol: float = 1e-6,
+    float_abs_tol: float = 1e-9,
+    diffs: list[str] | None = None,
+) -> list[str]:
+    """Collect human-readable structural and numeric differences between two JSON payloads."""
+    if diffs is None:
+        diffs = []
+    if len(diffs) >= max_diffs:
+        return diffs
+
+    if isinstance(expected, bool) != isinstance(actual, bool):
+        diffs.append(
+            f"{path}: type mismatch ({type(expected).__name__} {expected!r} vs {type(actual).__name__} {actual!r})"
+        )
+        return diffs
+
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        for key in sorted(set(expected) | set(actual)):
+            if len(diffs) >= max_diffs:
+                break
+            if key not in expected:
+                diffs.append(f"{path}.{key}: unexpected key in existing JSON ({actual[key]!r})")
+            elif key not in actual:
+                diffs.append(f"{path}.{key}: missing key in existing JSON (expected {expected[key]!r})")
+            else:
+                _collect_json_diffs(
+                    expected[key],
+                    actual[key],
+                    f"{path}.{key}",
+                    max_diffs=max_diffs,
+                    float_rel_tol=float_rel_tol,
+                    float_abs_tol=float_abs_tol,
+                    diffs=diffs,
+                )
+        return diffs
+
+    if isinstance(expected, list) and isinstance(actual, list):
+        if len(expected) != len(actual):
+            diffs.append(f"{path}: length mismatch (computed={len(expected)} vs existing={len(actual)})")
+        for idx, (e_item, a_item) in enumerate(zip(expected, actual)):
+            if len(diffs) >= max_diffs:
+                break
+            _collect_json_diffs(
+                e_item,
+                a_item,
+                f"{path}[{idx}]",
+                max_diffs=max_diffs,
+                float_rel_tol=float_rel_tol,
+                float_abs_tol=float_abs_tol,
+                diffs=diffs,
+            )
+        return diffs
+
+    if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
+        if isinstance(expected, int) and isinstance(actual, int):
+            if expected != actual:
+                diffs.append(f"{path}: value mismatch (computed={expected!r} vs existing={actual!r})")
+        elif not math.isclose(
+            float(expected),
+            float(actual),
+            rel_tol=float_rel_tol,
+            abs_tol=float_abs_tol,
+        ):
+            diffs.append(f"{path}: value mismatch (computed={expected!r} vs existing={actual!r})")
+        return diffs
+
+    if type(expected) is not type(actual) or expected != actual:
+        diffs.append(f"{path}: value mismatch (computed={expected!r} vs existing={actual!r})")
+    return diffs
+
+
+def compare_analysis_payloads(
+    computed: dict[str, Any],
+    existing: dict[str, Any],
+    *,
+    max_diffs: int = 20,
+    float_rel_tol: float = 1e-6,
+    float_abs_tol: float = 1e-9,
+) -> list[str]:
+    """Compare in-memory analysis against an existing JSON payload, ignoring only ``metadata.generated_utc``."""
+    computed_canonical = json.loads(json.dumps(computed, allow_nan=False))
+    return _collect_json_diffs(
+        _strip_volatile_metadata(computed_canonical),
+        _strip_volatile_metadata(existing),
+        max_diffs=max_diffs,
+        float_rel_tol=float_rel_tol,
+        float_abs_tol=float_abs_tol,
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1011,7 +1275,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--check-only",
         action="store_true",
-        help="Run analysis in memory and print summary without writing the output JSON.",
+        help=(
+            "Run analysis in memory without writing; if --output already exists, verify parity "
+            "(ignoring volatile metadata.generated_utc) and exit 1 on mismatch."
+        ),
     )
     return parser
 
@@ -1023,7 +1290,34 @@ def main(argv: list[str] | None = None) -> int:
     if out_path is not None:
         print(f"Saved biochemical analysis to {out_path}")
     else:
-        print("Check-only mode: skipped writing biochemical analysis JSON.")
+        json.dumps(res, allow_nan=False)
+        if args.output.is_file():
+            try:
+                existing = json.loads(args.output.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                print(
+                    f"Check-only mismatch: failed to parse existing JSON {args.output}: {exc}",
+                    file=sys.stderr,
+                )
+                return 1
+            if not isinstance(existing, dict):
+                print(
+                    f"Check-only mismatch: expected JSON object in {args.output}, got {type(existing).__name__}.",
+                    file=sys.stderr,
+                )
+                return 1
+            diffs = compare_analysis_payloads(res, existing)
+            if diffs:
+                print(
+                    f"Check-only mismatch against {args.output} ({len(diffs)} difference(s) shown):",
+                    file=sys.stderr,
+                )
+                for diff in diffs:
+                    print(f"  - {diff}", file=sys.stderr)
+                return 1
+            print(f"Check-only mode: in-memory analysis matches {args.output} (excluding metadata.generated_utc).")
+        else:
+            print("Check-only mode: skipped writing biochemical analysis JSON.")
     for pair_key, comp in res["b_factor_analysis"]["apo_vs_holo_comparisons"].items():
         allo = comp["regions"]["allosteric_distal"]
         bg = comp["regions"]["background"]
@@ -1041,7 +1335,7 @@ def main(argv: list[str] | None = None) -> int:
         c_p = chem_1["coupling_enrichment"]["inv_mean_resistance_enrichment"]["p_two_sided"]
         print(
             f"[Kirchhoff beta=1.0] {label}: geometric AUROC={g_auc} (p={g_p}) vs "
-            f"physicochemical AUROC={c_auc} (p={c_p}) | sum(p_e)={chem_1['burton_pemantle_sum_pe']}/{chem_1['n_nodes']-1}"
+            f"physicochemical AUROC={c_auc} (p={c_p}) | sum(p_e)={chem_1['burton_pemantle_sum_pe']}/{chem_1['n_nodes'] - 1}"
         )
     return 0
 

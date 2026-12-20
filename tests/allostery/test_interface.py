@@ -12,6 +12,10 @@ import pytest
 from pydantic import ValidationError
 
 from allostery import AllostericSolver, SolverMetadata, SolverOutput
+from allostery.interface import (
+    PreMeasurementArtifact,
+    QuantumPreMeasurementAuditable,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -34,20 +38,57 @@ def test_solver_metadata_valid_and_defaults() -> None:
     meta = _make_metadata()
     assert meta.solver_name == "dummy_enm"
     assert meta.paradigm == "classical_physics"
+    assert meta.taxonomy_group == "classical"
     assert meta.track == "A"
+    assert meta.hardware_tier == "classical_cpu_gpu"
     assert meta.version == "0.1.0"
     assert meta.hyperparameters == {"cutoff_A": 10.0}
 
-    meta_minimal = SolverMetadata(
-        solver_name="ctqw_v1",
+    meta_quantum = SolverMetadata(
+        solver_name="ctqw_rin_test",
         family="ctqw",
-        paradigm="quantum_propagator",
+        paradigm="quantum",
+        taxonomy_group="quantum",
         track="B",
         uses_orthosteric_seed=False,
         uses_external_ml=False,
+        quantum_execution_mode="subspace_reference_sim",
+        hardware_tier="5B_Early_FTQC",
+        hardware_provenance={
+            "n_qubits": 8,
+            "n_1q_gates": 500,
+            "n_2q_gates": 2500,
+            "depth_2q": 400,
+            "gate_basis": "rz_sx_cx",
+            "data_loading_2q_gates": 400,
+            "evolution_2q_gates": 2100,
+        },
     )
-    assert meta_minimal.hyperparameters == {}
-    assert meta_minimal.version == "0.1.0"
+    assert meta_quantum.taxonomy_group == "quantum"
+    assert meta_quantum.hyperparameters == {}
+    assert meta_quantum.version == "0.1.0"
+
+    meta_hcmd = SolverMetadata(
+        solver_name="hcmd_test",
+        family="hybrid_cmd",
+        paradigm="hybrid_prior",
+        taxonomy_group="hybrid",
+        hybrid_subtype="H-CMD",
+        track="B",
+        uses_orthosteric_seed=False,
+        uses_custom_graph=True,
+        uses_external_ml=True,
+        training_source="ASD_Release_201909",
+    )
+    assert meta_hcmd.hybrid_subtype == "H-CMD"
+
+    art = PreMeasurementArtifact(
+        artifact_kind="hamiltonian_matrix",
+        unit_keys=["A:1", "A:2"],
+        quadratic_matrix=[[0.0, 1.0], [1.0, 0.0]],
+    )
+    assert art.unit_keys == ["A:1", "A:2"]
+    assert QuantumPreMeasurementAuditable is not None
 
 
 def test_solver_metadata_rejects_invalid_paradigm_or_track() -> None:

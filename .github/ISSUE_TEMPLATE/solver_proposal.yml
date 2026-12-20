@@ -6,48 +6,58 @@ body:
   - type: markdown
     attributes:
       value: |
-        Use this form to propose a new discovery method for `submissions/` or promotion to `src/allostery/`.
+        Propose a new discovery solver for `submissions/`, an exploratory Stage 2+ study under `experiments/research/`, or promotion into `src/allostery/`.
+        See `docs/protocol/evaluation_protocol.md` and `src/evalpipe/contract.py` for full Track A/B/C and 5-Paradigm metadata schemas.
   - type: input
     id: solver_name
     attributes:
-      label: Proposed Solver Name & Target Domain
-      description: Use a permanent scientific name (e.g., `ctqw_propagator` under `submissions/ctqw_propagator/` or a future `src/allostery/quantum/` package).
-      placeholder: "ctqw_propagator (quantum_propagator)"
+      label: Proposed Solver Name & Target Path
+      description: Use a permanent scientific name (e.g., `q_enaqt_thermo` under `submissions/q_enaqt_thermo/` or `src/allostery/quantum/`).
+      placeholder: "q_enaqt_thermo (submissions/q_enaqt_thermo/)"
     validations:
       required: true
   - type: dropdown
     id: track
     attributes:
-      label: Evaluation Track & 4-Paradigm Taxonomy Group
+      label: Track & 5-Paradigm Taxonomy Group
       options:
-        - "Track A (Strict Canonical GraphBundle Parity: uses_custom_graph=False, uses_external_ml=False)"
-        - "Track B-Classical (Custom Graph / 3D Physics Representation: src/allostery/classical/, uses_external_ml=False)"
-        - "Track B-ML (Traditional ML Pocket/Tabular Model: src/allostery/ml/, uses_external_ml=True)"
-        - "Track B-DL (Deep Learning GNN / PLM / 3D-CNN / Foundation Probe: src/allostery/dl/, uses_external_ml=True)"
-        - "Track B-Hybrid (Formal Hybrid Paradigm H-CC / H-CM / H-CD / H-MD: src/allostery/hybrid/)"
-        - "Track A/B/C-Quantum (Quantum Propagator / Coarse-Grained / NISQ-FTQC)"
+        - "Track A — Canonical GraphBundle Parity (classical / pure quantum / zero-ML H-CC or H-CQ)"
+        - "Track B — Pure Classical Physics (src/allostery/classical/)"
+        - "Track B — Pure Traditional ML (src/allostery/ml/, uses_external_ml=True)"
+        - "Track B — Pure Deep Learning (src/allostery/dl/, uses_external_ml=True)"
+        - "Track B — Pure Quantum (src/allostery/quantum/, full-N / custom Hamiltonian)"
+        - "Track B — Hybrid Method (src/allostery/hybrid/, 12-subtype lattice H-CC..H-CMDQ)"
+        - "Track C — Coarsened / Hardware-Realistic Quantum or H-*Q Hybrid (coarsening_regime / finite shots)"
+        - "Track C — Coarsened Classical or Non-Quantum Control (matched coarsening_regime ablation)"
     validations:
       required: true
   - type: textarea
     id: hypothesis
     attributes:
       label: Scientific Hypothesis & Literature Grounding
-      description: State the biophysical mechanism, primary paper(s) (cite keys in `docs/references.bib` if present), and why it should improve on current `tier1_dev` (`n = 25`) ceilings under the active evaluation protocol.
+      description: State the biophysical mechanism, primary paper(s) (cite keys in `docs/references.bib` if present), and why it targets an open gap on `tier1_dev` (`n = 27`) under `evalpipe 0.6.0` / `Protocol v3.5`.
     validations:
       required: true
   - type: textarea
     id: fidelity_plan
     attributes:
-      label: Day-1 Fidelity & Invariance Plan
-      description: How will you verify exact mathematical fidelity, `SE(3)` + permutation invariance (`max |delta| <= 1e-6`), and `R1`/`R2`/`R3` resolution-tier behavior (`r3_policy`)?
+      label: Day-1 Fidelity, Invariance & Leakage Plan
+      description: Briefly describe how you will verify mathematical/upstream fidelity, `SE(3)` + permutation invariance (`--verify-invariance`), and `R1`/`R2`/`R3` behavior (`r3_policy`).
     validations:
       required: true
+  - type: textarea
+    id: ml_quantum_details
+    attributes:
+      label: ML Leakage or Quantum Hardware Details (Optional)
+      description: "Complete only if applicable — ML/DL: training corpus & `L2/L3` + `Strict-L0` leakage audit plan. Quantum / `H-*Q`: `hardware_tier`, `quantum_execution_mode`, `coarsening_regime`, and elementary 2q gate accounting (`opaque_multi_qubit_unitary=False`)."
+    validations:
+      required: false
   - type: checkboxes
     id: compliance
     attributes:
       label: Protocol & Governance Compliance
       options:
-        - label: Development and tuning will occur strictly on `tier1_dev` (`n = 25`), with zero holdout peeking into `tier2_holdout` (`n = 25`) or `tier3_challenge` (`n = 7`).
+        - label: Development and tuning will occur strictly on `tier1_dev` (`n = 27`), `aux_rigid_negatives` (`n = 11`), and `aux_kinase_allostery` (`n = 18`), with zero inspection of `tier2_holdout` (`n = 26`) or `tier3_challenge` (`n = 7`).
           required: true
-        - label: Any external binaries or heavy weights will stay in gitignored `.tools/` or `outputs/`, and unit tests will remain structure-free for `make check-ci`.
+        - label: External binaries and weights will stay in gitignored `.tools/` (native Linux `uv + micromamba`, zero Docker required), and unit tests will remain structure-free using public `evalpipe.testing`.
           required: true

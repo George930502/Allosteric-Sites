@@ -2,18 +2,45 @@
 
 from __future__ import annotations
 
-HARNESS_VERSION: str = "0.5.1"
-__version__: str = HARNESS_VERSION
-
-from evalpipe.contract import (  # noqa: E402
+from evalpipe._version import (
+    DATASET_VERSION,
+    DISTILLED_SCHEMA_VERSION,
+    HARNESS_VERSION,
+    PROTOCOL_VERSION,
+    __version__,
+)
+from evalpipe.connectivity import (
+    compare_connectivity_directories,
+    compare_connectivity_matrices,
+    validate_connectivity_matrix,
+)
+from evalpipe.contract import (
     FAILED_STATUSES,
     AllostericSolver,
+    CoarseningRegime,
     ComparisonReport,
+    DistilledChampionPair,
+    DistilledComparisonEntry,
+    DistilledComparisonReport,
+    DistilledControl2ASummary,
+    DistilledCrossParadigmChampions,
+    DistilledLeakageComparisonReport,
+    DistilledMetricBlock,
+    DistilledParadigmComparisonsReport,
+    DistilledSolverSummary,
+    DistilledSpecificityPanelReport,
+    DistilledSpecificitySolverRow,
+    DistilledZeroLeakageRow,
     EvalTaskInput,
     EvaluationRunReport,
+    HardwareTier,
     HybridSubtype,
+    InvarianceMode,
     LivenessMode,
     PairwiseComparisonResult,
+    PreMeasurementArtifact,
+    QuantumExecutionMode,
+    QuantumPreMeasurementAuditable,
     R3Policy,
     SolverMetadata,
     SolverOutput,
@@ -22,9 +49,14 @@ from evalpipe.contract import (  # noqa: E402
     TargetEvalRecord,
     TargetFailureStatus,
     TaxonomyGroup,
+    distill_comparison_entry,
+    distill_comparison_report,
+    distill_control2a_records,
+    distill_solver_summary,
+    validate_external_predictions_provenance,
 )
-from evalpipe.exporter import evaluate_predictions_file, export_tier_inputs  # noqa: E402
-from evalpipe.hygiene import (  # noqa: E402
+from evalpipe.exporter import evaluate_predictions_file, export_tier_inputs
+from evalpipe.hygiene import (
     AA3_TO_1,
     CleanedStructure,
     GraphBundle,
@@ -45,7 +77,16 @@ from evalpipe.hygiene import (  # noqa: E402
     parse_mmcif_atoms,
     parse_mmcif_header,
 )
-from evalpipe.models import (  # noqa: E402
+from evalpipe.invariance import (
+    align_block_assignments,
+    align_solver_output,
+    make_se3_permuted_bundle,
+    run_se3_permutation_invariance_check,
+    verify_premeasurement_artifact_invariance,
+    verify_stage2_hardware_invariance,
+)
+from evalpipe.manifests import entry_seq_bounds
+from evalpipe.models import (
     BenchmarkArchetype,
     BenchmarkEntry,
     BenchmarkStratum,
@@ -57,10 +98,20 @@ from evalpipe.models import (  # noqa: E402
     TierManifest,
     format_residue_key,
 )
-from evalpipe.runner import evaluate_solver, load_solver  # noqa: E402
-from evalpipe.scaffold import scaffold_solver  # noqa: E402
-from evalpipe.specificity import compute_specificity_summary, evaluate_specificity  # noqa: E402
-from evalpipe.watchdog import (  # noqa: E402
+from evalpipe.runner import evaluate_solver, load_solver
+from evalpipe.scaffold import scaffold_solver
+from evalpipe.specificity import (
+    compute_specificity_summary,
+    compute_studentized_annular_contrast,
+    evaluate_specificity,
+    evaluate_specificity_predictions,
+)
+from evalpipe.testing import (
+    assert_se3_permutation_invariance,
+    assert_solver_contract,
+    build_synthetic_test_structure,
+)
+from evalpipe.watchdog import (
     SolverComputeCeilingError,
     SolverStallError,
     run_monitored_subprocess,
@@ -69,23 +120,44 @@ from evalpipe.watchdog import (  # noqa: E402
 
 __all__ = [
     "AA3_TO_1",
+    "DATASET_VERSION",
+    "DISTILLED_SCHEMA_VERSION",
     "FAILED_STATUSES",
     "HARNESS_VERSION",
+    "PROTOCOL_VERSION",
     "AllostericSolver",
     "BenchmarkArchetype",
     "BenchmarkEntry",
     "BenchmarkStratum",
     "BenchmarkTier",
     "CleanedStructure",
+    "CoarseningRegime",
     "ComparisonReport",
+    "DistilledChampionPair",
+    "DistilledComparisonEntry",
+    "DistilledComparisonReport",
+    "DistilledControl2ASummary",
+    "DistilledCrossParadigmChampions",
+    "DistilledLeakageComparisonReport",
+    "DistilledMetricBlock",
+    "DistilledParadigmComparisonsReport",
+    "DistilledSolverSummary",
+    "DistilledSpecificityPanelReport",
+    "DistilledSpecificitySolverRow",
+    "DistilledZeroLeakageRow",
     "EvalTaskInput",
     "EvaluationRunReport",
     "GraphBundle",
+    "HardwareTier",
     "HybridSubtype",
+    "InvarianceMode",
     "LivenessMode",
     "PairwiseComparisonResult",
+    "PreMeasurementArtifact",
     "ProjectedSite",
     "ProjectionResult",
+    "QuantumExecutionMode",
+    "QuantumPreMeasurementAuditable",
     "R3Policy",
     "ResidueInfo",
     "ResolutionTier",
@@ -100,30 +172,50 @@ __all__ = [
     "TaxonomyGroup",
     "TierManifest",
     "__version__",
+    "align_block_assignments",
     "align_sequences_nw",
+    "align_solver_output",
     "align_to_canonical_sequence",
+    "assert_se3_permutation_invariance",
+    "assert_solver_contract",
     "build_structural_graph",
+    "build_synthetic_test_structure",
     "classify_resolution_tier",
+    "compare_connectivity_directories",
+    "compare_connectivity_matrices",
     "compute_preprocessing_covariates",
     "compute_rsasa",
     "compute_specificity_summary",
+    "compute_studentized_annular_contrast",
     "degrade_structure_to_r2",
     "degrade_structure_to_r3",
+    "distill_comparison_entry",
+    "distill_comparison_report",
+    "distill_control2a_records",
+    "distill_solver_summary",
     "downgrade_structure_to_r2_synthetic",
     "downgrade_structure_to_r3_synthetic",
+    "entry_seq_bounds",
     "evaluate_b_factor_validity",
     "evaluate_predictions_file",
     "evaluate_solver",
     "evaluate_specificity",
+    "evaluate_specificity_predictions",
     "export_tier_inputs",
     "extract_partner_contacts",
     "format_residue_key",
     "load_alphafold_plddt",
     "load_and_clean_structure",
     "load_solver",
+    "make_se3_permuted_bundle",
     "parse_mmcif_atoms",
     "parse_mmcif_header",
     "run_monitored_subprocess",
+    "run_se3_permutation_invariance_check",
     "run_solver_with_watchdog",
     "scaffold_solver",
+    "validate_connectivity_matrix",
+    "validate_external_predictions_provenance",
+    "verify_premeasurement_artifact_invariance",
+    "verify_stage2_hardware_invariance",
 ]

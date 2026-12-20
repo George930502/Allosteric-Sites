@@ -1,9 +1,10 @@
-"""Unit and integration tests for evalpipe.runner orchestration, re-exports, isolation, and holo alignment."""
+"""Unit and integration tests for evalpipe.runner orchestration, exports, isolation, subset evaluation, and holo alignment."""
 
 from __future__ import annotations
 
 import ast
 import inspect
+import json
 import math
 import time
 from collections.abc import Sequence
@@ -16,23 +17,27 @@ import pytest
 import evalpipe
 import evalpipe.runner as runner_mod
 from evalpipe import HARNESS_VERSION
-from evalpipe.contract import AllostericSolver, SolverMetadata, SolverOutput, TargetEvalRecord
+from evalpipe.contract import (
+    AllostericSolver,
+    SolverMetadata,
+    SolverOutput,
+    TargetEvalRecord,
+)
 from evalpipe.hygiene import (
     CleanedStructure,
     GraphBundle,
     build_structural_graph,
     load_and_clean_structure,
 )
-from evalpipe.manifests import load_manifest
+from evalpipe.manifests import compute_sha256, entry_seq_bounds, load_manifest
 from evalpipe.metrics import evaluate_top5_hits
 from evalpipe.models import BenchmarkEntry, ProjectedSite, ResidueInfo, ResolutionTier
 from evalpipe.projection import build_surface_and_distal_mask
 from evalpipe.runner import (
-    _entry_seq_bounds,
     _evaluate_single_target,
     _extract_holo_ligand_in_apo_frame,
+    _load_and_verify_tier_manifest,
     _run_full_mode_nulls,
-    _run_se3_permutation_invariance_check,
     _summarize_records,
     evaluate_solver,
     load_solver,
@@ -59,7 +64,8 @@ def test_evalpipe_ast_isolation_forbids_allostery_and_submissions(repo_paths: di
     assert violations == []
 
 
-def test_backward_compatible_reexports_and_runner_defaults() -> None:
+def test_public_exports_no_obsolete_runner_facade_and_defaults() -> None:
+    """Top-level evalpipe exports full API while runner.py exposes only its clean public surface."""
     assert runner_mod.HARNESS_VERSION == HARNESS_VERSION
     assert evalpipe.HARNESS_VERSION == HARNESS_VERSION
     for name in (
@@ -73,25 +79,49 @@ def test_backward_compatible_reexports_and_runner_defaults() -> None:
         "evaluate_predictions_file",
         "scaffold_solver",
         "run_monitored_subprocess",
+        "compare_connectivity_directories",
+        "run_se3_permutation_invariance_check",
+        "align_solver_output",
+        "align_block_assignments",
+        "entry_seq_bounds",
     ):
         assert hasattr(evalpipe, name), f"Missing top-level export evalpipe.{name}"
 
-    for name in (
+    expected_runner_public = {
+        "HARNESS_VERSION",
+        "MANIFEST_REL_PATHS",
+        "evaluate_solver",
+        "load_solver",
+        "run_se3_permutation_invariance_check",
+        "verify_premeasurement_artifact_invariance",
+        "verify_stage2_hardware_invariance",
+    }
+    assert set(runner_mod.__all__) == expected_runner_public
+    for name in expected_runner_public:
+        assert hasattr(runner_mod, name), f"Missing runner public symbol evalpipe.runner.{name}"
+
+    assert not hasattr(runner_mod, "__getattr__")
+    for deleted_facade_name in (
         "evaluate_specificity",
         "export_tier_inputs",
         "evaluate_predictions_file",
         "scaffold_solver",
         "run_monitored_subprocess",
-        "SolverStallError",
-        "SolverComputeCeilingError",
         "_compute_within_protein_spatial_null_z",
         "_compute_specificity_summary",
+        "_entry_seq_bounds",
+        "_align_solver_output",
+        "_run_se3_permutation_invariance_check",
     ):
-        assert hasattr(runner_mod, name), f"Missing backward-compatible re-export evalpipe.runner.{name}"
+        assert not hasattr(runner_mod, deleted_facade_name), (
+            f"Deleted compat facade symbol still exposed on evalpipe.runner: {deleted_facade_name}"
+        )
 
-    assert inspect.signature(evaluate_solver).parameters["beta"].default == 0.5
-    assert inspect.signature(evaluate_solver).parameters["timeout_sec"].default == 7200.0
-    assert inspect.signature(evaluate_solver).parameters["stall_timeout_sec"].default == 300.0
+    sig = inspect.signature(evaluate_solver)
+    assert sig.parameters["beta"].default == 0.5
+    assert sig.parameters["timeout_sec"].default == 7200.0
+    assert sig.parameters["stall_timeout_sec"].default == 300.0
+    assert sig.parameters["target_ids"].default is None
 
 
 def test_load_solver_module_file_and_errors(tmp_path: Path) -> None:
@@ -126,7 +156,7 @@ def test_holdout_anti_peeking_guard_and_unknown_tier() -> None:
 
 
 def test_declarative_entry_seq_bounds_without_hardcoded_target_ids() -> None:
-    """_entry_seq_bounds reads explicit min_seq/max_seq fields and scope_note annotations for any target_id."""
+    """entry_seq_bounds reads explicit min_seq/max_seq fields and scope_note annotations for any target_id."""
     common: dict[str, Any] = {
         "tier": "tier1_dev",
         "stratum": "preformed",
@@ -146,7 +176,7 @@ def test_declarative_entry_seq_bounds_without_hardcoded_target_ids() -> None:
         n_residues_apo=340,
         **common,
     )
-    assert _entry_seq_bounds(e_explicit) == (10, 350)
+    assert entry_seq_bounds(e_explicit) == (10, 350)
 
     e_scope_range = BenchmarkEntry(
         target_id="ARBITRARY_TARGET_2",
@@ -157,7 +187,7 @@ def test_declarative_entry_seq_bounds_without_hardcoded_target_ids() -> None:
         n_residues_apo=272,
         **common,
     )
-    assert _entry_seq_bounds(e_scope_range) == (242, 513)
+    assert entry_seq_bounds(e_scope_range) == (242, 513)
 
     e_motor = BenchmarkEntry(
         target_id="ARBITRARY_TARGET_3",
@@ -168,7 +198,7 @@ def test_declarative_entry_seq_bounds_without_hardcoded_target_ids() -> None:
         n_residues_apo=775,
         **common,
     )
-    assert _entry_seq_bounds(e_motor) == (1, 780)
+    assert entry_seq_bounds(e_motor) == (1, 780)
 
     e_unbounded = BenchmarkEntry(
         target_id="ARBITRARY_TARGET_4",
@@ -179,7 +209,7 @@ def test_declarative_entry_seq_bounds_without_hardcoded_target_ids() -> None:
         n_residues_apo=200,
         **common,
     )
-    assert _entry_seq_bounds(e_unbounded) == (None, None)
+    assert entry_seq_bounds(e_unbounded) == (None, None)
 
 
 def test_nulls_n1_n2_gated_for_custom_graph_and_sanity_controls(
@@ -242,6 +272,7 @@ def test_nulls_n1_n2_gated_for_custom_graph_and_sanity_controls(
         assert nulls_b[key] == {
             "n_replicates": 0,
             "mean_pr_auc": None,
+            "mean_auroc": None,
             "evaluated": False,
             "not_applicable_reason": "ignores canonical GraphBundle",
         }
@@ -516,15 +547,15 @@ def test_degenerate_constant_zero_ortho_only_and_secondary_masking(
     assert rec_sec.covariates["n_secondary_masked"] == 4
 
 
-def test_invariance_check_cif_stripping_timeout_null_failures_and_all_failed_report(
+def test_null_replicate_failure_accounting_and_all_failed_invariance_report(
     tmp_path: Path,
     make_synthetic_struct_and_graph: Any,
     write_mini_benchmark_workspace: Any,
 ) -> None:
-    """Invariance strips cif_path, enforces timeout, nulls track n_null_failed, and all-failing run emits failed invariance_check."""
-    struct, graph = make_synthetic_struct_and_graph(n=24, radius=16.0, cif_path="/disk/secret_unrotated.cif")
+    """Crashing null replicates record n_null_failed and an all-failing run emits passed=False invariance_check."""
+    struct, graph = make_synthetic_struct_and_graph(n=24, radius=16.0)
     entry = BenchmarkEntry(
-        target_id="SYN_INV",
+        target_id="SYN_CRASH",
         tier="tier1_dev",
         stratum="preformed",
         archetype="compact_globular",
@@ -538,51 +569,12 @@ def test_invariance_check_cif_stripping_timeout_null_failures_and_all_failed_rep
         n_residues_apo=24,
     )
     meta = SolverMetadata(
-        solver_name="probe_solver",
+        solver_name="crash_probe",
         family="test",
         paradigm="classical_physics",
         track="A",
         uses_orthosteric_seed=False,
     )
-
-    seen_paths: list[str] = []
-
-    class _InspectPathSolver:
-        metadata = meta
-
-        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
-            seen_paths.append(st.cif_path)
-            return SolverOutput(
-                target_id=st.pdb_id,
-                residue_keys=[r.key for r in st.residues],
-                residue_scores=[float(np.sum(gr.weight_matrix[i])) for i in range(len(st.residues))],
-                metadata=meta,
-            )
-
-    orig_sc = np.asarray([float(np.sum(graph.weight_matrix[i])) for i in range(24)], dtype=np.float64)
-    chk_ok = _run_se3_permutation_invariance_check(
-        _InspectPathSolver(), struct, graph, entry, orig_sc, seed=42, n_rotations=1, timeout_sec=10.0
-    )
-    assert chk_ok["passed"] is True
-    assert seen_paths == ["<in-memory-transformed>"]
-
-    class _SlowSolver:
-        metadata = meta
-
-        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
-            time.sleep(0.5)
-            return SolverOutput(
-                target_id=st.pdb_id,
-                residue_keys=[r.key for r in st.residues],
-                residue_scores=[float(i) for i in range(len(st.residues))],
-                metadata=meta,
-            )
-
-    chk_to = _run_se3_permutation_invariance_check(
-        _SlowSolver(), struct, graph, entry, orig_sc, seed=42, n_rotations=1, timeout_sec=0.05
-    )
-    assert chk_to["passed"] is False
-    assert "timeout" in str(chk_to["error"]).lower() or "ceiling" in str(chk_to["error"]).lower()
 
     class _CrashSolver:
         metadata = meta
@@ -591,18 +583,25 @@ def test_invariance_check_cif_stripping_timeout_null_failures_and_all_failed_rep
             raise RuntimeError("boom in null replicate")
 
     nulls = _run_full_mode_nulls(
-        struct, graph, entry, [0, 1], [14, 15, 16], [True] * 24, _CrashSolver(), seed=42, n_replicates=3, timeout_sec=5.0
+        struct,
+        graph,
+        entry,
+        [0, 1],
+        [14, 15, 16],
+        [True] * 24,
+        _CrashSolver(),
+        seed=42,
+        n_replicates=3,
+        timeout_sec=5.0,
     )
     assert nulls["N1_maslov_sneppen"]["n_null_failed"] == 3
     assert nulls["N1_maslov_sneppen"]["n_null_ok"] == 0
     assert nulls["N1_maslov_sneppen"]["mean_pr_auc"] is None
     assert nulls["N1_maslov_sneppen"]["evaluated"] is False
 
-    # Regression: when verify_invariance=True and all targets crash, invariance_check MUST be passed=False (not None)
+    # When verify_invariance=True and all targets crash, invariance_check must be passed=False (not None)
     ws, _, _, _ = write_mini_benchmark_workspace(tmp_path)
-    rep_all_fail = evaluate_solver(
-        _CrashSolver(), tier="tier1_dev", mode="fast", verify_invariance=True, base_dir=ws
-    )
+    rep_all_fail = evaluate_solver(_CrashSolver(), tier="tier1_dev", mode="fast", verify_invariance=True, base_dir=ws)
     assert rep_all_fail.n_failed == 1
     assert rep_all_fail.invariance_check is not None
     assert rep_all_fail.invariance_check["passed"] is False
@@ -679,7 +678,10 @@ def test_blind_seed_stripping_and_secondary_mask_chaining(
     rep_sec_only = evaluate_solver(_SecondaryOnlySolver(), tier="tier1_dev", mode="fast", base_dir=ws)
     spec_sec_only = evaluate_specificity(_SecondaryOnlySolver(), base_dir=ws, n_spatial_permutations=5)
     assert rep_sec_only.records[0].status == "failed_degenerate"
-    assert spec_sec_only.positive_records[0].status == "failed_degenerate"
+    # Clean finite zero output outside secondary mask is ok_no_pocket_detected in specificity (not a crash)
+    assert spec_sec_only.positive_records[0].status == "ok_no_pocket_detected"
+    assert spec_sec_only.n_positive_no_pocket == 1
+    assert spec_sec_only.n_positive_failed == 0
 
 
 def test_extract_holo_ligand_asm1_renamed_and_swapped_homodimer_chains(tmp_path: Path) -> None:
@@ -695,7 +697,9 @@ def test_extract_holo_ligand_asm1_renamed_and_swapped_homodimer_chains(tmp_path:
             for i in range(len(aa_seq))
         ]
 
-    def _write_holo(path: Path, chains_dict: dict[str, list[np.ndarray]], lig_pts: list[tuple[str, np.ndarray]]) -> None:
+    def _write_holo(
+        path: Path, chains_dict: dict[str, list[np.ndarray]], lig_pts: list[tuple[str, np.ndarray]]
+    ) -> None:
         lines = [
             "data_HOLO",
             "_entry.id HOLO",
@@ -929,7 +933,7 @@ def test_fixed_full_denominator_on_crashing_and_mismatched_solver() -> None:
             )
 
     rep = evaluate_solver(_FlakySolver(), tier="tier1_dev", mode="fast", seed=42)
-    assert rep.n_targets_total == 25
+    assert rep.n_targets_total == 27
     assert rep.n_failed == 2
     assert rep.records[0].status == "failed_crash"
     assert rep.records[0].pr_auc == 0.0
@@ -958,12 +962,14 @@ def test_tier3_blind_1nkp_handling() -> None:
     assert b.auroc is None
     assert len(b.top5_sites) > 0
     assert b.connectivity_validation is not None
-    assert b.connectivity_validation["axis3"]["anti_proximity_passed"] is False
+    assert b.connectivity_validation["axes_evaluated"] == ["axis1", "axis2"]
+    assert b.connectivity_validation["axis3"] is None
+    assert b.connectivity_validation["axis4"] is None
 
 
 @pytest.mark.requires_structures
 def test_live_tier1_dev_holo_ligand_alignment_and_oracle_dcc(repo_paths: dict[str, Path]) -> None:
-    """All 25 tier1_dev holo ligands align and ground-truth oracle achieves dcc_hit_10a on 25/25."""
+    """All 27 v1.3 tier1_dev holo ligands align and ground-truth oracle achieves dcc_hit_10a on 27/27."""
     root_dir = repo_paths["root"]
     manifest = load_manifest(repo_paths["bench_dir"] / "tier1_dev.json")
     n_aligned = 0
@@ -1008,4 +1014,415 @@ def test_live_tier1_dev_holo_ligand_alignment_and_oracle_dcc(repo_paths: dict[st
         assert hits["dcc_hit_10a"] is True, f"{entry.target_id} oracle failed DCC<=10A"
         if len(entry.apo_chains) >= 2 and len(site_lists) >= 2:
             assert len(ligs) >= 2
-    assert n_aligned == 25
+    assert n_aligned == 27
+
+
+def test_connectivity_matrix_invariance_blind_spot_closed(
+    tmp_path: Path,
+    write_mini_benchmark_workspace: Any,
+) -> None:
+    """SE(3)-invariant 1D scores with permutation-broken connectivity_matrix must fail --verify-invariance."""
+    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path)
+
+    class _BrokenCmatSolver:
+        metadata = SolverMetadata(
+            solver_name="broken_cmat_cheater",
+            family="test",
+            paradigm="classical_physics",
+            taxonomy_group="classical",
+            track="A",
+            uses_orthosteric_seed=False,
+        )
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            n = len(st.residues)
+            # 1D scores are strictly SE(3)+permutation invariant
+            scores = np.sum(gr.weight_matrix, axis=1)
+            # N x N matrix is deliberately broken (depends on raw input index order)
+            idx = np.arange(n, dtype=np.float64)
+            cmat = np.exp(-np.abs(idx[:, None] - idx[None, :]) / 5.0)
+            np.fill_diagonal(cmat, 0.0)
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=[float(x) for x in scores],
+                connectivity_matrix=cmat.tolist(),
+                metadata=self.metadata,
+            )
+
+    rep_bad = evaluate_solver(
+        _BrokenCmatSolver(),
+        tier="tier1_dev",
+        mode="fast",
+        verify_invariance=True,
+        save_connectivity_dir=tmp_path / "saved_conn",
+        base_dir=ws,
+    )
+    assert rep_bad.invariance_check is not None
+    assert rep_bad.invariance_check["passed"] is False
+    assert rep_bad.invariance_check["cmat_checked"] is True
+    assert rep_bad.invariance_check["max_abs_score_drift"] <= 1e-12
+    assert rep_bad.invariance_check["max_abs_cmat_drift"] > 0.1
+    # Fast mode ran Axes 1-2 only and saved .npz connectivity artifact
+    assert rep_bad.records[0].connectivity_validation is not None
+    assert rep_bad.records[0].connectivity_validation["axes_evaluated"] == ["axis1", "axis2"]
+    assert rep_bad.records[0].connectivity_validation["axis3"] is None
+    assert (tmp_path / "saved_conn" / "SYN1_POS.npz").exists()
+
+
+def test_non_overridable_runtime_compute_breakdown_and_synchronized_n1_n2_null_audit(
+    tmp_path: Path,
+    write_mini_benchmark_workspace: Any,
+) -> None:
+    """Harness locks runtime_sec, propagates compute_breakdown, and synchronizes eps_matrix during N1/N2 on Track C."""
+    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path)
+    seen_eps_hashes: set[float] = set()
+
+    class _EpsReadingTrackCSolver:
+        metadata = SolverMetadata(
+            solver_name="eps_track_c",
+            family="test",
+            paradigm="classical_physics",
+            taxonomy_group="classical",
+            track="C",
+            uses_orthosteric_seed=False,
+            uses_custom_graph=False,
+            consumes_canonical_graph=True,
+        )
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            _ = (ortho, seed)
+            time.sleep(0.06)
+            # Reads eps_matrix directly; N1/N2 must rebuild eps_matrix via GraphBundle.with_weights
+            scores = np.sum(np.abs(gr.eps_matrix), axis=1)
+            seen_eps_hashes.add(round(float(np.sum(np.abs(gr.eps_matrix) * np.arange(len(st.residues))[:, None])), 6))
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=[float(x) for x in scores],
+                compute_breakdown={"classical_prep_sec": 0.01, "sim_sec": 0.05},
+                metadata=self.metadata,
+                runtime_sec=0.0001,  # Attempt to spoof runtime_sec -> must be ignored by harness
+            )
+
+    rep = evaluate_solver(
+        _EpsReadingTrackCSolver(),
+        tier="tier1_dev",
+        mode="full",
+        n_null_graph_replicates=3,
+        n_null_seed_replicates=2,
+        base_dir=ws,
+    )
+    assert rep.nulls_mode == "live_full"
+    rec = rep.records[0]
+    assert rec.status == "ok"
+    # Harness elapsed wall clock (~0.06s) strictly overrides solver-spoofed 0.0001s
+    assert rec.runtime_sec >= 0.05
+    assert rec.compute_breakdown == {"classical_prep_sec": 0.01, "sim_sec": 0.05}
+    # Track C with consumes_canonical_graph=True ran N1/N2 with synchronized eps_matrix
+    assert rec.nulls["N1_maslov_sneppen"]["evaluated"] is True
+    assert rec.nulls["N1_maslov_sneppen"]["n_replicates"] == 3
+    assert rec.nulls["N1_maslov_sneppen"]["mean_auroc"] is not None
+    assert rec.nulls["N2_distance_shell_shuffle"]["evaluated"] is True
+    assert len(seen_eps_hashes) >= 2
+    assert "N1_maslov_sneppen" in rep.aggregate_summary["null_audit"]
+
+
+def test_tiny_scale_scores_accepted_and_monomeric_asm_checked_once(
+    tmp_path: Path,
+    write_mini_benchmark_workspace: Any,
+) -> None:
+    """Valid 1e-13-scaled scores are not rejected as degenerate and multiple monomeric _asm entries run one invariance check."""
+    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path)
+
+    class _TinyScaleSolver:
+        metadata = SolverMetadata(
+            solver_name="tiny_scale_1e13",
+            family="test",
+            paradigm="classical_physics",
+            taxonomy_group="classical",
+            track="A",
+            uses_orthosteric_seed=False,
+        )
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            _ = (gr, ortho, seed)
+            sc = [float(r.auth_seq_id) * 1e-13 for r in st.residues]
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=sc,
+                metadata=self.metadata,
+            )
+
+    rep_tiny = evaluate_solver(_TinyScaleSolver(), tier="tier1_dev", mode="fast", base_dir=ws)
+    assert rep_tiny.records[0].status == "ok"
+
+    # Multiple monomeric _asm entries only trigger one invariance check (sets checked_monomer too)
+    ws_asm = tmp_path / "ws_asm"
+    ws_asm, _, _, _ = write_mini_benchmark_workspace(ws_asm)
+    t1_path = ws_asm / "data" / "benchmarks" / "tier1_dev.json"
+    t1_doc = json.loads(t1_path.read_text(encoding="utf-8"))
+    orig_cif = ws_asm / t1_doc["entries"][0]["apo_cif_path"]
+    asm1_rel = "data/structures/pdb_00001syn_asm1.cif"
+    asm2_rel = "data/structures/pdb_00002syn_asm1.cif"
+    (ws_asm / asm1_rel).write_text(orig_cif.read_text(encoding="utf-8"), encoding="utf-8")
+    (ws_asm / asm2_rel).write_text(orig_cif.read_text(encoding="utf-8"), encoding="utf-8")
+    e1 = dict(t1_doc["entries"][0], target_id="ASM_MONO_1", apo_cif_path=asm1_rel)
+    e2 = dict(t1_doc["entries"][0], target_id="ASM_MONO_2", apo_cif_path=asm2_rel)
+    t1_doc["entries"] = [e1, e2]
+    t1_doc["n_entries"] = 2
+    t1_path.write_text(json.dumps(t1_doc), encoding="utf-8")
+
+    hashes_p = ws_asm / "data" / "benchmarks" / "manifest_hashes.json"
+    hashes_doc = json.loads(hashes_p.read_text(encoding="utf-8"))
+    target_map = hashes_doc["files"] if isinstance(hashes_doc, dict) and "files" in hashes_doc else hashes_doc
+    target_map["data/benchmarks/tier1_dev.json"] = compute_sha256(t1_path)
+    hashes_p.write_text(json.dumps(hashes_doc), encoding="utf-8")
+
+    rep_asm = evaluate_solver(
+        _TinyScaleSolver(), tier="tier1_dev", mode="fast", verify_invariance=True, base_dir=ws_asm
+    )
+    assert rep_asm.invariance_check is not None
+    assert rep_asm.invariance_check["targets_checked"] == ["ASM_MONO_1"]
+
+
+def test_load_and_verify_tier_manifest_guards(
+    tmp_path: Path,
+    write_mini_benchmark_workspace: Any,
+) -> None:
+    """_load_and_verify_tier_manifest documents 5/5 OK, rejects omitted tiers, and rejects duplicate JSON keys."""
+    assert "5/5 OK" in (_load_and_verify_tier_manifest.__doc__ or "")
+
+    # Rejects requested tier omitted from manifest_hashes.json
+    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path / "omit_ws")
+    aux_path = ws / "data" / "benchmarks" / "aux_rigid_negatives.json"
+    hashes_path = ws / "data" / "benchmarks" / "manifest_hashes.json"
+    hashes_path.write_text(
+        json.dumps({"files": {"data/benchmarks/aux_rigid_negatives.json": compute_sha256(aux_path)}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="missing from or unverified"):
+        _load_and_verify_tier_manifest(ws, "tier1_dev")
+
+    # Rejects duplicate keys in manifest_hashes.json
+    dup_root = tmp_path / "dup_hashes_ws"
+    bdir = dup_root / "data" / "benchmarks"
+    bdir.mkdir(parents=True)
+    t1 = bdir / "tier1_dev.json"
+    t1.write_text("{}", encoding="utf-8")
+    sha = compute_sha256(t1)
+    (bdir / "manifest_hashes.json").write_text(
+        f'{{"files": {{"data/benchmarks/tier1_dev.json": "bad", "data/benchmarks/tier1_dev.json": "{sha}"}}}}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Duplicate JSON object key"):
+        _load_and_verify_tier_manifest(dup_root, "tier1_dev")
+
+
+def test_save_connectivity_dir_preserves_float64_at_extreme_scales(
+    tmp_path: Path,
+    write_mini_benchmark_workspace: Any,
+) -> None:
+    """save_connectivity_dir preserves full float64 precision at extreme scales (1e100 / 1e-100)."""
+    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path / "f64_ws")
+    for label, scale in (("huge", 1e100), ("tiny", 1e-100)):
+
+        class _ExtremeCmatSolver:
+            _scale = scale
+            metadata = SolverMetadata(
+                solver_name=f"extreme_cmat_{label}",
+                family="test",
+                paradigm="classical_physics",
+                taxonomy_group="classical",
+                track="A",
+                uses_orthosteric_seed=False,
+            )
+
+            def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+                _ = (gr, ortho, seed)
+                m = len(st.residues)
+                cm = np.full((m, m), self._scale, dtype=np.float64)
+                np.fill_diagonal(cm, 0.0)
+                return SolverOutput(
+                    target_id=st.pdb_id,
+                    residue_keys=[r.key for r in st.residues],
+                    residue_scores=[float(r.auth_seq_id) for r in st.residues],
+                    connectivity_matrix=cm.tolist(),
+                    metadata=self.metadata,
+                )
+
+        cdir = tmp_path / f"saved_{label}"
+        evaluate_solver(
+            _ExtremeCmatSolver(),
+            tier="tier1_dev",
+            mode="fast",
+            save_connectivity_dir=cdir,
+            base_dir=ws,
+        )
+        loaded = np.load(cdir / "SYN1_POS.npz")
+        cmat_saved = loaded["cmat"]
+        assert cmat_saved.dtype == np.float64
+        assert np.all(np.isfinite(cmat_saved))
+        assert float(cmat_saved[0, 1]) == pytest.approx(scale, rel=1e-12)
+
+
+def test_evaluate_solver_target_ids_subset_validation_and_provenance(
+    tmp_path: Path,
+    write_mini_benchmark_workspace: Any,
+) -> None:
+    """evaluate_solver(target_ids=...) evaluates only requested targets, preserves full-tier manifest_sha256, runs invariance on subset, and rejects invalid selections upfront."""
+    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path / "subset_ws")
+    t1_path = ws / "data" / "benchmarks" / "tier1_dev.json"
+    t1_doc = json.loads(t1_path.read_text(encoding="utf-8"))
+    base_entry = t1_doc["entries"][0]
+    t1_doc["entries"] = [
+        dict(base_entry, target_id="SYN_A"),
+        dict(base_entry, target_id="SYN_B"),
+        dict(base_entry, target_id="SYN_C"),
+    ]
+    t1_doc["n_entries"] = 3
+    t1_path.write_text(json.dumps(t1_doc), encoding="utf-8")
+
+    expected_sha = compute_sha256(t1_path)
+    hashes_p = ws / "data" / "benchmarks" / "manifest_hashes.json"
+    hashes_doc = json.loads(hashes_p.read_text(encoding="utf-8"))
+    target_map = hashes_doc["files"] if isinstance(hashes_doc, dict) and "files" in hashes_doc else hashes_doc
+    target_map["data/benchmarks/tier1_dev.json"] = expected_sha
+    hashes_p.write_text(json.dumps(hashes_doc), encoding="utf-8")
+
+    class _CountingInvariantSolver:
+        metadata = SolverMetadata(
+            solver_name="subset_spy",
+            family="test",
+            paradigm="classical_physics",
+            taxonomy_group="classical",
+            track="A",
+            uses_orthosteric_seed=False,
+        )
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            _ = (gr, ortho, seed)
+            self.calls += 1
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=[float(r.auth_seq_id) for r in st.residues],
+                metadata=self.metadata,
+            )
+
+    # 1. Valid subset preserves order, full-tier manifest_sha256, and evaluates only selected targets
+    solver_sub = _CountingInvariantSolver()
+    rep_sub = evaluate_solver(
+        solver_sub,
+        tier="tier1_dev",
+        mode="fast",
+        target_ids=["SYN_C", "SYN_A"],
+        base_dir=ws,
+    )
+    assert solver_sub.calls == 2
+    assert rep_sub.n_targets_total == 2
+    assert rep_sub.n_evaluated == 2
+    assert [r.target_id for r in rep_sub.records] == ["SYN_C", "SYN_A"]
+    assert rep_sub.manifest_sha256 == expected_sha
+
+    # 2. Invariance runs cleanly on the requested subset
+    solver_inv = _CountingInvariantSolver()
+    rep_inv = evaluate_solver(
+        solver_inv,
+        tier="tier1_dev",
+        mode="fast",
+        target_ids=["SYN_B"],
+        verify_invariance=True,
+        base_dir=ws,
+    )
+    assert rep_inv.n_targets_total == 1
+    assert rep_inv.manifest_sha256 == expected_sha
+    assert rep_inv.invariance_check is not None
+    assert rep_inv.invariance_check["passed"] is True
+    assert rep_inv.invariance_check["targets_checked"] == ["SYN_B"]
+
+    # 3. Invalid target_ids fail upfront with ValueError BEFORE calling solver.solve(...)
+    invalid_cases: list[tuple[Any, str]] = [
+        ([], "non-empty"),
+        ("SYN_A", "sequence of target ID strings"),
+        (["SYN_A", "SYN_A"], "duplicate"),
+        (["UNKNOWN_TARGET"], "Unknown"),
+        ([""], "non-empty strings"),
+    ]
+    for bad_ids, match_pat in invalid_cases:
+        spy = _CountingInvariantSolver()
+        with pytest.raises(ValueError, match=match_pat):
+            evaluate_solver(spy, tier="tier1_dev", mode="fast", target_ids=bad_ids, base_dir=ws)
+        assert spy.calls == 0
+
+
+def test_evaluate_solver_null_replicate_budget_validation_upfront(
+    tmp_path: Path,
+    write_mini_benchmark_workspace: Any,
+) -> None:
+    """evaluate_solver rejects zero null replicate budgets in full mode and negative/bool budgets in all modes BEFORE calling solver.solve, while fast mode accepts 0."""
+    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path)
+
+    class _CountingSolver:
+        metadata = SolverMetadata(
+            solver_name="null_budget_spy",
+            family="test",
+            paradigm="classical_physics",
+            taxonomy_group="classical",
+            track="A",
+            uses_orthosteric_seed=False,
+        )
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            _ = (gr, ortho, seed)
+            self.calls += 1
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=[r.key for r in st.residues],
+                residue_scores=[float(r.auth_seq_id) for r in st.residues],
+                metadata=self.metadata,
+            )
+
+    # Full mode rejects n_null_graph_replicates=0 and n_null_seed_replicates=0 upfront
+    for full_bad_kw in (
+        {"n_null_graph_replicates": 0},
+        {"n_null_seed_replicates": 0},
+        {"n_null_graph_replicates": 0, "n_null_seed_replicates": 0},
+    ):
+        spy = _CountingSolver()
+        with pytest.raises(ValueError, match=">= 1"):
+            evaluate_solver(spy, tier="tier1_dev", mode="full", base_dir=ws, **full_bad_kw)
+        assert spy.calls == 0
+
+    # Fast mode accepts 0 cleanly
+    spy_fast_ok = _CountingSolver()
+    rep_fast = evaluate_solver(
+        spy_fast_ok,
+        tier="tier1_dev",
+        mode="fast",
+        n_null_graph_replicates=0,
+        n_null_seed_replicates=0,
+        base_dir=ws,
+    )
+    assert rep_fast.n_evaluated == 1
+    assert spy_fast_ok.calls == 1
+
+    # Negative and boolean budgets are rejected upfront in both fast and full modes
+    for mode in ("fast", "full"):
+        for bad_kw in (
+            {"n_null_graph_replicates": -5},
+            {"n_null_graph_replicates": True},
+            {"n_null_seed_replicates": -1},
+            {"n_null_seed_replicates": False},
+        ):
+            spy_bad = _CountingSolver()
+            with pytest.raises(ValueError):
+                evaluate_solver(spy_bad, tier="tier1_dev", mode=mode, base_dir=ws, **bad_kw)  # type: ignore[arg-type]
+            assert spy_bad.calls == 0

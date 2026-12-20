@@ -2,24 +2,32 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
-from allostery._learned_shared import (
+from allostery._ml_runtime import (
     get_model_checkpoint_sha256,
     measure_raw_vs_canonical_se3_drift,
     ml_tool_path,
 )
 from allostery._shared import write_cleaned_pdb
 from allostery.interface import AllostericSolver, SolverOutput
-from allostery.ml import TRADITIONAL_ML_SOLVER_REGISTRY, TRADITIONAL_ML_SOLVERS
+from allostery.ml import (
+    ML_SOLVER_REGISTRY,
+    TRADITIONAL_ML_SOLVER_REGISTRY,
+    TRADITIONAL_ML_SOLVERS,
+    pocket_descriptors,
+)
 from allostery.ml.pocket_descriptors import (
     FPocketDrugScoreSolver,
     FPocketPocketScoreSolver,
     P2RankSolver,
+    _resolve_p2rank_java_home,
     parse_fpocket_drug_scores,
     parse_fpocket_pocket_scores,
     parse_p2rank_residues_csv,
@@ -78,8 +86,11 @@ def test_parse_fpocket_pocket_scores_negative_pls_sentinel(tmp_path: Path) -> No
 
 
 def test_traditional_ml_registry_and_metadata_contracts() -> None:
+    assert TRADITIONAL_ML_SOLVER_REGISTRY is ML_SOLVER_REGISTRY
     assert tuple(TRADITIONAL_ML_SOLVER_REGISTRY) == TRADITIONAL_ML_SOLVERS
-    assert len(TRADITIONAL_ML_SOLVER_REGISTRY) == 3
+    assert len(TRADITIONAL_ML_SOLVER_REGISTRY) >= 1
+    for name in ("fpocket", "fpocket_drug_score", "p2rank"):
+        assert name in TRADITIONAL_ML_SOLVER_REGISTRY
 
     fp_pls = FPocketPocketScoreSolver()
     fp = FPocketDrugScoreSolver()
@@ -97,24 +108,34 @@ def test_traditional_ml_registry_and_metadata_contracts() -> None:
         assert solver.metadata.hyperparameters["canonicalized_for_se3"] is True
 
     assert fp_pls.metadata.solver_name == "fpocket"
-    assert fp_pls.metadata.training_source == "LeGuilloux2009_PLS_LigandPockets"
+    assert fp_pls.metadata.training_source == "FPocket423_5FeatureLinear_LigandPockets"
+    assert fp_pls.metadata.hyperparameters["tool"] == "fpocket 4.2.3"
+    assert "pscoring.c:241-247" in fp_pls.metadata.hyperparameters["upstream_layer_c_note"]
     assert fp_pls.metadata.raw_native_se3_drift == pytest.approx(0.1212)
     assert fp_pls.metadata.raw_native_se3_drift != fp.metadata.raw_native_se3_drift
     assert fp_pls.metadata.hyperparameters["checkpoint_sha256"] == get_model_checkpoint_sha256("fpocket")
     assert fp_pls.metadata.leakage_clean_targets is not None
-    assert len(fp_pls.metadata.leakage_clean_targets) == 11
+    assert len(fp_pls.metadata.leakage_clean_targets) == 12
+    assert "12/27" in fp_pls.metadata.hyperparameters["leakage_audit_note"]
     assert "post-2010" in fp_pls.metadata.hyperparameters["leakage_audit_note"]
 
     assert fp.metadata.solver_name == "fpocket_drug_score"
-    assert fp.metadata.training_source == "Crystal_Holo_DCD_NRDD_GLM"
+    assert fp.metadata.training_source == "Crystal_Holo_DCD_NRDD_3DescriptorLogistic"
+    assert fp.metadata.hyperparameters["tool"] == "fpocket 4.2.3"
+    assert "pscoring.c:271-287" in fp.metadata.hyperparameters["upstream_layer_c_note"]
     assert fp.metadata.raw_native_se3_drift == pytest.approx(0.1294)
     assert fp.metadata.leakage_clean_targets is not None
-    assert len(fp.metadata.leakage_clean_targets) == 11
+    assert len(fp.metadata.leakage_clean_targets) == 12
+    assert "12/27" in fp.metadata.hyperparameters["leakage_audit_note"]
     assert "post-2010" in fp.metadata.hyperparameters["leakage_audit_note"]
 
     assert pr.metadata.solver_name == "p2rank"
     assert pr.metadata.training_source == "Crystal_Holo_CHEN11"
+    assert "bfactor" in pr.metadata.hyperparameters["upstream_layer_c_note"]
     assert pr.metadata.leakage_clean_targets is not None
+    assert len(pr.metadata.leakage_clean_targets) == 25
+    assert "25/27" in pr.metadata.hyperparameters["leakage_audit_note"]
+    assert "18/27" in pr.metadata.hyperparameters["leakage_audit_note"]
 
 
 def test_traditional_ml_solvers_reject_r3(
@@ -163,9 +184,7 @@ def test_parse_fpocket_scores_distinguishes_header_0_and_header_1(
         encoding="utf-8",
     )
 
-    pocket_scores, n_pockets_pls = parse_fpocket_pocket_scores(
-        out_dir, residue_map, len(struct.residues)
-    )
+    pocket_scores, n_pockets_pls = parse_fpocket_pocket_scores(out_dir, residue_map, len(struct.residues))
     assert n_pockets_pls == 2
     assert pocket_scores[0] == pytest.approx(0.99)
     assert pocket_scores[1] == pytest.approx(0.99)
@@ -212,6 +231,56 @@ def test_parse_p2rank_residues_csv(
     bad_csv.write_text("chain, residue_label, score\nA, 10, 0.5\n", encoding="utf-8")
     with pytest.raises(ValueError, match="probability"):
         parse_p2rank_residues_csv(bad_csv, residue_map, len(struct.residues))
+
+
+def test_traditional_ml_preserve_order_and_java_home_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+) -> None:
+    struct, graph = make_synthetic_structure(n_residues=6, chain_id="A")
+    observed_preserve: list[bool] = []
+    orig_write = pocket_descriptors.write_cleaned_pdb
+
+    def spy_write(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        observed_preserve.append(bool(kwargs.get("preserve_order", False)))
+        return orig_write(*args, **kwargs)
+
+    def fake_run_fpocket(pdb_path: Path, **kwargs: Any) -> Path:
+        out_dir = pdb_path.parent / f"{pdb_path.stem}_out"
+        (out_dir / "pockets").mkdir(parents=True, exist_ok=True)
+        return out_dir
+
+    def fake_p2rank_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        pdb_path = Path(cmd[cmd.index("-f") + 1])
+        out_dir = Path(cmd[cmd.index("-o") + 1])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / f"{pdb_path.name}_residues.csv").write_text(
+            "chain, residue_label, residue_name, score, zscore, probability, pocket\nA, 10, ALA, 1.0, 0.5, 0.5, 1\n",
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(pocket_descriptors, "write_cleaned_pdb", spy_write)
+    monkeypatch.setattr(pocket_descriptors, "run_fpocket", fake_run_fpocket)
+    monkeypatch.setattr(subprocess, "run", fake_p2rank_run)
+
+    fake_prank = tmp_path / "prank"
+    fake_prank.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_java_home = tmp_path / "jdk"
+    (fake_java_home / "bin").mkdir(parents=True)
+    (fake_java_home / "bin" / "java").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+    FPocketPocketScoreSolver(canonicalize_se3=False).solve(struct, graph, [])
+    FPocketDrugScoreSolver(canonicalize_se3=False).solve(struct, graph, [])
+    P2RankSolver(prank_bin=fake_prank, java_home=fake_java_home, canonicalize_se3=False).solve(struct, graph, [])
+    P2RankSolver(prank_bin=fake_prank, java_home=fake_java_home, canonicalize_se3=True).solve(struct, graph, [])
+    assert observed_preserve == [True, True, True, False]
+
+    # Native Linux JAVA_HOME fallback when .tools/envs/ml_java is absent
+    monkeypatch.setattr(pocket_descriptors, "ml_tool_path", lambda rel: tmp_path / "missing" / rel)
+    monkeypatch.setenv("JAVA_HOME", str(fake_java_home))
+    assert _resolve_p2rank_java_home() == fake_java_home
 
 
 @pytest.mark.requires_structures

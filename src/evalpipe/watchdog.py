@@ -1,13 +1,14 @@
-"""CPU-progress, wall-clock, and Docker container liveness watchdog for solver execution.
+"""CPU-progress, GPU-simulator, wall-clock, and Docker container liveness watchdog for solver execution.
 
 Provides:
 - ``run_monitored_subprocess``: runs an external command in its own POSIX session with
-  exact per-child ``os.wait4`` CPU accounting, Docker container CPU polling/teardown,
-  and ``liveness_mode`` (``"cpu_progress"`` or ``"wall_clock"``).
+  exact per-child ``os.wait4`` CPU accounting, optional GPU utilization polling
+  (``nvidia-smi``), Docker container CPU polling/teardown, and ``liveness_mode``
+  (``"cpu_progress"``, ``"gpu_simulator"``, or ``"wall_clock"``).
 - ``run_solver_with_watchdog``: invokes ``solver.solve(...)`` under thread-safe
   ``contextvars`` timeout plumbing (no global ``os.environ`` mutation race), cleanly
-  supporting both local CPU-bound solvers (``liveness_mode="cpu_progress"``) and
-  remote QPU / cloud hardware queues (``liveness_mode="wall_clock"``).
+  supporting local CPU solvers (``"cpu_progress"``), GPU / statevector / tensor-network
+  simulators (``"gpu_simulator"``), and remote QPU / cloud hardware queues (``"wall_clock"``).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import os
 import resource
 import selectors
 import shlex
+import shutil
 import signal
 import subprocess
 import threading
@@ -29,12 +31,14 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from evalpipe._validation import validate_finite_float
 from evalpipe.contract import AllostericSolver, LivenessMode, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
 
 DEFAULT_TIMEOUT_SEC: float = 7200.0
 DEFAULT_STALL_TIMEOUT_SEC: float = 300.0
 DEFAULT_WATCHDOG_POLL_SEC: float = 5.0
+_VALID_LIVENESS_MODES: tuple[LivenessMode, ...] = ("cpu_progress", "gpu_simulator", "wall_clock")
 
 _ACTIVE_TIMEOUT_SEC: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "evalpipe_active_timeout_sec", default=None
@@ -177,14 +181,265 @@ def _run_cmd_exact_rusage(
     return rc, text_out, child_cpu
 
 
-def _extract_docker_container_name(args_str: str) -> str | None:
-    """Extract container name from a ``docker run ... --name <cname>`` command line."""
-    if not args_str or ("docker" not in args_str and "podman" not in args_str):
-        return None
-    try:
-        tokens = shlex.split(args_str)
-    except ValueError:
-        tokens = args_str.split()
+_DOCKER_RUN_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "-a",
+        "--attach",
+        "--add-host",
+        "--annotation",
+        "--arch",
+        "--authfile",
+        "--blkio-weight",
+        "--blkio-weight-device",
+        "--cap-add",
+        "--cap-drop",
+        "--cgroup-conf",
+        "--cgroup-parent",
+        "--cgroupns",
+        "--cgroups",
+        "--chrootdirs",
+        "--cidfile",
+        "--conmon-pidfile",
+        "--cpu-period",
+        "--cpu-quota",
+        "--cpu-rt-period",
+        "--cpu-rt-runtime",
+        "-c",
+        "--cpu-shares",
+        "--cpus",
+        "--cpuset-cpus",
+        "--cpuset-mems",
+        "--decryption-key",
+        "--detach-keys",
+        "--device",
+        "--device-cgroup-rule",
+        "--device-read-bps",
+        "--device-read-iops",
+        "--device-write-bps",
+        "--device-write-iops",
+        "--dns",
+        "--dns-opt",
+        "--dns-option",
+        "--dns-search",
+        "--domainname",
+        "--entrypoint",
+        "-e",
+        "--env",
+        "--env-file",
+        "--env-merge",
+        "--expose",
+        "--gidmap",
+        "--gpus",
+        "--group-add",
+        "--group-entry",
+        "--health-cmd",
+        "--health-interval",
+        "--health-log-destination",
+        "--health-max-log-count",
+        "--health-max-log-size",
+        "--health-on-failure",
+        "--health-retries",
+        "--health-start-interval",
+        "--health-start-period",
+        "--health-startup-cmd",
+        "--health-startup-interval",
+        "--health-startup-retries",
+        "--health-startup-success",
+        "--health-startup-timeout",
+        "--health-timeout",
+        "-h",
+        "--hostname",
+        "--hosts-file",
+        "--hostuser",
+        "--image-volume",
+        "--init-ctr",
+        "--init-path",
+        "--ip",
+        "--ip6",
+        "--ipc",
+        "--isolation",
+        "--kernel-memory",
+        "-l",
+        "--label",
+        "--label-file",
+        "--link",
+        "--link-local-ip",
+        "--log-driver",
+        "--log-opt",
+        "--mac-address",
+        "-m",
+        "--memory",
+        "--memory-reservation",
+        "--memory-swap",
+        "--memory-swappiness",
+        "--mount",
+        "--net",
+        "--net-alias",
+        "--network",
+        "--network-alias",
+        "--oom-score-adj",
+        "--os",
+        "--passwd-entry",
+        "--personality",
+        "--pid",
+        "--pidfile",
+        "--pids-limit",
+        "--platform",
+        "--pod",
+        "--pod-id-file",
+        "--preserve-fd",
+        "--preserve-fds",
+        "-p",
+        "--publish",
+        "--pull",
+        "--rdt-class",
+        "--requires",
+        "--restart",
+        "--retry",
+        "--retry-delay",
+        "--rootfs",
+        "--runtime",
+        "--sdnotify",
+        "--sdnotify-conmon",
+        "--seccomp-policy",
+        "--secret",
+        "--security-opt",
+        "--shm-size",
+        "--shm-size-systemd",
+        "--stop-signal",
+        "--stop-timeout",
+        "--storage-opt",
+        "--subgidname",
+        "--subuidname",
+        "--sysctl",
+        "--systemd",
+        "--timeout",
+        "--tmpfs",
+        "--tz",
+        "--uidmap",
+        "--ulimit",
+        "--umask",
+        "--unsetenv",
+        "-u",
+        "--user",
+        "--userns",
+        "--uts",
+        "--variant",
+        "-v",
+        "--volume",
+        "--volume-driver",
+        "--volumes-from",
+        "-w",
+        "--workdir",
+    }
+)
+
+
+_DOCKER_GLOBAL_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "-H",
+        "--host",
+        "-c",
+        "--context",
+        "--config",
+        "-l",
+        "--log-level",
+        "--tlscacert",
+        "--tlscert",
+        "--tlskey",
+        "--tls-details",
+        "--tls-details-file",
+        "--cdi-spec-dir",
+        "--cgroup-manager",
+        "--cni-config-dir",
+        "--conmon",
+        "--connection",
+        "--default-mounts-file",
+        "--events-backend",
+        "--hooks-dir",
+        "--identity",
+        "--imagestore",
+        "--module",
+        "--namespace",
+        "--network-cmd-path",
+        "--network-config-dir",
+        "--root",
+        "--runroot",
+        "--runtime",
+        "--runtime-flag",
+        "--ssh",
+        "--storage-driver",
+        "--storage-opt",
+        "--tmpdir",
+        "--url",
+        "--volumepath",
+    }
+)
+
+
+_DOCKER_GLOBAL_BOOL_SHORT_FLAGS: frozenset[str] = frozenset({"D", "r"})
+
+
+class _ContainerSpec(str):
+    """Container name string carrying its detected runtime executable (``docker`` or ``podman``)."""
+
+    runtime_exe: str
+
+    def __new__(cls, name: str, runtime_exe: str = "docker") -> _ContainerSpec:
+        rt = runtime_exe.lower() if runtime_exe.lower() in ("docker", "podman") else "docker"
+        obj = super().__new__(cls, name)
+        obj.runtime_exe = rt
+        return obj
+
+
+def _normalize_container_entries(
+    container_names: Sequence[str | tuple[str, str]],
+    *,
+    default_runtime: str = "docker",
+) -> list[tuple[str, str]]:
+    """Normalize container specs (``str``, ``_ContainerSpec``, or ``(runtime, name)``) into unique ``(runtime, name)`` pairs."""
+    fallback_rt = default_runtime.lower() if default_runtime.lower() in ("docker", "podman") else "docker"
+    seen: dict[tuple[str, str], None] = {}
+    for item in container_names:
+        if isinstance(item, tuple) and len(item) == 2:
+            rt_raw, cname_raw = item
+            rt = str(rt_raw).strip().lower()
+            rt = rt if rt in ("docker", "podman") else fallback_rt
+            cname = str(cname_raw).strip()
+        elif isinstance(item, str):
+            rt = getattr(item, "runtime_exe", fallback_rt)
+            rt = rt if rt in ("docker", "podman") else fallback_rt
+            cname = str(item).strip()
+        else:
+            continue
+        if cname:
+            seen[(rt, cname)] = None
+    return list(seen.keys())
+
+
+def _record_container_entries(
+    store: dict[tuple[str, str], _ContainerSpec],
+    items: Sequence[str | tuple[str, str]],
+) -> None:
+    """Merge container specs into a runtime-aware deduplication map."""
+    for rt, cname in _normalize_container_entries(items):
+        store[(rt, cname)] = _ContainerSpec(cname, runtime_exe=rt)
+
+
+def _extract_container_runtime_and_name(
+    args_or_argv: str | Sequence[str],
+) -> tuple[str, str] | None:
+    """Extract ``(runtime_exe, container_name)`` from a ``docker``/``podman [container] run ... --name <cname>`` command."""
+    if isinstance(args_or_argv, str):
+        low = args_or_argv.lower()
+        if not low or ("docker" not in low and "podman" not in low):
+            return None
+        try:
+            tokens = shlex.split(args_or_argv)
+        except ValueError:
+            tokens = args_or_argv.split()
+    else:
+        tokens = [str(tok) for tok in args_or_argv]
     if not tokens:
         return None
     exe = os.path.basename(tokens[0]).lower()
@@ -198,7 +453,23 @@ def _extract_docker_container_name(args_str: str) -> str | None:
         if tok == "run":
             run_idx = idx
             break
-        if tok in ("-H", "--host", "--context", "--config", "-l", "--log-level"):
+        if tok == "container":
+            if idx + 1 < len(tokens) and tokens[idx + 1] == "run":
+                run_idx = idx + 1
+                break
+            return None
+        if tok.startswith("-") and "=" in tok:
+            idx += 1
+            continue
+        if tok in _DOCKER_GLOBAL_VALUE_FLAGS:
+            idx += 2
+            continue
+        if (
+            len(tok) > 2
+            and not tok.startswith("--")
+            and f"-{tok[-1]}" in _DOCKER_GLOBAL_VALUE_FLAGS
+            and all(ch in _DOCKER_GLOBAL_BOOL_SHORT_FLAGS for ch in tok[1:-1])
+        ):
             idx += 2
             continue
         if tok.startswith("-"):
@@ -210,34 +481,179 @@ def _extract_docker_container_name(args_str: str) -> str | None:
         return None
 
     j = run_idx + 1
+    found_name: str | None = None
     while j < len(tokens):
         tok = tokens[j]
-        if tok == "--name" and j + 1 < len(tokens):
-            cname = tokens[j + 1].strip()
-            return cname if cname and not cname.startswith("-") else None
+        if tok == "--":
+            break
+        if tok == "--name":
+            if j + 1 < len(tokens):
+                cname = tokens[j + 1].strip()
+                if cname and not cname.startswith("-"):
+                    found_name = cname
+                    j += 2
+                    continue
+                return None
+            return None
         if tok.startswith("--name="):
             cname = tok.split("=", 1)[1].strip()
-            return cname if cname and not cname.startswith("-") else None
+            if cname and not cname.startswith("-"):
+                found_name = cname
+                j += 1
+                continue
+            return None
+        if not tok.startswith("-"):
+            # Reached positional IMAGE token; subsequent tokens belong to the inner container command.
+            break
+        if "=" in tok:
+            j += 1
+            continue
+        if tok in _DOCKER_RUN_VALUE_FLAGS:
+            j += 2
+            continue
+        if (
+            len(tok) > 2
+            and not tok.startswith("--")
+            and f"-{tok[-1]}" in _DOCKER_RUN_VALUE_FLAGS
+            and all(ch in {"d", "i", "t", "P", "q"} for ch in tok[1:-1])
+        ):
+            j += 2
+            continue
         j += 1
-    return None
+    return (exe, found_name) if found_name is not None else None
+
+
+def _extract_docker_container_name(args_str: str) -> str | None:
+    """Extract container name from a ``docker``/``podman [container] run ... --name <cname>`` command line."""
+    parsed = _extract_container_runtime_and_name(args_str)
+    return parsed[1] if parsed is not None else None
 
 
 def _sample_docker_containers_cpu_pct(
-    container_names: Sequence[str],
+    container_names: Sequence[str | tuple[str, str]],
     *,
+    runtime_exe: str = "docker",
     timeout: float = 2.5,
 ) -> tuple[float, float]:
-    """Poll ``docker stats --no-stream`` for container CPU % and return ``(max_cpu_pct, helper_cpu_sec)``."""
-    names = [c for c in dict.fromkeys(container_names) if c]
-    if not names:
+    """Poll ``<runtime> stats --no-stream`` for container CPU % and return ``(max_cpu_pct, helper_cpu_sec)``."""
+    pairs = _normalize_container_entries(container_names, default_runtime=runtime_exe)
+    if not pairs:
         return 0.0, 0.0
+    grouped: dict[str, list[str]] = {}
+    for rt, cname in pairs:
+        grouped.setdefault(rt, []).append(cname)
+    max_pct = 0.0
+    total_helper_cpu = 0.0
+    for rt, names in grouped.items():
+        rc, stdout, helper_cpu = _run_cmd_exact_rusage(
+            [rt, "stats", "--no-stream", "--format", "{{.CPUPerc}}", *names],
+            timeout=timeout,
+        )
+        total_helper_cpu += helper_cpu
+        if rc != 0 or not stdout:
+            continue
+        for line in stdout.splitlines():
+            tok = line.strip().rstrip("%").strip()
+            if not tok:
+                continue
+            try:
+                val = float(tok)
+            except ValueError:
+                continue
+            if math.isfinite(val) and val > max_pct:
+                max_pct = val
+    return max_pct, total_helper_cpu
+
+
+def _sample_gpu_utilization_pct(
+    *,
+    monitored_pids: set[int] | None = None,
+    timeout: float = 2.0,
+) -> tuple[float, float]:
+    """Poll ``nvidia-smi`` for peak GPU compute utilization % scoped strictly to ``monitored_pids``.
+
+    Returns ``(max_gpu_util_pct, helper_cpu_sec)``. Returns ``(-1.0, 0.0)`` when
+    ``nvidia-smi`` is unavailable (e.g., macOS / CPU-only hosts / non-NVIDIA accelerators)
+    so callers can distinguish "no GPU probe available" from "GPU genuinely idle at 0%".
+    When ``monitored_pids`` is supplied on a multi-tenant GPU host, queries
+    ``--query-compute-apps=pid,gpu_uuid`` and ``--query-gpu=uuid,utilization.gpu`` so
+    utilization is aggregated strictly over GPU UUID(s) hosting ``monitored_pids``;
+    fails closed to ``0.0`` if compute-app telemetry fails (``rc_apps != 0``) or no
+    monitored PID holds an active GPU compute context.
+    """
+    if shutil.which("nvidia-smi") is None:
+        return -1.0, 0.0
+    total_helper_cpu = 0.0
+    monitored_gpu_uuids: set[str] | None = None
+    if monitored_pids is not None:
+        if not monitored_pids:
+            return 0.0, 0.0
+        rc_apps, stdout_apps, apps_cpu = _run_cmd_exact_rusage(
+            [
+                "nvidia-smi",
+                "--query-compute-apps=pid,gpu_uuid",
+                "--format=csv,noheader,nounits",
+            ],
+            timeout=timeout,
+        )
+        total_helper_cpu += apps_cpu
+        if rc_apps != 0:
+            # Fail closed: never leak foreign tenant GPU utilization when PID scoping fails.
+            return 0.0, total_helper_cpu
+        monitored_gpu_uuids = set()
+        for line in (stdout_apps or "").splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) < 2:
+                continue
+            pid_tok, uuid_tok = parts[0], parts[1]
+            if pid_tok.isdigit() and int(pid_tok) in monitored_pids and uuid_tok:
+                monitored_gpu_uuids.add(uuid_tok)
+        if not monitored_gpu_uuids:
+            return 0.0, total_helper_cpu
+
+        rc, stdout, helper_cpu = _run_cmd_exact_rusage(
+            [
+                "nvidia-smi",
+                "--query-gpu=uuid,utilization.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+            timeout=timeout,
+        )
+        total_helper_cpu += helper_cpu
+        if rc != 0 or not stdout:
+            return -1.0, total_helper_cpu
+        max_pct = 0.0
+        parsed_any = False
+        for line in stdout.splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) < 2:
+                continue
+            gpu_uuid, util_tok = parts[0], parts[1].rstrip("%").strip()
+            if gpu_uuid not in monitored_gpu_uuids or not util_tok:
+                continue
+            try:
+                val = float(util_tok)
+            except ValueError:
+                continue
+            if math.isfinite(val):
+                parsed_any = True
+                if val > max_pct:
+                    max_pct = val
+        return (max_pct if parsed_any else 0.0), total_helper_cpu
+
     rc, stdout, helper_cpu = _run_cmd_exact_rusage(
-        ["docker", "stats", "--no-stream", "--format", "{{.CPUPerc}}", *names],
+        [
+            "nvidia-smi",
+            "--query-gpu=utilization.gpu",
+            "--format=csv,noheader,nounits",
+        ],
         timeout=timeout,
     )
+    total_helper_cpu += helper_cpu
     if rc != 0 or not stdout:
-        return 0.0, helper_cpu
+        return -1.0, total_helper_cpu
     max_pct = 0.0
+    parsed_any = False
     for line in stdout.splitlines():
         tok = line.strip().rstrip("%").strip()
         if not tok:
@@ -246,22 +662,23 @@ def _sample_docker_containers_cpu_pct(
             val = float(tok)
         except ValueError:
             continue
-        if math.isfinite(val) and val > max_pct:
-            max_pct = val
-    return max_pct, helper_cpu
+        if math.isfinite(val):
+            parsed_any = True
+            if val > max_pct:
+                max_pct = val
+    return (max_pct if parsed_any else -1.0), total_helper_cpu
 
 
 def _reap_docker_containers(
-    container_names: Sequence[str],
+    container_names: Sequence[str | tuple[str, str]],
     *,
+    runtime_exe: str = "docker",
     timeout: float = 5.0,
 ) -> None:
-    """Force-remove orphaned Docker containers cleanly (``docker rm -f``)."""
-    for cname in dict.fromkeys(container_names):
-        if not cname:
-            continue
+    """Force-remove orphaned Docker/Podman containers cleanly (``<runtime> rm -f``)."""
+    for rt, cname in _normalize_container_entries(container_names, default_runtime=runtime_exe):
         with contextlib.suppress(Exception):
-            _run_cmd_exact_rusage(["docker", "rm", "-f", cname], timeout=timeout)
+            _run_cmd_exact_rusage([rt, "rm", "-f", cname], timeout=timeout)
 
 
 def _sample_process_tree_ps(
@@ -308,7 +725,7 @@ def _sample_process_tree_ps(
     visited.add(root_pid)
     selected: list[tuple[int, int]] = []
     docker_containers: list[str] = []
-    seen_cnames: set[str] = set()
+    seen_cnames: set[tuple[str, str]] = set()
     total_cpu = 0.0
 
     def _record_pid(pid_val: int) -> None:
@@ -318,10 +735,10 @@ def _sample_process_tree_ps(
         pgid_v, cpu_v, args_v = info_by_pid[pid_val]
         selected.append((pid_val, pgid_v))
         total_cpu += cpu_v
-        cname = _extract_docker_container_name(args_v)
-        if cname and cname not in seen_cnames:
-            seen_cnames.add(cname)
-            docker_containers.append(cname)
+        parsed = _extract_container_runtime_and_name(args_v)
+        if parsed is not None and parsed not in seen_cnames:
+            seen_cnames.add(parsed)
+            docker_containers.append(_ContainerSpec(parsed[1], runtime_exe=parsed[0]))
 
     if include_root and root_pid not in excluded:
         _record_pid(root_pid)
@@ -370,7 +787,7 @@ def _terminate_process_tree(
     descendants: list[tuple[int, int]],
     own_pgid: int,
     *,
-    docker_containers: Sequence[str] = (),
+    docker_containers: Sequence[str | tuple[str, str]] = (),
     grace_sec: float = 0.5,
 ) -> None:
     """Cleanly SIGTERM then SIGKILL descendant process groups/PIDs and force-remove Docker containers."""
@@ -444,6 +861,16 @@ def get_active_watchdog_limits() -> tuple[float, float, LivenessMode]:
     return ctx_t, ctx_s, ctx_mode
 
 
+def _validate_watchdog_float(
+    val: Any,
+    name: str,
+    *,
+    strict_positive: bool = False,
+) -> float:
+    """Strictly validate a finite real non-bool watchdog duration parameter."""
+    return validate_finite_float(val, name, min_value=0.0, strict_low=strict_positive)
+
+
 def run_monitored_subprocess(
     cmd: Sequence[str] | str,
     *,
@@ -469,16 +896,25 @@ def run_monitored_subprocess(
     orphaned process trees or Docker containers.
     """
     active_t, active_s, active_mode = get_active_watchdog_limits()
-    eff_timeout = active_t if timeout_sec is None else float(timeout_sec)
-    eff_stall = active_s if stall_timeout_sec is None else float(stall_timeout_sec)
+    eff_poll_base = _validate_watchdog_float(poll_interval_sec, "poll_interval_sec", strict_positive=True)
+    eff_timeout = _validate_watchdog_float(
+        active_t if timeout_sec is None else timeout_sec,
+        "timeout_sec",
+        strict_positive=False,
+    )
+    eff_stall = _validate_watchdog_float(
+        active_s if stall_timeout_sec is None else stall_timeout_sec,
+        "stall_timeout_sec",
+        strict_positive=False,
+    )
     eff_mode: LivenessMode = active_mode if liveness_mode is None else liveness_mode
 
-    if eff_mode not in ("cpu_progress", "wall_clock"):
-        raise ValueError(f"Invalid liveness_mode '{eff_mode}'. Expected 'cpu_progress' or 'wall_clock'.")
+    if eff_mode not in _VALID_LIVENESS_MODES:
+        raise ValueError(f"Invalid liveness_mode '{eff_mode}'. Expected one of {_VALID_LIVENESS_MODES}.")
 
     child_env = dict(os.environ) if env is None else dict(env)
-    child_env.setdefault("EVALPIPE_SOLVER_TIMEOUT_SEC", str(eff_timeout))
-    child_env.setdefault("EVALPIPE_STALL_TIMEOUT_SEC", str(eff_stall))
+    child_env["EVALPIPE_SOLVER_TIMEOUT_SEC"] = str(eff_timeout)
+    child_env["EVALPIPE_STALL_TIMEOUT_SEC"] = str(eff_stall)
 
     if capture_output:
         popen_kwargs.setdefault("stdout", subprocess.PIPE)
@@ -495,34 +931,23 @@ def run_monitored_subprocess(
         **popen_kwargs,
     )
     monitor_ceiling = eff_timeout > 0.0 and math.isfinite(eff_timeout)
-    monitor_stall = (
-        eff_mode == "cpu_progress" and eff_stall > 0.0 and math.isfinite(eff_stall)
-    )
-    active_limits = [
-        v
-        for v, enabled in ((eff_timeout, monitor_ceiling), (eff_stall, monitor_stall))
-        if enabled
-    ]
-    step = (
-        min(float(poll_interval_sec), max(0.05, min(active_limits) / 4.0))
-        if active_limits
-        else float(poll_interval_sec)
-    )
+    monitor_stall = eff_mode in ("cpu_progress", "gpu_simulator") and eff_stall > 0.0 and math.isfinite(eff_stall)
+    active_limits = [v for v, enabled in ((eff_timeout, monitor_ceiling), (eff_stall, monitor_stall)) if enabled]
+    step = min(eff_poll_base, max(0.05, min(active_limits) / 4.0)) if active_limits else eff_poll_base
     start_t = time.perf_counter()
     last_progress_t = start_t
     max_cpu = 0.0
     first_comm = True
     stdout_val: Any = None
     stderr_val: Any = None
-    seen_docker_containers: set[str] = set()
-    cmd_str = cmd if isinstance(cmd, str) else " ".join(str(x) for x in cmd)
-    root_cname = _extract_docker_container_name(cmd_str)
-    if root_cname:
-        seen_docker_containers.add(root_cname)
+    seen_docker_containers: dict[tuple[str, str], _ContainerSpec] = {}
+    parsed_root = _extract_container_runtime_and_name(cmd)
+    if parsed_root is not None:
+        _record_container_entries(seen_docker_containers, [parsed_root])
 
     def _kill_pg() -> None:
         if seen_docker_containers:
-            _reap_docker_containers(sorted(seen_docker_containers))
+            _reap_docker_containers([seen_docker_containers[k] for k in sorted(seen_docker_containers)])
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
             os.killpg(proc.pid, signal.SIGTERM)
         try:
@@ -545,14 +970,21 @@ def run_monitored_subprocess(
             except subprocess.TimeoutExpired:
                 now = time.perf_counter()
                 if monitor_stall:
-                    cpu_s, _, docker_cnames, _ = _sample_process_tree_ps(proc.pid, include_root=True)
-                    seen_docker_containers.update(docker_cnames)
-                    docker_cpu_pct, _ = _sample_docker_containers_cpu_pct(sorted(seen_docker_containers))
+                    cpu_s, desc_tree, docker_cnames, _ = _sample_process_tree_ps(proc.pid, include_root=True)
+                    _record_container_entries(seen_docker_containers, docker_cnames)
+                    docker_cpu_pct, _ = _sample_docker_containers_cpu_pct(
+                        [seen_docker_containers[k] for k in sorted(seen_docker_containers)]
+                    )
                     if cpu_s - max_cpu >= 0.005:
                         max_cpu = cpu_s
                         last_progress_t = now
                     elif docker_cpu_pct >= 0.5:
                         last_progress_t = now
+                    elif eff_mode == "gpu_simulator":
+                        monitored = {proc.pid} | {pid for pid, _ in desc_tree}
+                        gpu_pct, _ = _sample_gpu_utilization_pct(monitored_pids=monitored)
+                        if gpu_pct >= 1.0 or gpu_pct < 0.0:
+                            last_progress_t = now
                 if monitor_ceiling and (now - start_t) >= eff_timeout:
                     _kill_pg()
                     raise SolverComputeCeilingError(
@@ -569,12 +1001,15 @@ def run_monitored_subprocess(
         if proc.poll() is None:
             _kill_pg()
         raise
+    finally:
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    pipe.close()
 
     completed = subprocess.CompletedProcess(cmd, int(proc.returncode), stdout_val, stderr_val)
     if check and completed.returncode != 0:
-        raise subprocess.CalledProcessError(
-            completed.returncode, cmd, output=stdout_val, stderr=stderr_val
-        )
+        raise subprocess.CalledProcessError(completed.returncode, cmd, output=stdout_val, stderr=stderr_val)
     return completed
 
 
@@ -590,24 +1025,32 @@ def run_solver_with_watchdog(
     liveness_mode: LivenessMode | None = None,
     poll_interval_sec: float = DEFAULT_WATCHDOG_POLL_SEC,
 ) -> SolverOutput:
-    """Invoke ``solver.solve(...)`` under the liveness & compute-ceiling watchdog (Protocol v3.4).
+    """Invoke ``solver.solve(...)`` under the liveness & compute-ceiling watchdog (Protocol v3.5).
 
     - Propagates timeout, stall, and liveness settings via thread-safe ``contextvars``
       (zero global ``os.environ`` mutation race across concurrent threads).
     - Works identically on the main thread AND off the main thread.
     - In ``liveness_mode="cpu_progress"`` (default): kills on zero cumulative
-      process+descendant CPU progress for ``stall_timeout_sec`` (``SolverStallError``)
-      OR exceeding ``timeout_sec`` (``SolverComputeCeilingError``).
+      process+descendant CPU/Docker progress for ``stall_timeout_sec``
+      (``SolverStallError``) OR exceeding ``timeout_sec`` (``SolverComputeCeilingError``);
+      never polls ``nvidia-smi``.
+    - In ``liveness_mode="gpu_simulator"`` (CUDA / MPS / statevector / tensor-network
+      simulators): polls GPU compute utilization via ``nvidia-smi`` alongside CPU/Docker
+      progress; if no GPU telemetry tool is installed on the host, enforces ``timeout_sec``
+      without falsely killing host-idle accelerator kernels.
     - In ``liveness_mode="wall_clock"`` (remote QPU / cloud hardware queues): skips
       local 0%-CPU stall termination while still enforcing the ``timeout_sec`` ceiling.
     """
+    timeout_sec = _validate_watchdog_float(timeout_sec, "timeout_sec", strict_positive=False)
+    stall_timeout_sec = _validate_watchdog_float(stall_timeout_sec, "stall_timeout_sec", strict_positive=False)
+    poll_interval_sec = _validate_watchdog_float(poll_interval_sec, "poll_interval_sec", strict_positive=True)
     eff_mode: LivenessMode = (
         liveness_mode
         if liveness_mode is not None
         else getattr(getattr(solver, "metadata", None), "liveness_mode", "cpu_progress")
     )
-    if eff_mode not in ("cpu_progress", "wall_clock"):
-        raise ValueError(f"Invalid liveness_mode '{eff_mode}'. Expected 'cpu_progress' or 'wall_clock'.")
+    if eff_mode not in _VALID_LIVENESS_MODES:
+        raise ValueError(f"Invalid liveness_mode '{eff_mode}'. Expected one of {_VALID_LIVENESS_MODES}.")
 
     tok_t = _ACTIVE_TIMEOUT_SEC.set(float(timeout_sec))
     tok_s = _ACTIVE_STALL_TIMEOUT_SEC.set(float(stall_timeout_sec))
@@ -615,9 +1058,7 @@ def run_solver_with_watchdog(
 
     monitor_ceiling = timeout_sec > 0.0 and math.isfinite(timeout_sec)
     monitor_stall = (
-        eff_mode == "cpu_progress"
-        and stall_timeout_sec > 0.0
-        and math.isfinite(stall_timeout_sec)
+        eff_mode in ("cpu_progress", "gpu_simulator") and stall_timeout_sec > 0.0 and math.isfinite(stall_timeout_sec)
     )
     if not monitor_ceiling and not monitor_stall:
         try:
@@ -637,9 +1078,7 @@ def run_solver_with_watchdog(
     baseline_pids = {pid for pid, _ in baseline_desc}
     ru_s_init = resource.getrusage(resource.RUSAGE_SELF)
     ru_c_init = resource.getrusage(resource.RUSAGE_CHILDREN)
-    initial_cpu = float(
-        ru_s_init.ru_utime + ru_s_init.ru_stime + ru_c_init.ru_utime + ru_c_init.ru_stime
-    )
+    initial_cpu = float(ru_s_init.ru_utime + ru_s_init.ru_stime + ru_c_init.ru_utime + ru_c_init.ru_stime)
 
     done_event = threading.Event()
     abort_reason: list[str | None] = [None]
@@ -663,9 +1102,7 @@ def run_solver_with_watchdog(
             use_sigalrm = False
 
     active_limits = [
-        v
-        for v, enabled in ((timeout_sec, monitor_ceiling), (stall_timeout_sec, monitor_stall))
-        if enabled
+        v for v, enabled in ((timeout_sec, monitor_ceiling), (stall_timeout_sec, monitor_stall)) if enabled
     ]
     eff_poll = min(float(poll_interval_sec), max(0.05, min(active_limits) / 4.0))
     start_t = time.perf_counter()
@@ -674,7 +1111,7 @@ def run_solver_with_watchdog(
         max_cpu = initial_cpu
         last_progress_t = start_t
         helper_ovh_acc = 0.0
-        seen_docker_containers: set[str] = set()
+        seen_docker_containers: dict[tuple[str, str], _ContainerSpec] = {}
         wt_t0 = time.thread_time()
         min_cpu_delta = 0.01
         while not done_event.wait(eff_poll):
@@ -682,21 +1119,25 @@ def run_solver_with_watchdog(
             new_desc: list[tuple[int, int]] = []
             if monitor_stall:
                 wt_cpu = max(0.0, time.thread_time() - wt_t0)
-                cpu_now, new_desc, docker_cnames, docker_cpu_pct, helper_delta = (
-                    _sample_cumulative_cpu_and_descendants(
-                        own_pid,
-                        baseline_pids,
-                        watchdog_thread_cpu=wt_cpu,
-                        helper_child_overhead_acc=helper_ovh_acc,
-                    )
+                cpu_now, new_desc, docker_cnames, docker_cpu_pct, helper_delta = _sample_cumulative_cpu_and_descendants(
+                    own_pid,
+                    baseline_pids,
+                    watchdog_thread_cpu=wt_cpu,
+                    helper_child_overhead_acc=helper_ovh_acc,
                 )
                 helper_ovh_acc += helper_delta
-                seen_docker_containers.update(docker_cnames)
+                _record_container_entries(seen_docker_containers, docker_cnames)
                 if cpu_now - max_cpu >= min_cpu_delta:
                     max_cpu = cpu_now
                     last_progress_t = now
                 elif docker_cpu_pct >= 0.5:
                     last_progress_t = now
+                elif eff_mode == "gpu_simulator":
+                    monitored = {own_pid} | {pid for pid, _ in new_desc}
+                    gpu_pct, gpu_helper_cpu = _sample_gpu_utilization_pct(monitored_pids=monitored)
+                    helper_ovh_acc += gpu_helper_cpu
+                    if gpu_pct >= 1.0 or gpu_pct < 0.0:
+                        last_progress_t = now
 
             reason: str | None = None
             msg = ""
@@ -723,11 +1164,11 @@ def run_solver_with_watchdog(
                         include_root=False,
                         exclude_pids=baseline_pids,
                     )
-                    seen_docker_containers.update(rem_cnames_init)
+                    _record_container_entries(seen_docker_containers, rem_cnames_init)
                 _terminate_process_tree(
                     new_desc,
                     own_pgid,
-                    docker_containers=sorted(seen_docker_containers),
+                    docker_containers=[seen_docker_containers[k] for k in sorted(seen_docker_containers)],
                     grace_sec=0.3,
                 )
                 for _attempt in range(20):
@@ -745,12 +1186,12 @@ def run_solver_with_watchdog(
                         include_root=False,
                         exclude_pids=baseline_pids,
                     )
-                    seen_docker_containers.update(rem_cnames)
+                    _record_container_entries(seen_docker_containers, rem_cnames)
                     if rem_new or rem_cnames:
                         _terminate_process_tree(
                             rem_new,
                             own_pgid,
-                            docker_containers=sorted(rem_cnames),
+                            docker_containers=rem_cnames,
                             grace_sec=0.1,
                         )
                 return
@@ -780,6 +1221,3 @@ def run_solver_with_watchdog(
         _ACTIVE_TIMEOUT_SEC.reset(tok_t)
         _ACTIVE_STALL_TIMEOUT_SEC.reset(tok_s)
         _ACTIVE_LIVENESS_MODE.reset(tok_m)
-
-
-_run_solver_with_watchdog = run_solver_with_watchdog

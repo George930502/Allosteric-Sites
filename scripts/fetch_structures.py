@@ -1,4 +1,4 @@
-"""Idempotent benchmark structure fetcher and presence verifier.
+"""Idempotent benchmark structure fetcher, presence verifier, and opt-in orphan pruner.
 
 Checks (and optionally downloads) all required mmCIF and AlphaFold v6 files:
 - All apo/holo structures referenced by ``data/benchmarks/tier*.json`` and ``data/benchmarks/aux_*.json``
@@ -6,7 +6,9 @@ Checks (and optionally downloads) all required mmCIF and AlphaFold v6 files:
 - AlphaFold v6 model ``.cif`` and PAE ``.json`` for Tier 3 challenge UniProts
   (derived directly from the Tier 3 manifest)
 
-Never deletes existing local files. Exits 0 iff all required files are present.
+Deletion of orphaned ``data/benchmarks/structures/*.cif`` files is strictly opt-in
+via ``--prune`` (previewable without deletion via ``--prune --dry-run``); default
+execution never deletes local files. Exits 0 iff all required files are present.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,16 +46,14 @@ class StructureAsset:
 
 
 def collect_required_assets(repo_root: Path = REPO_ROOT) -> list[StructureAsset]:
-    """Build the deduplicated, sorted list of required v1.2 benchmark and reference structure assets."""
+    """Build the deduplicated, sorted list of required v1.3 benchmark and reference structure assets."""
     assets: dict[str, StructureAsset] = {}
 
     benchmarks_dir = repo_root / "data" / "benchmarks"
-    manifest_paths = sorted(
-        list(benchmarks_dir.glob("tier*.json")) + list(benchmarks_dir.glob("aux_*.json"))
-    )
-    if len(manifest_paths) < 4:
+    manifest_paths = sorted(list(benchmarks_dir.glob("tier*.json")) + list(benchmarks_dir.glob("aux_*.json")))
+    if len(manifest_paths) < 5:
         raise FileNotFoundError(
-            f"Expected 4 v1.2 manifests (tier*.json + aux_*.json) in {benchmarks_dir}, found {len(manifest_paths)}"
+            f"Expected 5 v1.3 manifests (tier*.json + aux_*.json) in {benchmarks_dir}, found {len(manifest_paths)}"
         )
 
     alphafold_uniprots: set[str] = set()
@@ -138,6 +139,69 @@ def collect_required_assets(repo_root: Path = REPO_ROOT) -> list[StructureAsset]
     return [assets[key] for key in sorted(assets)]
 
 
+def find_orphaned_structures(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Return sorted orphaned ``*.cif`` files under ``data/benchmarks/structures/``.
+
+    Scans ONLY ``data/benchmarks/structures/*.cif`` and excludes every path
+    referenced by ``collect_required_assets(repo_root)`` (all 5 manifests,
+    offline anchors, and companion asymmetric-unit ``.cif`` files). Never touches
+    locked manifests, ``.gitkeep``, or any directory outside
+    ``data/benchmarks/structures/``.
+    """
+    assets = collect_required_assets(repo_root)
+    struct_dir = repo_root / "data" / "benchmarks" / "structures"
+    if not struct_dir.is_dir():
+        return []
+    required_resolved = {(repo_root / asset.rel_path).resolve() for asset in assets}
+    struct_dir_resolved = struct_dir.resolve()
+    orphans: list[Path] = []
+    for candidate in sorted(struct_dir.glob("*.cif")):
+        if not candidate.is_file() or candidate.is_symlink():
+            continue
+        resolved = candidate.resolve()
+        if resolved.parent != struct_dir_resolved:
+            continue
+        if resolved not in required_resolved:
+            orphans.append(candidate)
+    return orphans
+
+
+def _prune_orphaned_structures(repo_root: Path, *, dry_run: bool) -> int:
+    """Report or delete orphaned ``*.cif`` files inside ``data/benchmarks/structures/``."""
+    orphans = find_orphaned_structures(repo_root)
+    total_bytes = sum(p.stat().st_size for p in orphans)
+    total_mib = total_bytes / (1024.0 * 1024.0)
+
+    if dry_run:
+        if not orphans:
+            print("Prune dry-run: 0 orphaned .cif files (0 bytes / 0.00 MiB reclaimable).")
+            return 0
+        print(
+            f"Prune dry-run: {len(orphans)} orphaned .cif files ({total_bytes} bytes / {total_mib:.2f} MiB reclaimable):"
+        )
+        for orphan in orphans:
+            rel = orphan.relative_to(repo_root)
+            print(f"  - {rel} ({orphan.stat().st_size} bytes)")
+        return len(orphans)
+
+    if not orphans:
+        print("Prune: 0 orphaned .cif files removed (0 bytes / 0.00 MiB reclaimed).")
+        return 0
+
+    removed = 0
+    reclaimed_bytes = 0
+    for orphan in orphans:
+        size = orphan.stat().st_size
+        orphan.unlink()
+        removed += 1
+        reclaimed_bytes += size
+    reclaimed_mib = reclaimed_bytes / (1024.0 * 1024.0)
+    print(
+        f"Prune: removed {removed} orphaned .cif files ({reclaimed_bytes} bytes / {reclaimed_mib:.2f} MiB reclaimed)."
+    )
+    return removed
+
+
 def _is_present(path: Path) -> bool:
     return path.is_file() and path.stat().st_size > 0
 
@@ -152,8 +216,29 @@ def _download_asset(client: httpx.Client, asset: StructureAsset, dest: Path) -> 
     tmp_path.replace(dest)
 
 
-def run(check_only: bool = False, repo_root: Path = REPO_ROOT, timeout_sec: float = 60.0) -> int:
-    """Verify and optionally fetch all required v1.2 benchmark and reference structures."""
+def _is_valid_timeout(timeout_sec: float) -> bool:
+    return (
+        not isinstance(timeout_sec, bool)
+        and isinstance(timeout_sec, (int, float))
+        and math.isfinite(timeout_sec)
+        and timeout_sec > 0.0
+    )
+
+
+def run(
+    check_only: bool = False,
+    repo_root: Path = REPO_ROOT,
+    timeout_sec: float = 60.0,
+    prune: bool = False,
+    dry_run: bool = False,
+) -> int:
+    """Verify, optionally fetch, and optionally prune v1.3 benchmark and reference structures."""
+    if not _is_valid_timeout(timeout_sec):
+        print(
+            f"Error: --timeout must be finite and > 0 (got {timeout_sec!r}).",
+            file=sys.stderr,
+        )
+        return 2
     assets = collect_required_assets(repo_root)
     missing = [asset for asset in assets if not _is_present(repo_root / asset.rel_path)]
 
@@ -164,8 +249,23 @@ def run(check_only: bool = False, repo_root: Path = REPO_ROOT, timeout_sec: floa
             print(f"Missing ({len(missing)}):", file=sys.stderr)
             for asset in missing:
                 print(f"  - {asset.rel_path}", file=sys.stderr)
-            return 1
-        return 0
+        if prune:
+            _prune_orphaned_structures(repo_root, dry_run=dry_run)
+        return 1 if missing else 0
+
+    if dry_run:
+        present_count = len(assets) - len(missing)
+        print(
+            f"Structure dry-run: {present_count}/{len(assets)} required files present "
+            f"({len(missing)} missing; skipped download)."
+        )
+        if missing:
+            print(f"Missing ({len(missing)}):", file=sys.stderr)
+            for asset in missing:
+                print(f"  - {asset.rel_path}", file=sys.stderr)
+        if prune:
+            _prune_orphaned_structures(repo_root, dry_run=True)
+        return 1 if missing else 0
 
     downloaded = 0
     failed: list[tuple[StructureAsset, str]] = []
@@ -187,6 +287,8 @@ def run(check_only: bool = False, repo_root: Path = REPO_ROOT, timeout_sec: floa
         f"Structure sync complete: {present_count}/{len(assets)} present "
         f"({downloaded} downloaded, {len(still_missing)} missing)."
     )
+    if prune:
+        _prune_orphaned_structures(repo_root, dry_run=False)
     if failed or still_missing:
         return 1
     return 0
@@ -195,7 +297,7 @@ def run(check_only: bool = False, repo_root: Path = REPO_ROOT, timeout_sec: floa
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = argparse.ArgumentParser(
-        description="Check or idempotently download all v1.2 benchmark mmCIF and AlphaFold v6 structures."
+        description="Check, idempotently download, or opt-in prune v1.3 benchmark mmCIF and AlphaFold v6 structures."
     )
     parser.add_argument(
         "--check-only",
@@ -208,8 +310,27 @@ def main(argv: list[str] | None = None) -> int:
         default=60.0,
         help="HTTP download timeout in seconds (default: 60).",
     )
+    parser.add_argument(
+        "--prune",
+        action="store_true",
+        help=(
+            "Opt-in deletion of orphaned *.cif files in data/benchmarks/structures/ "
+            "not referenced by any v1.3 manifest or offline anchor."
+        ),
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview actions (including --prune orphaned files and reclaimable bytes) without writing or deleting.",
+    )
     args = parser.parse_args(argv)
-    return run(check_only=args.check_only, timeout_sec=args.timeout)
+    return run(
+        check_only=args.check_only,
+        repo_root=REPO_ROOT,
+        timeout_sec=args.timeout,
+        prune=args.prune,
+        dry_run=args.dry_run,
+    )
 
 
 if __name__ == "__main__":

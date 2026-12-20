@@ -17,20 +17,39 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from evalpipe.models import ResidueInfo, ResolutionTier, format_residue_key
+from evalpipe.stats import _as_real_float_array
 
 BACKBONE_ATOMS: frozenset[str] = frozenset({"N", "CA", "C", "O", "OXT"})
 
 STANDARD_AA: frozenset[str] = frozenset(
     {
-        "ALA", "ARG", "ASN", "ASP", "CYS",
-        "GLN", "GLU", "GLY", "HIS", "ILE",
-        "LEU", "LYS", "MET", "PHE", "PRO",
-        "SER", "THR", "TRP", "TYR", "VAL",
+        "ALA",
+        "ARG",
+        "ASN",
+        "ASP",
+        "CYS",
+        "GLN",
+        "GLU",
+        "GLY",
+        "HIS",
+        "ILE",
+        "LEU",
+        "LYS",
+        "MET",
+        "PHE",
+        "PRO",
+        "SER",
+        "THR",
+        "TRP",
+        "TYR",
+        "VAL",
     }
 )
 
 MODIFIED_AA_MAP: dict[str, str] = {
     "MSE": "MET",
+    "SEC": "CYS",
+    "PYL": "LYS",
     "SEP": "SER",
     "TPO": "THR",
     "PTR": "TYR",
@@ -41,11 +60,31 @@ NUCLEIC_ACID_COMPS: frozenset[str] = frozenset(
 )
 
 AA3_TO_1: dict[str, str] = {
-    "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C",
-    "GLN": "Q", "GLU": "E", "GLY": "G", "HIS": "H", "ILE": "I",
-    "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P",
-    "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
-    "MSE": "M", "SEC": "C", "PYL": "K", "SEP": "S", "TPO": "T",
+    "ALA": "A",
+    "ARG": "R",
+    "ASN": "N",
+    "ASP": "D",
+    "CYS": "C",
+    "GLN": "Q",
+    "GLU": "E",
+    "GLY": "G",
+    "HIS": "H",
+    "ILE": "I",
+    "LEU": "L",
+    "LYS": "K",
+    "MET": "M",
+    "PHE": "F",
+    "PRO": "P",
+    "SER": "S",
+    "THR": "T",
+    "TRP": "W",
+    "TYR": "Y",
+    "VAL": "V",
+    "MSE": "M",
+    "SEC": "C",
+    "PYL": "K",
+    "SEP": "S",
+    "TPO": "T",
     "PTR": "Y",
 }
 
@@ -61,10 +100,26 @@ BONDI_VDW_RADII: dict[str, float] = {
 
 # Tien et al. (2013) theoretical MaxASA (A^2)
 TIEN_MAX_ASA: dict[str, float] = {
-    "ALA": 129.0, "ARG": 274.0, "ASN": 195.0, "ASP": 193.0, "CYS": 167.0,
-    "GLN": 225.0, "GLU": 223.0, "GLY": 104.0, "HIS": 224.0, "ILE": 197.0,
-    "LEU": 201.0, "LYS": 236.0, "MET": 224.0, "PHE": 240.0, "PRO": 159.0,
-    "SER": 155.0, "THR": 172.0, "TRP": 285.0, "TYR": 263.0, "VAL": 174.0,
+    "ALA": 129.0,
+    "ARG": 274.0,
+    "ASN": 195.0,
+    "ASP": 193.0,
+    "CYS": 167.0,
+    "GLN": 225.0,
+    "GLU": 223.0,
+    "GLY": 104.0,
+    "HIS": 224.0,
+    "ILE": 197.0,
+    "LEU": 201.0,
+    "LYS": 236.0,
+    "MET": 224.0,
+    "PHE": 240.0,
+    "PRO": 159.0,
+    "SER": 155.0,
+    "THR": 172.0,
+    "TRP": 285.0,
+    "TYR": 263.0,
+    "VAL": 174.0,
 }
 
 # Chemical definitions for Tier R1 atomistic interaction classification
@@ -151,6 +206,64 @@ class GraphBundle:
     weight_matrix: np.ndarray
     heavy_atom_edge_count: int
     edge_class_counts: dict[str, int]
+
+    def with_weights(
+        self,
+        new_weight_matrix: np.ndarray,
+        *,
+        preserve_backbone: bool = True,
+    ) -> GraphBundle:
+        """Return a new immutable ``GraphBundle`` with rebuilt ``eps_matrix`` and ``noncovalent_mask``.
+
+        Guarantees that physical null perturbations (``N1``/``N2``) update ``weight_matrix``,
+        ``eps_matrix = -ln(w) / beta``, ``noncovalent_mask``, and edge counts consistently
+        so Hamiltonian solvers consuming ``eps_matrix`` or ``noncovalent_mask`` cannot bypass
+        rewired null graphs.
+        """
+        n = int(self.n_residues)
+        w = _as_real_float_array(new_weight_matrix, "new_weight_matrix", reject_bool=True)
+        if w.shape != (n, n):
+            raise ValueError(f"new_weight_matrix shape {w.shape} != {(n, n)}")
+        w = np.nan_to_num(w, nan=0.0, posinf=0.0, neginf=0.0)
+        w = np.maximum(0.5 * w + 0.5 * w.T, 0.0)
+        np.fill_diagonal(w, 0.0)
+
+        bb = np.asarray(self.backbone_mask, dtype=bool).copy() if preserve_backbone else np.zeros((n, n), dtype=bool)
+        np.fill_diagonal(bb, False)
+        active = w > 0.0
+        bb = bb & active
+        nc = active & (~bb)
+
+        eps = np.zeros((n, n), dtype=np.float64)
+        if np.any(active):
+            eps[active] = -np.log(np.maximum(w[active], 1e-300)) / float(self.beta)
+        eps = 0.5 * eps + 0.5 * eps.T
+        np.fill_diagonal(eps, 0.0)
+
+        n_bb = int(np.sum(np.triu(bb, k=1)))
+        n_nc = int(np.sum(np.triu(nc, k=1)))
+        counts = dict(self.edge_class_counts)
+        counts["backbone"] = n_bb
+        if self.resolution_tier == ResolutionTier.R3:
+            counts["ca_exponential"] = n_nc
+        elif self.resolution_tier == ResolutionTier.R2:
+            counts["cg_cbeta"] = n_nc
+        else:
+            counts["total_noncovalent"] = n_nc
+
+        return GraphBundle(
+            resolution_tier=self.resolution_tier,
+            n_residues=n,
+            beta=float(self.beta),
+            backbone_mask=bb,
+            noncovalent_mask=nc,
+            eps_matrix=eps,
+            weight_matrix=w,
+            heavy_atom_edge_count=(
+                0 if self.resolution_tier != ResolutionTier.R1 else min(int(self.heavy_atom_edge_count), n_nc)
+            ),
+            edge_class_counts=counts,
+        )
 
 
 def _strip_cif_quotes(val: str) -> str:
@@ -287,7 +400,9 @@ def _parse_mmcif_header_lines(lines: list[str], fallback_stem: str) -> dict[str,
         pdb_id = pdb_id[8:]
 
     exptl_rows = _read_cif_category(lines, "_exptl.")
-    methods = [r["_exptl.method"] for r in exptl_rows if "_exptl.method" in r and r["_exptl.method"] not in ("", ".", "?")]
+    methods = [
+        r["_exptl.method"] for r in exptl_rows if "_exptl.method" in r and r["_exptl.method"] not in ("", ".", "?")
+    ]
     method = "; ".join(methods) if methods else "UNKNOWN"
 
     refine_rows = _read_cif_category(lines, "_refine.")
@@ -405,6 +520,8 @@ def _parse_mmcif_atoms_lines(lines: list[str]) -> list[dict[str, Any]]:
                     occ = _parse_float_or_none(parts[need["occ"]]) if need["occ"] is not None else 1.0
                     occ_val = 1.0 if occ is None else occ
                     b_val = _parse_float_or_none(parts[need["b"]]) if need["b"] is not None else None
+                    if b_val is not None and b_val < 0.0:
+                        b_val = None
                     ins_raw = _strip_cif_quotes(parts[need["ins"]]) if need["ins"] is not None else ""
                     ins_code = "" if ins_raw in ("", ".", "?") else ins_raw
                     group_pdb = _strip_cif_quotes(parts[need["group"]]).upper() if need["group"] is not None else "ATOM"
@@ -459,13 +576,77 @@ def _fibonacci_sphere_points(n_points: int = 300) -> np.ndarray:
     return np.stack([np.sin(phi) * np.cos(theta), np.sin(phi) * np.sin(theta), np.cos(phi)], axis=-1)
 
 
+def _local_so3_frame(rel_vectors: np.ndarray) -> np.ndarray:
+    """Construct a permutation-invariant, SO(3)-equivariant right-handed 3x3 basis for one atom."""
+    norms = np.linalg.norm(rel_vectors, axis=1)
+    valid = norms > 1e-12
+    if not np.any(valid):
+        return np.eye(3, dtype=np.float64)
+    u = rel_vectors[valid]
+    d = norms[valid]
+    unit_u = u / d[:, None]
+
+    # Permutation-invariant, SO(3)-equivariant radial-moment direction vectors
+    cands = (
+        np.sum(unit_u, axis=0),
+        np.sum(u, axis=0),
+        np.sum(u * d[:, None], axis=0),
+        np.sum(unit_u / d[:, None], axis=0),
+    )
+    e1: np.ndarray | None = None
+    for v in cands:
+        nv = float(np.linalg.norm(v))
+        if nv > 1e-7:
+            e1 = v / nv
+            break
+    if e1 is None:
+        cov = u.T @ u
+        evals, evecs = np.linalg.eigh(cov)
+        if float(evals[-1]) > 1e-12:
+            e1 = evecs[:, -1]
+        else:
+            return np.eye(3, dtype=np.float64)
+
+    e2: np.ndarray | None = None
+    for v in cands:
+        v_perp = v - float(np.dot(v, e1)) * e1
+        nv = float(np.linalg.norm(v_perp))
+        if nv > 1e-7:
+            e2 = v_perp / nv
+            break
+    if e2 is None:
+        for idx_k in np.argsort(d):
+            v_perp = unit_u[idx_k] - float(np.dot(unit_u[idx_k], e1)) * e1
+            nv = float(np.linalg.norm(v_perp))
+            if nv > 1e-7:
+                e2 = v_perp / nv
+                break
+    if e2 is None:
+        ref = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        if abs(float(np.dot(ref, e1))) > 0.9:
+            ref = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        v_perp = ref - float(np.dot(ref, e1)) * e1
+        e2 = v_perp / float(np.linalg.norm(v_perp))
+
+    e3 = np.cross(e1, e2)
+    n3 = float(np.linalg.norm(e3))
+    if n3 <= 1e-12:
+        return np.eye(3, dtype=np.float64)
+    e3 = e3 / n3
+    return np.column_stack((e1, e2, e3))
+
+
 def compute_rsasa(
     comps: list[str],
     heavy_atoms_by_idx: list[list[tuple[str, str, np.ndarray]]],
     n_points: int = 300,
     probe_radius: float = 1.4,
 ) -> np.ndarray:
-    """Vectorized deterministic Shrake-Rupley relative solvent-accessible surface area (Tien et al. 2013 MaxASA)."""
+    """Vectorized SO(3)-invariant Shrake-Rupley relative SASA (Tien et al. 2013 MaxASA).
+
+    Orients the Fibonacci unit sphere in each atom's local neighbor-derived SO(3)-equivariant
+    frame so rigid-body 3D rotations of input structures produce zero quadrature drift.
+    """
     n_res = len(comps)
     if n_res == 0:
         return np.zeros(0, dtype=np.float64)
@@ -513,7 +694,8 @@ def compute_rsasa(
         nbr_coords = coords[close_nbrs]
         nbr_r2 = radii[close_nbrs] ** 2
 
-        test_pts = coords[i] + ri * sphere_pts  # (n_points, 3)
+        local_frame = _local_so3_frame(diff_centers[close_mask])
+        test_pts = coords[i] + ri * (sphere_pts @ local_frame.T)  # (n_points, 3)
         deltas = test_pts[:, None, :] - nbr_coords[None, :, :]
         sq_dists = np.sum(deltas * deltas, axis=2)
         n_exposed = int(np.sum(np.all(sq_dists >= nbr_r2[None, :], axis=1)))
@@ -662,7 +844,11 @@ def align_to_canonical_sequence(
         db_name = ref_entry.get("_struct_ref.db_name", "").upper()
         if not acc or acc in (".", "?"):
             acc = ref_entry.get("_struct_ref.pdbx_db_accession", "")
-        uniprot_id = acc if (acc and acc not in (".", "?") and (db_name in ("", "UNP", "SWS", "TREMBL") or len(acc) >= 6)) else None
+        uniprot_id = (
+            acc
+            if (acc and acc not in (".", "?") and (db_name in ("", "UNP", "SWS", "TREMBL") or len(acc) >= 6))
+            else None
+        )
         auth_beg = _parse_int_or_none(r.get("_struct_ref_seq.pdbx_auth_seq_align_beg"))
         auth_end = _parse_int_or_none(r.get("_struct_ref_seq.pdbx_auth_seq_align_end"))
         db_beg = _parse_int_or_none(r.get("_struct_ref_seq.db_align_beg"))
@@ -751,17 +937,13 @@ def load_alphafold_plddt(
     candidates = sorted(
         af_dir.glob(f"AF-{uniprot_id}-F1-model_v*.cif"),
         key=lambda p: (
-            int(m.group(1))
-            if (m := re.search(r"model_v(\d+)\.cif$", p.name)) is not None
-            else -1,
+            int(m.group(1)) if (m := re.search(r"model_v(\d+)\.cif$", p.name)) is not None else -1,
             p.name,
         ),
         reverse=True,
     )
     if not candidates:
-        raise FileNotFoundError(
-            f"AlphaFold model CIF not found matching AF-{uniprot_id}-F1-model_v*.cif in {af_dir}"
-        )
+        raise FileNotFoundError(f"AlphaFold model CIF not found matching AF-{uniprot_id}-F1-model_v*.cif in {af_dir}")
     cif_path = candidates[0]
     lines = cif_path.read_text(encoding="utf-8", errors="ignore").splitlines()
 
@@ -899,7 +1081,7 @@ def classify_resolution_tier(
     title: str,
     sidechain_heavy_fraction: float,
 ) -> ResolutionTier:
-    """Classify structure into Resolution Tier R1, R2, or R3 (Protocol v3.4).
+    """Classify structure into Resolution Tier R1, R2, or R3 (Protocol v3.5).
 
     Homology models, Cα-only / incomplete side-chain structures (``sc_frac < 0.50``),
     and low-resolution structures (``> 5.0 Å``) are classified as Tier R3.
@@ -1021,14 +1203,21 @@ def load_and_clean_structure_with_atoms(
             grouped[rkey] = entry
 
         xyz = np.asarray(a["xyz"], dtype=np.float64)
-        atom_name = "SD" if (comp == "MSE" and a["atom"] == "SE") else a["atom"]
-        elem = "S" if (comp == "MSE" and a["element"] == "SE") else a["element"]
+        if comp == "MSE" and a["atom"] == "SE":
+            atom_name = "SD"
+        elif comp == "SEC" and a["atom"] == "SE":
+            atom_name = "SG"
+        else:
+            atom_name = a["atom"]
+        elem = "S" if (comp in ("MSE", "SEC") and a["element"] == "SE") else a["element"]
         entry["heavy_atoms"].append((atom_name, elem, xyz))
         if a["atom"] == "CA":
             entry["ca_xyz"] = xyz
             entry["ca_b"] = a["b_factor"]
         elif a["atom"] not in BACKBONE_ATOMS:
             entry["sc_pts"].append(xyz)
+            if atom_name == "CB":
+                entry["cb_xyz"] = xyz
 
     # Filter to residues with CA present
     valid_grouped = {k: v for k, v in grouped.items() if v["ca_xyz"] is not None}
@@ -1055,11 +1244,7 @@ def load_and_clean_structure_with_atoms(
     sc_frac = (non_gly_with_sc / non_gly_total) if non_gly_total > 0 else 1.0
 
     eff_res = header["resolution_A"] if header["resolution_A"] is not None else fallback_resolution_A
-    eff_method = (
-        header["method"]
-        if header["method"] != "UNKNOWN"
-        else (fallback_method or "UNKNOWN")
-    )
+    eff_method = header["method"] if header["method"] != "UNKNOWN" else (fallback_method or "UNKNOWN")
 
     resolution_tier = classify_resolution_tier(eff_res, header["title"], sc_frac)
 
@@ -1080,7 +1265,9 @@ def load_and_clean_structure_with_atoms(
 
     cb_list: list[np.ndarray] = []
     for _, entry in ordered_items:
-        if entry["sc_pts"]:
+        if resolution_tier == ResolutionTier.R2 and entry.get("cb_xyz") is not None and entry["comp"] != "GLY":
+            cb_list.append(entry["cb_xyz"])
+        elif entry["sc_pts"]:
             cb_list.append(np.mean(np.asarray(entry["sc_pts"], dtype=np.float64), axis=0))
         else:
             cb_list.append(entry["ca_xyz"])
@@ -1098,9 +1285,7 @@ def load_and_clean_structure_with_atoms(
     )
 
     comps = [entry["comp"] for _, entry in ordered_items]
-    heavy_atoms_by_idx: list[list[tuple[str, str, np.ndarray]]] = [
-        entry["heavy_atoms"] for _, entry in ordered_items
-    ]
+    heavy_atoms_by_idx: list[list[tuple[str, str, np.ndarray]]] = [entry["heavy_atoms"] for _, entry in ordered_items]
     # Heavy-atom rSASA is physically undefined on Tier R3 (C-alpha-only / low-res EM);
     # zeroing rsasa_array prevents C-alpha-sphere rSASA hallucination and forces
     # burial-safe C-alpha neighbor masking in projection.
@@ -1140,7 +1325,12 @@ def load_and_clean_structure_with_atoms(
         header=header,
     )
     residues = [
-        r.model_copy(update={"uniprot_id": canon_map.get(r.key, (None, None))[0], "canonical_seq_id": canon_map.get(r.key, (None, None))[1]})
+        r.model_copy(
+            update={
+                "uniprot_id": canon_map.get(r.key, (None, None))[0],
+                "canonical_seq_id": canon_map.get(r.key, (None, None))[1],
+            }
+        )
         for r in prelim_residues
     ]
 
@@ -1253,8 +1443,8 @@ def build_structural_graph(
     ca_cutoff_r3: float = 10.0,
 ) -> GraphBundle:
     """Build resolution-tier-guarded structural graph (R1 atomistic, R2 CG-Cbeta, R3 Ca-only)."""
-    if not math.isfinite(beta) or beta <= 0.0:
-        raise ValueError(f"beta must be positive and finite, got {beta}")
+    if isinstance(beta, (bool, np.bool_)) or not math.isfinite(beta) or beta <= 0.0:
+        raise ValueError(f"beta must be positive and finite (non-bool), got {beta!r}")
 
     n = len(structure.residues)
     tier = structure.resolution_tier
@@ -1279,10 +1469,12 @@ def build_structural_graph(
     ca_dmat = structure.ca_dmat
 
     # --- Tier R3: HARD BAN on heavy-atom contacts; Ca distance-exponential graph ---
+    # Stabilizing negative energy convention eps < 0 harmonized across R1, R2, and R3 so
+    # Hamiltonian solvers consuming eps_matrix never experience a silent sign flip on R3.
     if tier == ResolutionTier.R3:
         d0 = 3.8
         noncovalent_mask = (ca_dmat > 0.0) & (ca_dmat <= ca_cutoff_r3) & (~backbone_mask)
-        eps_matrix[noncovalent_mask] = ca_dmat[noncovalent_mask] / d0
+        eps_matrix[noncovalent_mask] = np.clip(-np.exp(-ca_dmat[noncovalent_mask] / d0), -1.0, -0.05)
         eps_matrix[backbone_mask] = -1.5
         np.fill_diagonal(eps_matrix, 0.0)
         active = backbone_mask | noncovalent_mask
@@ -1368,9 +1560,7 @@ def build_structural_graph(
         ring_centroid.append(centroid)
 
     # 1. Baseline Ca connectivity (<= 8.0 A, strictly non-backbone to avoid double-counting)
-    geo_i, geo_j = np.where(
-        np.triu((ca_dmat > 0.0) & (ca_dmat <= ca_cutoff_r1) & (~backbone_mask), k=1)
-    )
+    geo_i, geo_j = np.where(np.triu((ca_dmat > 0.0) & (ca_dmat <= ca_cutoff_r1) & (~backbone_mask), k=1))
     for i_np, j_np in zip(geo_i, geo_j, strict=True):
         i, j = int(i_np), int(j_np)
         d = float(ca_dmat[i, j])
@@ -1472,35 +1662,145 @@ def build_structural_graph(
 
 METAL_ION_COMPS: frozenset[str] = frozenset(
     {
-        "MG", "ZN", "CA", "MN", "FE", "FE2", "CU", "NI", "CO",
-        "CD", "HG", "PB", "PT", "AU", "SR", "BA",
-        "CS", "RB", "LI", "AL", "GA", "MO", "W", "V",
+        "MG",
+        "ZN",
+        "CA",
+        "MN",
+        "FE",
+        "FE2",
+        "CU",
+        "NI",
+        "CO",
+        "CD",
+        "HG",
+        "PB",
+        "PT",
+        "AU",
+        "SR",
+        "BA",
+        "CS",
+        "RB",
+        "LI",
+        "AL",
+        "GA",
+        "MO",
+        "W",
+        "V",
     }
 )
 
 INORGANIC_ION_COMPS: frozenset[str] = METAL_ION_COMPS | frozenset(
     {
-        "NA", "K", "SO4", "PO4", "CL", "BR", "IOD", "F", "NO3", "CO3",
-        "SCN", "AZI", "NH4", "SUL", "CAC", "ARS", "BCT", "POP",
-        "OXY", "CO2", "VO4", "ALF", "BEF", "AF3", "MGF",
+        "NA",
+        "K",
+        "SO4",
+        "PO4",
+        "CL",
+        "BR",
+        "IOD",
+        "F",
+        "NO3",
+        "CO3",
+        "SCN",
+        "AZI",
+        "NH4",
+        "SUL",
+        "CAC",
+        "ARS",
+        "BCT",
+        "POP",
+        "OXY",
+        "CO2",
+        "VO4",
+        "ALF",
+        "BEF",
+        "AF3",
+        "MGF",
     }
 )
 
 COFACTOR_COMPS: frozenset[str] = frozenset(
     {
-        "ATP", "ADP", "AMP", "ANP", "ACP", "AGS", "APC", "AT4",
-        "GTP", "GDP", "GMP", "GNP", "GCP", "GSP", "G2P",
-        "NAD", "NAI", "NAP", "NDP", "NHD", "ADJ", "CNA",
-        "FAD", "FMN", "FADH", "RBF",
-        "SAM", "SAH", "SFG",
-        "PLP", "PMP", "PYR",
-        "HEM", "HEC", "HEA", "HEB", "HDD", "DHE", "F43",
-        "COA", "ACO", "SCA", "MCO", "HMG", "CAA",
-        "UDP", "UTP", "UMP", "U5P", "UPG", "UD1", "UD2",
-        "CTP", "CDP", "CMP", "TTP", "TDP", "TMP", "DTP", "DGT",
-        "TPP", "THM", "B12", "CNC", "PQQ", "MGD", "MOE", "BTN",
-        "THF", "DHF", "FOL", "5M4", "FFO",
-        "GSH", "GSS", "ASC", "UBQ", "MQ7", "UQ1", "UQ2",
+        "ATP",
+        "ADP",
+        "AMP",
+        "ANP",
+        "ACP",
+        "AGS",
+        "APC",
+        "AT4",
+        "GTP",
+        "GDP",
+        "GMP",
+        "GNP",
+        "GCP",
+        "GSP",
+        "G2P",
+        "NAD",
+        "NAI",
+        "NAP",
+        "NDP",
+        "NHD",
+        "ADJ",
+        "CNA",
+        "FAD",
+        "FMN",
+        "FADH",
+        "RBF",
+        "SAM",
+        "SAH",
+        "SFG",
+        "PLP",
+        "PMP",
+        "PYR",
+        "HEM",
+        "HEC",
+        "HEA",
+        "HEB",
+        "HDD",
+        "DHE",
+        "F43",
+        "COA",
+        "ACO",
+        "SCA",
+        "MCO",
+        "HMG",
+        "CAA",
+        "UDP",
+        "UTP",
+        "UMP",
+        "U5P",
+        "UPG",
+        "UD1",
+        "UD2",
+        "CTP",
+        "CDP",
+        "CMP",
+        "TTP",
+        "TDP",
+        "TMP",
+        "DTP",
+        "DGT",
+        "TPP",
+        "THM",
+        "B12",
+        "CNC",
+        "PQQ",
+        "MGD",
+        "MOE",
+        "BTN",
+        "THF",
+        "DHF",
+        "FOL",
+        "5M4",
+        "FFO",
+        "GSH",
+        "GSS",
+        "ASC",
+        "UBQ",
+        "MQ7",
+        "UQ1",
+        "UQ2",
     }
 )
 
@@ -1523,7 +1823,7 @@ def compute_preprocessing_covariates(
     homolog_cluster: str | None = None,
     raw_atoms: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Compute structural preprocessing & confounding covariates for a cleaned apo structure (Protocol v3.4).
+    """Compute structural preprocessing & confounding covariates for a cleaned apo structure (Protocol v3.5).
 
     Detects assembly truncation, stripped metals/cofactors, apo organic cosolvents vs.
     inorganic ions within 4.5 Å of the allosteric pocket, chain breaks and proximity
@@ -1570,7 +1870,9 @@ def compute_preprocessing_covariates(
             elif group == "HETATM" and comp not in WATER_COMPS and comp not in STANDARD_AA:
                 het_atoms.append((comp, np.asarray(a["xyz"], dtype=np.float64)))
 
-        if len(polymer_chains_in_cif) > len(selected_chain_set) or len(polymer_res_on_selected) > len(structure.residues):
+        if len(polymer_chains_in_cif) > len(selected_chain_set) or len(polymer_res_on_selected) > len(
+            structure.residues
+        ):
             assembly_truncated = True
 
         if allo_indices and het_atoms:
@@ -1608,14 +1910,10 @@ def compute_preprocessing_covariates(
 
     break_arr = sorted(break_flank_indices)
     has_chain_break_within_8A_allo = bool(
-        break_arr
-        and allo_indices
-        and float(np.min(structure.ca_dmat[np.ix_(break_arr, allo_indices)])) <= 8.0
+        break_arr and allo_indices and float(np.min(structure.ca_dmat[np.ix_(break_arr, allo_indices)])) <= 8.0
     )
     has_chain_break_within_8A_ortho = bool(
-        break_arr
-        and ortho_indices
-        and float(np.min(structure.ca_dmat[np.ix_(break_arr, ortho_indices)])) <= 8.0
+        break_arr and ortho_indices and float(np.min(structure.ca_dmat[np.ix_(break_arr, ortho_indices)])) <= 8.0
     )
 
     resolved_cluster = homolog_cluster
@@ -1645,7 +1943,7 @@ def compute_preprocessing_covariates(
 
 
 def degrade_structure_to_r3(structure: CleanedStructure) -> CleanedStructure:
-    """Degrade an R1/R2 ``CleanedStructure`` to a synthetic Cα-only Tier R3 structure (Protocol v3.4).
+    """Degrade an R1/R2 ``CleanedStructure`` to a synthetic Cα-only Tier R3 structure (Protocol v3.5).
 
     Strips all non-Cα heavy atoms, zeroes B-factors (``b_factor_valid=False``),
     zeros ``rsasa_array`` so projection relies purely on burial-safe Cα neighbor
@@ -1705,7 +2003,7 @@ def downgrade_structure_to_r3_synthetic(
     *,
     beta: float = 0.5,
 ) -> tuple[CleanedStructure, GraphBundle]:
-    """Downgrade an R1/R2 CleanedStructure to a synthetic Cα-only Tier R3 structure and graph (Protocol v3.4)."""
+    """Downgrade an R1/R2 CleanedStructure to a synthetic Cα-only Tier R3 structure and graph (Protocol v3.5)."""
     r3_struct = degrade_structure_to_r3(structure)
     r3_graph = build_structural_graph(r3_struct, beta=beta)
     return r3_struct, r3_graph
@@ -1715,7 +2013,7 @@ R2_KEPT_ATOMS: frozenset[str] = frozenset({"N", "CA", "C", "O", "CB"})
 
 
 def degrade_structure_to_r2(structure: CleanedStructure) -> CleanedStructure:
-    """Degrade an R1 ``CleanedStructure`` to a coarse-grained backbone + Cβ Tier R2 structure (Protocol v3.4).
+    """Degrade an R1 ``CleanedStructure`` to a coarse-grained backbone + Cβ Tier R2 structure (Protocol v3.5).
 
     Strips all side-chain heavy atoms beyond Cβ while retaining backbone atoms
     (``N``, ``CA``, ``C``, ``O``) and ``CB`` (using ``CA`` for ``GLY`` or when
@@ -1798,7 +2096,7 @@ def downgrade_structure_to_r2_synthetic(
     *,
     beta: float = 0.5,
 ) -> tuple[CleanedStructure, GraphBundle]:
-    """Downgrade an R1 ``CleanedStructure`` to a synthetic backbone+Cβ Tier R2 structure and graph (Protocol v3.4)."""
+    """Downgrade an R1 ``CleanedStructure`` to a synthetic backbone+Cβ Tier R2 structure and graph (Protocol v3.5)."""
     r2_struct = degrade_structure_to_r2(structure)
     r2_graph = build_structural_graph(r2_struct, beta=beta)
     return r2_struct, r2_graph

@@ -1,22 +1,29 @@
-"""Reference Template Solver for the Allosteric-Sites Plug-In Sandbox (evalpipe 0.5.1 / Protocol v3.4).
+"""Reference Template Solver for the Allosteric-Sites Plug-In Sandbox (evalpipe 0.6.0 / Protocol v3.5).
 
 Copy this template (or run ``uv run evalpipe init-solver <name> --track A|B|C``)
 into ``submissions/<your_method>/solver.py`` and implement ``solve()``.
 
-Multi-Track Contract Reminder:
+Multi-Track & 5-Paradigm Contract Reminder:
   - Track A (Strict Representation Parity):
       Uses ONLY the canonical ``GraphBundle`` passed into ``solve()``.
       Must declare ``track="A"``, ``uses_custom_graph=False``,
-      and ``uses_external_ml=False``.
-  - Track B (Custom Representation / ML / Quantum):
+      ``consumes_canonical_graph=True``, and ``uses_external_ml=False``.
+  - Track B (Custom Representation / ML / DL / Quantum):
       May build custom graphs, 3D descriptors, normal modes, quantum
-      Hamiltonians, or ML features from ``CleanedStructure``.
+      Hamiltonians, or ML/DL features from ``CleanedStructure``.
       Must declare ``track="B"`` and set ``uses_custom_graph=True``
-      and/or ``uses_external_ml=True`` accordingly.
-  - Track C (Hybrid / Multi-Modal Priors):
-      Combines complementary paradigms (e.g., classical + ML/DL/quantum).
-      When ``taxonomy_group="hybrid"``, MUST set a valid ``hybrid_subtype``
-      (``"H-CC"``, ``"H-CM"``, ``"H-CD"``, ``"H-MD"``, ``"H-CQ"``, ``"H-MQ"``, ``"H-DQ"``).
+      and/or ``uses_external_ml=True`` (plus non-empty ``training_source``) accordingly.
+  - Track C (Coarse-Graining / Finite-Shot / Hardware-Realism):
+      Evaluates coarsened graphs (``coarsening_regime``, ``coarsening_k_blocks``),
+      finite-shot noise, or hardware-constrained execution (``quantum_execution_mode``,
+      ``hardware_tier``, ``hardware_provenance``). Comparable against Track A when
+      ``uses_custom_graph=False``, ``uses_external_ml=False``, and
+      ``consumes_canonical_graph=True``.
+  - MECE 5-Paradigm ``taxonomy_group``:
+      ``"classical"``, ``"traditional_ml"``, ``"deep_learning"``, ``"quantum"``,
+      ``"hybrid"`` (requires 12-value ``hybrid_subtype``: ``"H-CC"``, ``"H-CM"``,
+      ``"H-CD"``, ``"H-MD"``, ``"H-CQ"``, ``"H-MQ"``, ``"H-DQ"``, ``"H-CMD"``,
+      ``"H-CMQ"``, ``"H-CDQ"``, ``"H-MDQ"``, ``"H-CMDQ"``), or ``"sanity_control"``.
 """
 
 from __future__ import annotations
@@ -43,13 +50,15 @@ class TemplateSolver:
         self.metadata = SolverMetadata(
             solver_name="template_solver",
             family="template_reference",
-            # Valid paradigms: "classical_physics", "ml_dl", "quantum_propagator",
-            # "coarse_grained", "hardware_nisq", "hybrid_prior", "sanity_control".
-            # Valid taxonomy_group values: "classical", "traditional_ml", "deep_learning",
-            # "hybrid" (requires hybrid_subtype="H-CC"|"H-CM"|"H-CD"|"H-MD"|"H-CQ"|"H-MQ"|"H-DQ"),
-            # "quantum_propagator", "coarse_grained", "hardware_nisq", "sanity_control".
-            # For ML/DL/learned-hybrid solvers (uses_external_ml=True), also populate
-            # training_source="..." and leakage_clean_targets=[...].
+            # Valid paradigms: "classical_physics", "ml_dl", "quantum",
+            # "hybrid_prior", "sanity_control".
+            # Valid MECE taxonomy_group values: "classical", "traditional_ml",
+            # "deep_learning", "quantum", "hybrid" (requires 12-value hybrid_subtype),
+            # "sanity_control".
+            # For ML/DL/learned-hybrid solvers (uses_external_ml=True), MUST populate
+            # non-empty training_source="..." and leakage_clean_targets=[...].
+            # For quantum / H-*Q solvers, MUST populate quantum_execution_mode,
+            # hardware_tier, and hardware_provenance.
             paradigm="classical_physics",
             taxonomy_group="classical",
             # Track A locks the canonical GraphBundle (uses_custom_graph=False, uses_external_ml=False).
@@ -57,6 +66,7 @@ class TemplateSolver:
             track="A",
             uses_orthosteric_seed=True,
             uses_custom_graph=False,
+            consumes_canonical_graph=True,
             uses_external_ml=False,
             r3_policy="native_ca",
             hyperparameters={

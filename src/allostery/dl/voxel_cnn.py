@@ -30,12 +30,13 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from allostery._learned_shared import (
+from allostery._ml_runtime import (
     get_leakage_clean_targets,
     get_model_checkpoint_sha256,
     ml_cache_env,
     ml_env_python,
     ml_tool_path,
+    resolve_openbabel_datadir,
 )
 from allostery._shared import (
     canonicalize_se3_structure,
@@ -98,7 +99,12 @@ from pathlib import Path
 import numpy as np
 
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
+os.environ["TF_DETERMINISTIC_OPS"] = "1"
+os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
 import tensorflow as tf  # noqa: E402
+
+if hasattr(tf.config.experimental, "enable_op_determinism"):
+    tf.config.experimental.enable_op_determinism()
 
 cfg = json.loads((Path.cwd() / "config.json").read_text(encoding="utf-8"))
 npz = np.load(Path.cwd() / "grid.npz")
@@ -198,7 +204,11 @@ def _run_voxel_cnn_pipeline(
     with tempfile.TemporaryDirectory(prefix=f"{label}_") as tmpdir_str:
         tmpdir = Path(tmpdir_str)
         pdb_path = tmpdir / "input.pdb"
-        write_cleaned_pdb(work_struct, pdb_path)
+        write_cleaned_pdb(
+            work_struct,
+            pdb_path,
+            preserve_order=not canonicalize_se3,
+        )
 
         (tmpdir / "config.json").write_text(
             json.dumps(
@@ -217,10 +227,14 @@ def _run_voxel_cnn_pipeline(
         effective_timeout = resolve_solver_timeout_sec(timeout_sec)
         feat_script = tmpdir / "_featurize.py"
         feat_script.write_text(_FEATURIZE_WORKER_SCRIPT, encoding="utf-8")
+        feat_extra: dict[str, str] = {}
+        ob_dir = resolve_openbabel_datadir(py_torch.parent.parent)
+        if ob_dir is not None:
+            feat_extra["BABEL_DATADIR"] = str(ob_dir)
         p1 = subprocess.run(
             [str(py_torch), str(feat_script)],
             cwd=tmpdir_str,
-            env=ml_cache_env(),
+            env=ml_cache_env(feat_extra),
             capture_output=True,
             text=True,
             timeout=effective_timeout,
@@ -229,8 +243,7 @@ def _run_voxel_cnn_pipeline(
         )
         if p1.returncode != 0:
             raise RuntimeError(
-                f"{label} featurization failed (rc={p1.returncode}): "
-                f"{(p1.stderr or p1.stdout).strip()[-500:]}"
+                f"{label} featurization failed (rc={p1.returncode}): {(p1.stderr or p1.stdout).strip()[-500:]}"
             )
 
         # Stage 2: Keras HDF5 3D-CNN inference in ml_tf2
@@ -239,7 +252,13 @@ def _run_voxel_cnn_pipeline(
         p2 = subprocess.run(
             [str(py_tf2), str(tf_script)],
             cwd=tmpdir_str,
-            env=ml_cache_env(),
+            env=ml_cache_env(
+                {
+                    "TF_CPP_MIN_LOG_LEVEL": "3",
+                    "TF_DETERMINISTIC_OPS": "1",
+                    "TF_ENABLE_ONEDNN_OPTS": "0",
+                }
+            ),
             capture_output=True,
             text=True,
             timeout=effective_timeout,
@@ -248,8 +267,7 @@ def _run_voxel_cnn_pipeline(
         )
         if p2.returncode != 0:
             raise RuntimeError(
-                f"{label} TF2 inference failed (rc={p2.returncode}): "
-                f"{(p2.stderr or p2.stdout).strip()[-500:]}"
+                f"{label} TF2 inference failed (rc={p2.returncode}): {(p2.stderr or p2.stdout).strip()[-500:]}"
             )
 
         centroid = np.load(tmpdir / "grid.npz")["centroid"]
@@ -283,6 +301,7 @@ class KalasantySolver(AllostericSolver):
             training_source="Crystal_Holo_scPDB2017",
             leakage_clean_targets=get_leakage_clean_targets("kalasanty"),
             r3_policy="unsupported",
+            hardware_tier="classical_cpu_gpu",
             uses_se3_canonicalization=self.canonicalize_se3,
             raw_native_se3_drift=raw_native_se3_drift,
             hyperparameters={
@@ -292,6 +311,14 @@ class KalasantySolver(AllostericSolver):
                 "max_dist_A": VOXEL_MAX_DIST,
                 "grid_resolution_A": VOXEL_GRID_RESOLUTION,
                 "residue_projection_radius_A": VOXEL_RESIDUE_RADIUS_A,
+                "readout_adaptation_note": (
+                    "Projects continuous voxel density (>1e-6) within 4.0 A (max) onto residues "
+                    "for continuous PR-AUC/AUROC ranking vs upstream binary >0.5 segmentation."
+                ),
+                "box_truncation_note": (
+                    "Published 70x70x70 A centroid-centered grid clips peripheral domains on "
+                    "large oligomers (N > 600 aa)."
+                ),
                 "canonicalize_se3": self.canonicalize_se3,
                 "checkpoint_sha256": get_model_checkpoint_sha256("kalasanty"),
                 "R3_ca_compatible": False,
@@ -356,9 +383,10 @@ class PUResNetSolver(AllostericSolver):
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
-            training_source="Crystal_Holo_scPDB_PUResNet_5020",
+            training_source="Crystal_Holo_scPDB2017_PUResNet_5020",
             leakage_clean_targets=get_leakage_clean_targets("puresnet_v1"),
             r3_policy="unsupported",
+            hardware_tier="classical_cpu_gpu",
             uses_se3_canonicalization=self.canonicalize_se3,
             raw_native_se3_drift=raw_native_se3_drift,
             hyperparameters={
@@ -368,6 +396,18 @@ class PUResNetSolver(AllostericSolver):
                 "max_dist_A": VOXEL_MAX_DIST,
                 "grid_resolution_A": VOXEL_GRID_RESOLUTION,
                 "residue_projection_radius_A": VOXEL_RESIDUE_RADIUS_A,
+                "leakage_audit_note": (
+                    "Conservatively audited against full scPDB v2017 superset "
+                    "(PUResNet 5,020-complex cluster-reduced set is a strict subset)."
+                ),
+                "readout_adaptation_note": (
+                    "Projects continuous voxel density (>1e-6) within 4.0 A (max) onto residues "
+                    "for continuous PR-AUC/AUROC ranking vs upstream binary >0.5 segmentation."
+                ),
+                "box_truncation_note": (
+                    "Published 70x70x70 A centroid-centered grid clips peripheral domains on "
+                    "large oligomers (N > 600 aa)."
+                ),
                 "canonicalize_se3": self.canonicalize_se3,
                 "checkpoint_sha256": get_model_checkpoint_sha256("puresnet_v1"),
                 "R3_ca_compatible": False,

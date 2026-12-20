@@ -28,42 +28,257 @@ from evalpipe.models import BenchmarkEntry, TierManifest, format_residue_key
 RES_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+:-?\d+[A-Za-z]?$")
 
 SOLVENT_AND_BUFFERS = {
-    "HOH", "DOD", "WAT", "SO4", "PO4", "ACT", "GOL", "EDO", "PEG", "PGE",
-    "1PE", "2PE", "P6G", "PG4", "P4G", "MPD", "DMS", "MES", "EPE", "TRS",
-    "CIT", "TAR", "SRT", "FMT", "ACY", "BME", "DTT", "DTD", "DTV", "IMD",
-    "NO3", "CO3", "SCN", "AZI", "CL", "NA", "K", "MG", "CA", "ZN", "MN",
-    "FE", "FE2", "CU", "NI", "CO", "BR", "IOD", "F", "CS", "RB", "SR",
-    "BA", "CD", "HG", "PB", "PT", "AU", "NH4", "SUL", "UNX", "UNL", "IPA",
-    "EOH", "MOH", "ACE", "NME", "TLA", "MLI", "FLC", "SIN", "SUC", "TRE",
-    "BCT", "CAC", "ARS", "HED", "PE4", "PE8", "P33", "7PE", "C8E", "OGA",
-    "TAM", "BIS", "HEP", "MOPS", "PG0", "AE3", "BU2", "QXB", "PRO", "NHE",
-    "BTB", "B3P", "POP", "ACN", "MTN", "MBR", "EMC", "MLT", "MSE", "SEP", "TPO", "PTR",
-    "CSO", "KCX", "LLP", "M3L", "MLY", "OXY", "CO2",
+    "HOH",
+    "DOD",
+    "WAT",
+    "SO4",
+    "PO4",
+    "ACT",
+    "GOL",
+    "EDO",
+    "PEG",
+    "PGE",
+    "1PE",
+    "2PE",
+    "P6G",
+    "PG4",
+    "P4G",
+    "MPD",
+    "DMS",
+    "MES",
+    "EPE",
+    "TRS",
+    "CIT",
+    "TAR",
+    "SRT",
+    "FMT",
+    "ACY",
+    "BME",
+    "DTT",
+    "DTD",
+    "DTV",
+    "IMD",
+    "NO3",
+    "CO3",
+    "SCN",
+    "AZI",
+    "CL",
+    "NA",
+    "K",
+    "MG",
+    "CA",
+    "ZN",
+    "MN",
+    "FE",
+    "FE2",
+    "CU",
+    "NI",
+    "CO",
+    "BR",
+    "IOD",
+    "F",
+    "CS",
+    "RB",
+    "SR",
+    "BA",
+    "CD",
+    "HG",
+    "PB",
+    "PT",
+    "AU",
+    "NH4",
+    "SUL",
+    "UNX",
+    "UNL",
+    "IPA",
+    "EOH",
+    "MOH",
+    "ACE",
+    "NME",
+    "TLA",
+    "MLI",
+    "FLC",
+    "SIN",
+    "SUC",
+    "TRE",
+    "BCT",
+    "CAC",
+    "ARS",
+    "HED",
+    "PE4",
+    "PE8",
+    "P33",
+    "7PE",
+    "C8E",
+    "OGA",
+    "TAM",
+    "BIS",
+    "HEP",
+    "MOPS",
+    "PG0",
+    "AE3",
+    "BU2",
+    "QXB",
+    "PRO",
+    "NHE",
+    "BTB",
+    "B3P",
+    "POP",
+    "ACN",
+    "MTN",
+    "MBR",
+    "EMC",
+    "MLT",
+    "MSE",
+    "SEP",
+    "TPO",
+    "PTR",
+    "CSO",
+    "KCX",
+    "LLP",
+    "M3L",
+    "MLY",
+    "OXY",
+    "CO2",
 }
 
 CATALYTIC_COFACTORS = {
-    "ATP", "ADP", "AMP", "ANP", "ACP", "AGS", "APC", "AT4",
-    "GTP", "GDP", "GMP", "GNP", "GCP", "GSP", "G2P",
-    "NAD", "NAI", "NAP", "NDP", "NHD", "ADJ", "CNA",
-    "FAD", "FMN", "FADH", "RBF",
-    "SAM", "SAH", "SFG",
-    "PLP", "PMP", "PYR",
-    "HEM", "HEC", "HEA", "HEB", "HDD", "DHE", "F43",
-    "COA", "ACO", "SCA", "MCO", "HMG", "CAA",
-    "UDP", "UTP", "UMP", "U5P", "UPG", "UD1", "UD2",
-    "CTP", "CDP", "CMP", "TTP", "TDP", "TMP", "DTP", "DGT",
-    "TPP", "THM", "B12", "CNC", "PQQ", "MGD", "MOE", "BTN",
-    "THF", "DHF", "FOL", "5M4", "FFO",
-    "GSH", "GSS", "ASC", "UBQ", "MQ7", "UQ1", "UQ2",
-    "VO4", "ALF", "BEF", "AF3", "MGF",
+    "ATP",
+    "ADP",
+    "AMP",
+    "ANP",
+    "ACP",
+    "AGS",
+    "APC",
+    "AT4",
+    "GTP",
+    "GDP",
+    "GMP",
+    "GNP",
+    "GCP",
+    "GSP",
+    "G2P",
+    "NAD",
+    "NAI",
+    "NAP",
+    "NDP",
+    "NHD",
+    "ADJ",
+    "CNA",
+    "FAD",
+    "FMN",
+    "FADH",
+    "RBF",
+    "SAM",
+    "SAH",
+    "SFG",
+    "PLP",
+    "PMP",
+    "PYR",
+    "HEM",
+    "HEC",
+    "HEA",
+    "HEB",
+    "HDD",
+    "DHE",
+    "F43",
+    "COA",
+    "ACO",
+    "SCA",
+    "MCO",
+    "HMG",
+    "CAA",
+    "UDP",
+    "UTP",
+    "UMP",
+    "U5P",
+    "UPG",
+    "UD1",
+    "UD2",
+    "CTP",
+    "CDP",
+    "CMP",
+    "TTP",
+    "TDP",
+    "TMP",
+    "DTP",
+    "DGT",
+    "TPP",
+    "THM",
+    "B12",
+    "CNC",
+    "PQQ",
+    "MGD",
+    "MOE",
+    "BTN",
+    "THF",
+    "DHF",
+    "FOL",
+    "5M4",
+    "FFO",
+    "GSH",
+    "GSS",
+    "ASC",
+    "UBQ",
+    "MQ7",
+    "UQ1",
+    "UQ2",
+    "VO4",
+    "ALF",
+    "BEF",
+    "AF3",
+    "MGF",
 }
 
 LIPIDS_AND_DETERGENTS = {
-    "OLA", "OLC", "CLR", "MYR", "PLM", "STE", "LMT", "BOG", "DDM", "OG",
-    "LDAO", "LDA", "C8E", "HTG", "BNG", "DMU", "UMQ", "PEF", "PC1", "PTY",
-    "P1O", "POV", "PLX", "D10", "D12", "HEX", "OCT", "DEC", "UND", "DAO",
-    "LAU", "PAM", "ACD", "EPA", "DHA", "LIN", "MPG", "16A", "FES", "CHS",
-    "CHD", "DXC", "GCA", "TDC", "CH1", "Y01", "EGC", "RWB",
+    "OLA",
+    "OLC",
+    "CLR",
+    "MYR",
+    "PLM",
+    "STE",
+    "LMT",
+    "BOG",
+    "DDM",
+    "OG",
+    "LDAO",
+    "LDA",
+    "C8E",
+    "HTG",
+    "BNG",
+    "DMU",
+    "UMQ",
+    "PEF",
+    "PC1",
+    "PTY",
+    "P1O",
+    "POV",
+    "PLX",
+    "D10",
+    "D12",
+    "HEX",
+    "OCT",
+    "DEC",
+    "UND",
+    "DAO",
+    "LAU",
+    "PAM",
+    "ACD",
+    "EPA",
+    "DHA",
+    "LIN",
+    "MPG",
+    "16A",
+    "FES",
+    "CHS",
+    "CHD",
+    "DXC",
+    "GCA",
+    "TDC",
+    "CH1",
+    "Y01",
+    "EGC",
+    "RWB",
 }
 
 ALLO_HARD_BLOCKLIST = SOLVENT_AND_BUFFERS | CATALYTIC_COFACTORS | LIPIDS_AND_DETERGENTS
@@ -152,14 +367,14 @@ def test_manifest_hashes_and_pydantic_parsing(repo_paths: dict[str, Path]) -> No
     hashes_path = bench_dir / "manifest_hashes.json"
     assert hashes_path.exists()
     verdict = verify_manifest_hashes(hashes_path, base_dir=repo_paths["root"])
-    assert len(verdict) == 4
+    assert len(verdict) == 5
     assert all(verdict.values()), f"Hash mismatch: {verdict}"
 
-    for name in ("tier1_dev", "tier2_holdout", "tier3_challenge", "aux_rigid_negatives"):
-        mp = bench_dir / f"{name}.json"
+    for rel_path in sorted(verdict.keys()):
+        mp = repo_paths["root"] / rel_path
         m = load_manifest(mp)
         assert isinstance(m, TierManifest)
-        assert m.tier == name
+        assert m.tier == mp.stem
         assert m.n_entries == len(m.entries)
         assert len(compute_sha256(mp)) == 64
 
@@ -201,11 +416,15 @@ def test_exact_tier_counts_strata_and_archetype_coverage(repo_paths: dict[str, P
             assert all(RES_KEY_RE.match(k) for k in e.orthosteric_residues)
             assert all(RES_KEY_RE.match(k) for k in e.allosteric_residues)
 
-    assert total_primary >= 45, f"Expected >= 45 clean v1.2 primary entries, got {total_primary}"
+    assert total_primary >= 50, f"Expected >= 50 clean v1.3 primary entries, got {total_primary}"
 
     aux = load_manifest(bench_dir / "aux_rigid_negatives.json")
-    assert aux.n_entries >= 10
+    assert aux.n_entries == 11
     assert all(e.stratum == "rigid_negative" for e in aux.entries)
+
+    kinase = load_manifest(bench_dir / "aux_kinase_allostery.json")
+    assert kinase.n_entries == 18
+    assert all(e.stratum in {"preformed", "cryptic"} for e in kinase.entries)
 
 
 @pytest.mark.requires_structures
@@ -343,9 +562,9 @@ def test_tier3_challenge_targets_and_controls(repo_paths: dict[str, Path]) -> No
     assert myo_ctrl.allosteric_ligand_comp == "XB2"
     assert (root / myo_ctrl.apo_cif_path).exists()
     assert myo_ctrl.holo_cif_path is not None and (root / myo_ctrl.holo_cif_path).exists()
-    xb2_contacts = extract_partner_contacts(
-        root / myo_ctrl.holo_cif_path, ["A"], ligand_comps=["XB2"], cutoff=4.5
-    )["residue_keys"]
+    xb2_contacts = extract_partner_contacts(root / myo_ctrl.holo_cif_path, ["A"], ligand_comps=["XB2"], cutoff=4.5)[
+        "residue_keys"
+    ]
     assert len(xb2_contacts) >= 10
     assert len(myo_ctrl.allosteric_residues) >= 10
 
@@ -646,3 +865,187 @@ def test_verify_manifest_hashes_supports_flat_and_nested_formats(tmp_path: Path)
     nested_payload: dict[str, Any] = {"files": {"data/benchmarks/tier1_dev.json": digest}}
     nested_path.write_text(json.dumps(nested_payload), encoding="utf-8")
     assert verify_manifest_hashes(nested_path, base_dir=tmp_path) == {"data/benchmarks/tier1_dev.json": True}
+
+
+def test_verify_manifest_hashes_explicit_base_dir_never_falls_back(
+    tmp_path: Path,
+    repo_paths: dict[str, Path],
+) -> None:
+    """verify_manifest_hashes(hp, base_dir=empty_dir) must return False for missing files."""
+    real_hashes = (repo_paths["bench_dir"] / "manifest_hashes.json").read_text(encoding="utf-8")
+    empty_dir = tmp_path / "empty_workspace"
+    empty_dir.mkdir()
+    hp = empty_dir / "manifest_hashes.json"
+    hp.write_text(real_hashes, encoding="utf-8")
+
+    verdict = verify_manifest_hashes(hp, base_dir=empty_dir)
+    assert len(verdict) >= 4
+    assert all(ok is False for ok in verdict.values())
+
+
+def test_verify_manifest_hashes_blocks_abs_traversal_and_directory_entries(
+    tmp_path: Path,
+    repo_paths: dict[str, Path],
+) -> None:
+    """verify_manifest_hashes rejects absolute paths, '..' escapes, and directories cleanly."""
+    import os
+
+    real_t1 = (repo_paths["bench_dir"] / "tier1_dev.json").resolve()
+    t1_sha = compute_sha256(real_t1)
+    sandbox = (tmp_path / "sandbox").resolve()
+    sandbox.mkdir()
+
+    # 1. Absolute path escape -> False
+    hf_abs = sandbox / "h_abs.json"
+    hf_abs.write_text(json.dumps({"files": {str(real_t1): t1_sha}}), encoding="utf-8")
+    assert verify_manifest_hashes(hf_abs, base_dir=sandbox) == {str(real_t1): False}
+
+    # 2. '..' relative traversal escape -> False
+    rel_esc = os.path.relpath(real_t1, sandbox)
+    hf_rel = sandbox / "h_rel.json"
+    hf_rel.write_text(json.dumps({"files": {rel_esc: t1_sha}}), encoding="utf-8")
+    assert verify_manifest_hashes(hf_rel, base_dir=sandbox) == {rel_esc: False}
+
+    # 3. Directory entry -> False (never IsADirectoryError)
+    (sandbox / "subdir").mkdir()
+    hf_dir = sandbox / "h_dir.json"
+    hf_dir.write_text(json.dumps({"files": {"subdir": "0" * 64}}), encoding="utf-8")
+    assert verify_manifest_hashes(hf_dir, base_dir=sandbox) == {"subdir": False}
+
+    # 4. Symlink pointing outside base_dir -> False
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"x": 1}', encoding="utf-8")
+    out_sha = compute_sha256(outside)
+    link = sandbox / "escape_link.json"
+    link.symlink_to(outside)
+    hf_sym = sandbox / "h_sym.json"
+    hf_sym.write_text(json.dumps({"files": {"escape_link.json": out_sha}}), encoding="utf-8")
+    assert verify_manifest_hashes(hf_sym, base_dir=sandbox) == {"escape_link.json": False}
+
+
+def test_verify_manifest_hashes_rejects_embedded_nul_byte_cleanly(tmp_path: Path) -> None:
+    """Manifest path key with embedded NUL byte returns False instead of raising ValueError."""
+    sandbox = (tmp_path / "nul_box").resolve()
+    sandbox.mkdir()
+    ok_file = sandbox / "ok.json"
+    ok_file.write_text('{"ok": true}\n', encoding="utf-8")
+    ok_sha = compute_sha256(ok_file)
+
+    hf = sandbox / "manifest_hashes.json"
+    hf.write_text(
+        json.dumps({"files": {"ok.json": ok_sha, "ok\x00evil.json": "0" * 64}}),
+        encoding="utf-8",
+    )
+    assert verify_manifest_hashes(hf, base_dir=sandbox) == {
+        "ok.json": True,
+        "ok\x00evil.json": False,
+    }
+    assert verify_manifest_hashes(hf) == {
+        "ok.json": True,
+        "ok\x00evil.json": False,
+    }
+
+
+def test_verify_manifest_hashes_malformed_json_and_tm_score_nonfinite(tmp_path: Path) -> None:
+    """verify_manifest_hashes returns {} on JSON list (CLI exit 1) & compute_tm_score raises ValueError on NaN/Inf."""
+    from typer.testing import CliRunner
+
+    from evalpipe.cli import app
+    from evalpipe.manifests import kabsch_weighted
+
+    for payload in ("[]", '{"files": []}', '"not_a_dict"'):
+        bad_hf = tmp_path / "bad_hashes.json"
+        bad_hf.write_text(payload, encoding="utf-8")
+        assert verify_manifest_hashes(bad_hf, base_dir=tmp_path) == {}
+        res = CliRunner().invoke(app, ["verify-manifests", "--hashes-path", str(bad_hf)])
+        assert res.exit_code == 1
+        assert isinstance(res.exception, SystemExit)
+
+    nan_coords = np.array([[0.0, 0.0, 0.0], [1.0, np.nan, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]])
+    ok_coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]])
+    inf_coords = ok_coords.copy()
+    inf_coords[0, 0] = np.inf
+    with pytest.raises(ValueError, match="finite"):
+        compute_tm_score(nan_coords, ok_coords)
+    with pytest.raises(ValueError, match="finite"):
+        compute_tm_score(ok_coords, inf_coords)
+    with pytest.raises(ValueError, match="finite"):
+        kabsch_weighted(nan_coords, ok_coords)
+
+
+def test_manifests_reject_duplicate_json_keys(tmp_path: Path) -> None:
+    """verify_manifest_hashes and load_manifest fail closed on duplicate JSON object keys."""
+    t_file = tmp_path / "t.json"
+    t_file.write_text("{}", encoding="utf-8")
+    good_sha = compute_sha256(t_file)
+
+    hp = tmp_path / "manifest_hashes.json"
+    hp.write_text(
+        f'{{"files": {{"t.json": "0000bad", "t.json": "{good_sha}"}}}}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Duplicate JSON object key"):
+        verify_manifest_hashes(hp, base_dir=tmp_path)
+
+    dup_manifest = tmp_path / "dup_tier.json"
+    dup_manifest.write_text(
+        '{"tier": "tier1_dev", "tier": "tier1_dev", "created_utc": "2026-01-01T00:00:00Z", "n_entries": 0, "entries": []}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Duplicate JSON object key"):
+        load_manifest(dup_manifest)
+
+
+def test_kabsch_and_tm_score_reject_complex_and_bool() -> None:
+    """kabsch_weighted and compute_tm_score strictly reject complex and bool inputs."""
+    import warnings
+
+    from evalpipe.manifests import kabsch_weighted
+
+    ok = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0], [15.0, 0.0, 0.0]])
+    cplx = ok.astype(np.complex128) + 1j
+    b_arr = np.array([[True, False, False], [False, True, False], [False, False, True], [True, True, False]])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError, match="complex"):
+            kabsch_weighted(cplx, ok)
+        with pytest.raises(ValueError, match="bool"):
+            kabsch_weighted(b_arr, ok)
+        with pytest.raises(ValueError, match="bool"):
+            kabsch_weighted(ok, ok, weights=np.array([True, False, True, False]))
+        with pytest.raises(ValueError, match="complex"):
+            compute_tm_score(cplx, ok)
+        with pytest.raises(ValueError, match="bool"):
+            compute_tm_score(b_arr, ok)
+    assert not caught
+
+
+def test_entry_seq_bounds_resolves_explicit_and_declared_ranges() -> None:
+    """Public entry_seq_bounds prefers explicit fields and falls back to declarative notes."""
+    from evalpipe.manifests import entry_seq_bounds
+
+    base_kw: dict[str, Any] = dict(
+        target_id="SEQ_TEST",
+        tier="tier1_dev",
+        stratum="preformed",
+        archetype="compact_globular",
+        uniprot_id="P00001",
+        apo_pdb="1AAA",
+        apo_chains=["A"],
+        apo_cif_path="data/structures/pdb_00001aaa.cif",
+        apo_resolution_A=2.0,
+        orthosteric_residues=["A:1"],
+        allosteric_residues=["A:10"],
+        n_residues_apo=100,
+    )
+    e_explicit = BenchmarkEntry(**base_kw, min_seq=50, max_seq=250)
+    assert entry_seq_bounds(e_explicit) == (50, 250)
+
+    e_note = BenchmarkEntry(**base_kw, scope_note="Kinase domain residues 242-513 only")
+    assert entry_seq_bounds(e_note) == (242, 513)
+
+    e_year = BenchmarkEntry(**base_kw, scope_note="Published (1998-2055) reference")
+    assert entry_seq_bounds(e_year) == (None, None)
+
+    e_none = BenchmarkEntry(**base_kw)
+    assert entry_seq_bounds(e_none) == (None, None)

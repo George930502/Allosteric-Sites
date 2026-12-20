@@ -18,7 +18,8 @@ from allostery._shared import (
     resolve_tool,
     write_cleaned_pdb,
 )
-from allostery.classical._shared import adfr_tool_path
+from allostery.classical import cavity_geometry
+from allostery.classical._physics_math import adfr_tool_path
 from allostery.classical.cavity_geometry import (
     AutoSiteSolver,
     FPocketVolumeSolver,
@@ -56,13 +57,30 @@ def test_cavity_geometry_protocol_and_metadata_compliance() -> None:
         assert meta.uses_orthosteric_seed is False
         assert meta.r3_policy == "unsupported"
         assert meta.uses_se3_canonicalization is True
+        assert meta.raw_native_se3_drift is not None
 
-    assert "HEADER 10" in FPocketVolumeSolver().metadata.hyperparameters["score_field"]
-    assert AutoSiteSolver().metadata.hyperparameters["uses_force_field"] is True
-    assert "v_buriedness_sq_div_rg" in AutoSiteSolver().metadata.hyperparameters["score_aggregation"]
-    assert PyKVFinderSolver().metadata.hyperparameters["score_aggregation"] == "max_over_lining_cavities_of_volume"
-    assert PyKVFinderSolver().metadata.hyperparameters["r3_compatible"] is False
-    assert AutoSiteSolver().metadata.hyperparameters["r3_compatible"] is False
+    fp_meta = FPocketVolumeSolver().metadata
+    assert fp_meta.hyperparameters["tool"] == "fpocket 4.2.3"
+    assert fp_meta.raw_native_se3_drift == pytest.approx(0.0149)
+    assert "HEADER 10" in fp_meta.hyperparameters["score_field"]
+
+    gh_meta = GHECOMSolver().metadata
+    assert gh_meta.raw_native_se3_drift == pytest.approx(100.0)
+
+    kv_meta = PyKVFinderSolver().metadata
+    assert kv_meta.raw_native_se3_drift == pytest.approx(123.34)
+    assert "hydrophobicity_scale" not in kv_meta.hyperparameters
+    assert kv_meta.hyperparameters["include_depth"] is False
+    assert kv_meta.hyperparameters["include_hydropathy"] is False
+    assert kv_meta.hyperparameters["score_aggregation"] == "max_over_lining_cavities_of_volume"
+    assert kv_meta.hyperparameters["r3_compatible"] is False
+
+    as_meta = AutoSiteSolver().metadata
+    assert as_meta.raw_native_se3_drift == pytest.approx(39.9733)
+    assert as_meta.hyperparameters["uses_force_field"] is True
+    assert "AutoGrid 4.2.7" in as_meta.hyperparameters["force_field_note"]
+    assert "v_buriedness_sq_div_rg" in as_meta.hyperparameters["score_aggregation"]
+    assert as_meta.hyperparameters["r3_compatible"] is False
 
 
 def test_cavity_geometry_r3_incompatibility_raises_clean_runtime_error(
@@ -198,7 +216,14 @@ def test_pykvfinder_and_autosite_mocked_subprocess(
     def _fake_kv_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         out_json = Path(cmd[4])
         out_json.write_text(
-            json.dumps({"ncav": 1, "volume": {"KAA": 25.0}, "avg_depth": {"KAA": 1.0}, "residues": {"KAA": [["11", "A", "LEU"]]}}),
+            json.dumps(
+                {
+                    "ncav": 1,
+                    "volume": {"KAA": 25.0},
+                    "avg_depth": {"KAA": 1.0},
+                    "residues": {"KAA": [["11", "A", "LEU"]]},
+                }
+            ),
             encoding="utf-8",
         )
         return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -228,6 +253,20 @@ def test_pykvfinder_and_autosite_mocked_subprocess(
     out_as = AutoSiteSolver(prepare_receptor_bin=fake_bin, autosite_bin=fake_bin).solve(struct, graph, ortho)
     assert len(out_as.residue_scores) == 6
 
+    # 3. Verify canonicalize_se3=False forwards preserve_order=True to write_cleaned_pdb
+    observed_preserve: list[bool] = []
+    orig_write = cavity_geometry.write_cleaned_pdb
+
+    def spy_write(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        observed_preserve.append(bool(kwargs.get("preserve_order", False)))
+        return orig_write(*args, **kwargs)
+
+    monkeypatch.setattr(cavity_geometry, "write_cleaned_pdb", spy_write)
+    monkeypatch.setattr(subprocess, "run", _fake_kv_run)
+    PyKVFinderSolver(biophys_python=fake_bin, canonicalize_se3=False).solve(struct, graph, ortho)
+    PyKVFinderSolver(biophys_python=fake_bin, canonicalize_se3=True).solve(struct, graph, ortho)
+    assert observed_preserve == [True, False]
+
 
 # ---------------------------------------------------------------------------
 # Real-tool integration tests
@@ -253,16 +292,12 @@ def _pykv_autosite_available() -> bool:
 @pytest.mark.requires_structures
 @pytest.mark.skipif(not _fpocket_ghecom_available(), reason="Local .tools/ fpocket/ghecom not installed")
 def test_real_fpocket_and_ghecom_on_tier1_sample_with_invariance_and_r3() -> None:
+    from evalpipe.invariance import run_se3_permutation_invariance_check
     from evalpipe.models import BenchmarkEntry
-    from evalpipe.runner import _run_se3_permutation_invariance_check
 
     manifest = json.loads((REPO_ROOT / "data" / "benchmarks" / "tier1_dev.json").read_text(encoding="utf-8"))
     entry_dict = min(
-        (
-            e
-            for e in manifest["entries"]
-            if len(e["apo_chains"]) == 1 and (e.get("apo_resolution_A") or 99.0) <= 3.0
-        ),
+        (e for e in manifest["entries"] if len(e["apo_chains"]) == 1 and (e.get("apo_resolution_A") or 99.0) <= 3.0),
         key=lambda e: e["n_residues_apo"],
     )
     entry = BenchmarkEntry.model_validate(entry_dict)
@@ -274,7 +309,7 @@ def test_real_fpocket_and_ghecom_on_tier1_sample_with_invariance_and_r3() -> Non
         scores = np.asarray(out.residue_scores, dtype=np.float64)
         assert len(scores) == len(struct.residues)
         assert float(np.std(scores)) > 0.0
-        inv = _run_se3_permutation_invariance_check(solver, struct, graph, entry, scores, seed=42)
+        inv = run_se3_permutation_invariance_check(solver, struct, graph, entry, scores, seed=42)
         assert inv["passed"] is True, f"{solver.metadata.solver_name} failed invariance: {inv}"
 
     s_r3, g_r3 = degrade_structure_to_r3(struct)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import inspect
 import math
+import warnings
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,7 @@ from evalpipe.metrics import evaluate_top5_hits, jaccard_index
 from evalpipe.models import ResidueInfo, ResolutionTier
 from evalpipe.projection import (
     build_surface_and_distal_mask,
+    compute_coarse_block_diagnostics,
     compute_geodesic_distance_matrix,
     compute_k_cand,
     compute_oracle_ceiling_max_ji,
@@ -287,7 +290,13 @@ def test_10seed_gaussian_noise_cohesive_clustering(
 ) -> None:
     """Cohesive core clustering recovers 4OBE (>= 0.55) and 1OPL (>= 0.75) across 10 noise seeds."""
     obe_full_21 = [
-        "B:9", "B:10", "B:11", "B:12", "B:13", "B:16", "B:34",
+        "B:9",
+        "B:10",
+        "B:11",
+        "B:12",
+        "B:13",
+        "B:16",
+        "B:34",
         *ref_site_keys["obe_switch2"],
     ]
     s4 = load_and_clean_structure(repo_paths["struct_dir"] / "pdb_00004obe.cif", chains=["B"])
@@ -649,3 +658,630 @@ def test_oracle_ceiling_symmetry_collapsed_and_native_pocket_diagnostics() -> No
     sym_hits = evaluate_top5_hits(sym_sites, true_union_hex, true_sites=true_sites_hex)
     assert sym_hits["top5_hit"] is True
     assert sym_hits["max_ji_top5"] == pytest.approx(1.0)
+
+
+def test_coarse_block_medoid_numbering_reversal_invariance_and_diagnostics(
+    make_sphere_points: Any,
+) -> None:
+    """Per-chain-component 15 A medoid tie-breaking gives 0.0 numbering-reversal drift on coarse blocks."""
+    n = 160
+    coords = make_sphere_points(n, radius=24.0)
+    # Partition into K=8 spatial blocks
+    rng = np.random.default_rng(17)
+    centers = coords[rng.choice(n, size=8, replace=False)]
+    block_ids = np.argmin(cdist(coords, centers), axis=1)
+    # Assign block-level tied scores (top block = 10.0, others lower)
+    block_scores = np.array([10.0 - float(b) for b in range(8)], dtype=np.float64)
+    scores = block_scores[block_ids]
+
+    keys_fwd = [f"A:{i + 1}" for i in range(n)]
+    keys_rev = [f"A:{10000 - i}" for i in range(n)]
+    fwd_to_rev = dict(zip(keys_fwd, keys_rev, strict=True))
+
+    allo_fwd = [keys_fwd[i] for i in np.flatnonzero(block_ids == 0)[:10]]
+    allo_rev = [fwd_to_rev[k] for k in allo_fwd]
+
+    p_fwd = project_to_top5_sites(scores, coords, keys_fwd, ortho_indices=())
+    p_rev = project_to_top5_sites(scores, coords, keys_rev, ortho_indices=())
+    h_fwd = evaluate_top5_hits(p_fwd.sites, allo_fwd)
+    h_rev = evaluate_top5_hits(p_rev.sites, allo_rev)
+    assert abs(float(h_fwd["max_ji_top5"]) - float(h_rev["max_ji_top5"])) <= 1e-12
+    # Exact same residue indices selected regardless of forward vs reversed numbering!
+    idx_fwd = [[keys_fwd.index(k) for k in s.residue_keys] for s in p_fwd.sites]
+    idx_rev = [[keys_rev.index(k) for k in s.residue_keys] for s in p_rev.sites]
+    assert idx_fwd == idx_rev
+
+    # Build structure once for coarse block diagnostics and native discrete pocket checks
+    dmat = cdist(coords, coords)
+    residues = [
+        ResidueInfo(
+            key=keys_fwd[i],
+            chain="A",
+            auth_seq_id=i + 1,
+            comp="ALA",
+            ca_xyz=tuple(coords[i].tolist()),
+            cb_or_centroid_xyz=tuple(coords[i].tolist()),
+            rsasa=0.0 if i < 12 else 0.7,
+            ca_neighbors_10a=50 if i < 12 else 3,
+        )
+        for i in range(n)
+    ]
+    struct = CleanedStructure(
+        pdb_id="BLK8",
+        cif_path="blk8.cif",
+        chains=["A"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=2.0,
+        title="Coarse block test",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="ok",
+        stripped_het_counts={},
+        residues=residues,
+        ca_coords=coords,
+        cb_coords=coords.copy(),
+        rsasa_array=np.array([r.rsasa for r in residues], dtype=np.float64),
+        ca_neighbors_10a_array=np.array([r.ca_neighbors_10a for r in residues], dtype=np.int64),
+        z_b_array=np.zeros(n),
+        ca_dmat=dmat,
+        key_to_idx={r.key: i for i, r in enumerate(residues)},
+        heavy_atoms_by_idx=[[("CA", "C", coords[i])] for i in range(n)],
+    )
+    # Coarse block diagnostics: top block contains all positives -> recall@5 == 1.0 & high oracle PR-AUC
+    oracle_pr, recall5 = compute_coarse_block_diagnostics(struct, scores, block_ids.tolist(), allo_fwd)
+    assert recall5 == pytest.approx(1.0)
+    assert oracle_pr is not None and oracle_pr > 0.3
+
+    # Repaired extract_native_discrete_pocket_sites enforces surface mask & max_components_per_level=1
+    buried_only_scores = np.zeros(n, dtype=np.float64)
+    buried_only_scores[:12] = 10.0  # All buried (rsasa=0, high neighbors)
+    exposed_cluster = [int(i) for i in np.argsort(dmat[40]) if i >= 12][:8]
+    buried_only_scores[exposed_cluster] = 5.0  # Contiguous exposed surface cluster
+    nat = extract_native_discrete_pocket_sites(struct, buried_only_scores)
+    assert nat is not None and len(nat) >= 1
+    emitted = {k for s in nat for k in s.residue_keys}
+    # Buried residues (indices 0..11) MUST NOT leak into native discrete sites!
+    assert emitted.isdisjoint({keys_fwd[i] for i in range(12)})
+    assert set(exposed_cluster) == {keys_fwd.index(k) for k in nat[0].residue_keys}
+
+
+def test_projection_subtolerance_jitter_and_scale_invariance(make_sphere_points: Any) -> None:
+    """Sub-tolerance 1e-14 jitter preserves 15A medoid ties; 1e-13 and 1e7 scaling is exact."""
+    n = 160
+    coords = make_sphere_points(n, radius=24.0)
+    rng = np.random.default_rng(17)
+    centers = coords[rng.choice(n, size=8, replace=False)]
+    block_ids = np.argmin(cdist(coords, centers), axis=1)
+    block_scores = np.array([10.0 - float(b) for b in range(8)], dtype=np.float64)
+    scores_exact = block_scores[block_ids]
+    keys = [f"A:{i + 1}" for i in range(n)]
+
+    p_exact = project_to_top5_sites(scores_exact, coords, keys, ortho_indices=())
+    p_jit1 = project_to_top5_sites(
+        scores_exact + np.random.default_rng(101).uniform(-1e-14, 1e-14, size=n),
+        coords,
+        keys,
+        ortho_indices=(),
+    )
+    p_jit2 = project_to_top5_sites(
+        scores_exact + np.random.default_rng(202).uniform(-1e-14, 1e-14, size=n),
+        coords,
+        keys,
+        ortho_indices=(),
+    )
+    assert [s.residue_keys for s in p_exact.sites] == [s.residue_keys for s in p_jit1.sites]
+    assert [s.residue_keys for s in p_exact.sites] == [s.residue_keys for s in p_jit2.sites]
+
+    # Positive scale invariance across 20 orders of magnitude (1e-13 and 1e+7)
+    base = np.random.default_rng(7).uniform(0.0, 1.0, size=120)
+    base[10:20] = 2.0
+    c_small = make_sphere_points(120, radius=20.0)
+    k_small = [f"A:{i + 1}" for i in range(120)]
+    p_base = project_to_top5_sites(base, c_small, k_small, ortho_indices=())
+    p_tiny = project_to_top5_sites(base * 1e-13, c_small, k_small, ortho_indices=())
+    p_huge = project_to_top5_sites(base * 1e7, c_small, k_small, ortho_indices=())
+    assert len(p_base.sites) == len(p_tiny.sites) == len(p_huge.sites) == 5
+    assert p_base.k_cand == p_tiny.k_cand == p_huge.k_cand
+    assert [s.residue_keys for s in p_base.sites] == [s.residue_keys for s in p_tiny.sites]
+    assert [s.residue_keys for s in p_base.sites] == [s.residue_keys for s in p_huge.sites]
+
+
+def test_projection_shift_edge_list_3x3_and_exclude_none_regressions(
+    make_sphere_points: Any,
+) -> None:
+    """Verify +1e7 shift invariance, 3-edge list vs 3x3 matrix disambiguation, and exclude_indices=None handling."""
+    n = 80
+    coords = make_sphere_points(n, radius=20.0)
+    dmat = cdist(coords, coords)
+    keys = [f"A:{i + 1}" for i in range(n)]
+    residues = [
+        ResidueInfo(
+            key=keys[i],
+            chain="A",
+            auth_seq_id=i + 1,
+            comp="ALA",
+            ca_xyz=tuple(coords[i].tolist()),
+            cb_or_centroid_xyz=tuple(coords[i].tolist()),
+            rsasa=0.6,
+            ca_neighbors_10a=4,
+        )
+        for i in range(n)
+    ]
+    struct = CleanedStructure(
+        pdb_id="SHFT",
+        cif_path="shft.cif",
+        chains=["A"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=2.0,
+        title="Shift test",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=True,
+        b_factor_reason="ok",
+        stripped_het_counts={},
+        residues=residues,
+        ca_coords=coords,
+        cb_coords=coords.copy(),
+        rsasa_array=np.full(n, 0.6, dtype=np.float64),
+        ca_neighbors_10a_array=np.full(n, 4, dtype=np.int64),
+        z_b_array=np.zeros(n),
+        ca_dmat=dmat,
+        key_to_idx={r.key: i for i, r in enumerate(residues)},
+        heavy_atoms_by_idx=[[("CA", "C", coords[i])] for i in range(n)],
+    )
+
+    # Continuous scores shifted by +1e7 MUST still return None (not collapse to 1 discrete site)
+    cont_scores = np.linspace(0.0, 0.009, n)
+    assert extract_native_discrete_pocket_sites(struct, cont_scores, ortho_keys=["A:1", "A:2"]) is None
+    assert extract_native_discrete_pocket_sites(struct, cont_scores + 1e7, ortho_keys=["A:1", "A:2"]) is None
+
+    # Discrete 3-level scores shifted by +1e7 preserve exact same sites
+    disc_scores = np.zeros(n, dtype=np.float64)
+    c1 = np.argsort(dmat[15])[:8]
+    c2 = np.argsort(dmat[40])[:8]
+    c3 = np.argsort(dmat[65])[:8]
+    disc_scores[c1] = 0.008
+    disc_scores[c2] = 0.005
+    disc_scores[c3] = 0.002
+    nat_raw = extract_native_discrete_pocket_sites(struct, disc_scores, ortho_keys=["A:1", "A:2"])
+    nat_shift = extract_native_discrete_pocket_sites(struct, disc_scores + 1e7, ortho_keys=["A:1", "A:2"])
+    assert nat_raw is not None and nat_shift is not None
+    assert [s.residue_keys for s in nat_shift] == [s.residue_keys for s in nat_raw]
+
+    # 3-edge tuple list with n_residues=3 is NOT misinterpreted as a 3x3 matrix,
+    # non-square list[list] edge lists still project as edge lists, and (3, 3) list[list] projects as a matrix.
+    edge_tuples = [(0, 1, 2.0), (1, 2, 4.0), (0, 2, 6.0)]
+    np.testing.assert_allclose(
+        project_raw_scores_to_residues(edge_tuples, mode="edge", n_residues=3),
+        [4.0, 3.0, 5.0],
+    )
+    edge_lists_nonsquare = [[0, 1, 2.0], [1, 2, 4.0]]
+    np.testing.assert_allclose(
+        project_raw_scores_to_residues(edge_lists_nonsquare, mode="edge", n_residues=3),
+        [2.0, 3.0, 4.0],
+    )
+    mat_3x3 = np.array([[0.0, 2.0, 6.0], [2.0, 0.0, 4.0], [6.0, 4.0, 0.0]])
+    np.testing.assert_allclose(
+        project_raw_scores_to_residues(mat_3x3, mode="edge", n_residues=3),
+        [4.0, 3.0, 5.0],
+    )
+
+    # build_surface_and_distal_mask handles exclude_indices=None cleanly
+    d_none, s_none, e_none = build_surface_and_distal_mask(
+        struct.ca_coords,
+        struct.heavy_atoms_by_idx,
+        struct.rsasa_array,
+        struct.ca_neighbors_10a_array,
+        ortho_indices=[0, 1],
+        exclude_indices=None,
+    )
+    d_empty, s_empty, e_empty = build_surface_and_distal_mask(
+        struct.ca_coords,
+        struct.heavy_atoms_by_idx,
+        struct.rsasa_array,
+        struct.ca_neighbors_10a_array,
+        ortho_indices=[0, 1],
+        exclude_indices=(),
+    )
+    assert np.array_equal(d_none, d_empty)
+    assert np.array_equal(s_none, s_empty)
+    assert np.array_equal(e_none, e_empty)
+
+
+def test_projection_tuple_of_tuples_3x3_matrix_not_misclassified_as_edges() -> None:
+    """(3, 3) tuple-of-tuples float or symmetric-zero-diag matrices project as matrices, not edge lists."""
+    # Float tuple-of-tuples 3x3 matrix
+    mat_float_tot = ((0.0, 2.0, 4.0), (2.0, 0.0, 6.0), (4.0, 6.0, 0.0))
+    np.testing.assert_allclose(
+        project_raw_scores_to_residues(mat_float_tot, mode="edge", n_residues=3),
+        [3.0, 4.0, 5.0],
+    )
+
+    # Integer symmetric zero-diagonal tuple-of-tuples 3x3 matrix (including small entries in 0..2)
+    mat_int_tot = ((0, 2, 4), (2, 0, 6), (4, 6, 0))
+    np.testing.assert_allclose(
+        project_raw_scores_to_residues(mat_int_tot, mode="edge", n_residues=3),
+        [3.0, 4.0, 5.0],
+    )
+    mat_small_int_tot = ((0, 1, 2), (1, 0, 2), (2, 2, 0))
+    np.testing.assert_allclose(
+        project_raw_scores_to_residues(mat_small_int_tot, mode="edge", n_residues=3),
+        [1.5, 1.5, 2.0],
+    )
+
+    # Genuine tuple-of-tuples edge-triple list still projects as edges
+    edge_tot = ((0, 1, 2.0), (1, 2, 4.0), (0, 2, 6.0))
+    np.testing.assert_allclose(
+        project_raw_scores_to_residues(edge_tot, mode="edge", n_residues=3),
+        [4.0, 3.0, 5.0],
+    )
+
+
+def test_projection_extreme_float64_scale_and_3x3_sym_nonzero_diag_tuples() -> None:
+    """Extreme ±1e308 / 0.5e308 projection scale invariance and 3x3 symmetric tuple-of-tuples matrices."""
+    # minmax normalization on [-1e308, 0.0, 1e308] returns exact finite [0.0, 0.5, 1.0]
+    mm = project_raw_scores_to_residues(np.array([-1e308, 0.0, 1e308]), mode="residue", normalize="minmax")
+    assert np.all(np.isfinite(mm))
+    np.testing.assert_allclose(mm, [0.0, 0.5, 1.0], atol=1e-12)
+
+    # project_to_top5_sites, cluster_score, extract_native_discrete_pocket_sites,
+    # and compute_coarse_block_diagnostics remain finite and scale-invariant at 1e308 / 0.5e308
+    n = 30
+    ca = np.array(
+        [[float(i % 5) * 3.8, float(i // 5) * 3.8, 0.5 * math.sin(i)] for i in range(n)],
+        dtype=np.float64,
+    )
+    dmat = np.linalg.norm(ca[:, None, :] - ca[None, :, :], axis=-1)
+    keys = [f"A:{i + 1}" for i in range(n)]
+    struct = CleanedStructure(
+        pdb_id="EXT30",
+        cif_path="<mem>",
+        chains=["A"],
+        method="X-RAY DIFFRACTION",
+        resolution_A=2.0,
+        title="ext",
+        resolution_tier=ResolutionTier.R1,
+        b_factor_valid=False,
+        b_factor_reason="n",
+        stripped_het_counts={},
+        residues=[
+            ResidueInfo(
+                key=keys[i],
+                chain="A",
+                auth_seq_id=i + 1,
+                comp="ALA",
+                ca_xyz=tuple(ca[i].tolist()),
+                cb_or_centroid_xyz=tuple(ca[i].tolist()),
+                rsasa=0.6,
+                ca_neighbors_10a=4,
+            )
+            for i in range(n)
+        ],
+        ca_coords=ca,
+        cb_coords=ca.copy(),
+        rsasa_array=np.full(n, 0.6),
+        ca_neighbors_10a_array=np.full(n, 4, dtype=np.int64),
+        z_b_array=np.zeros(n),
+        ca_dmat=dmat,
+        key_to_idx={keys[i]: i for i in range(n)},
+        heavy_atoms_by_idx=[[("CA", "C", ca[i].copy())] for i in range(n)],
+    )
+
+    base_s = np.linspace(-1.0, 1.0, n)
+    p_norm = project_to_top5_sites(base_s, ca, keys)
+    p_big = project_to_top5_sites(base_s * 1e308, ca, keys)
+    assert len(p_big.sites) == len(p_norm.sites) >= 1
+    assert [s.residue_keys for s in p_big.sites] == [s.residue_keys for s in p_norm.sites]
+    assert all(math.isfinite(s.score) for s in p_big.sites)
+
+    p_half = project_to_top5_sites(np.linspace(0.1, 0.5, n) * 1e308, ca, keys)
+    assert len(p_half.sites) >= 1
+    assert all(math.isfinite(s.score) and s.score > 0.0 for s in p_half.sites)
+
+    nat_norm = extract_native_discrete_pocket_sites(struct, np.array([-1.0] * 20 + [1.0] * 10))
+    nat_big = extract_native_discrete_pocket_sites(struct, np.array([-1e308] * 20 + [1e308] * 10))
+    assert nat_norm is not None and nat_big is not None
+    assert [s.residue_keys for s in nat_big] == [s.residue_keys for s in nat_norm]
+
+    blocks = [i // 6 for i in range(n)]
+    cb_norm = compute_coarse_block_diagnostics(struct, np.linspace(0.1, 0.5, n), blocks, allo_keys=keys[-6:])
+    cb_big = compute_coarse_block_diagnostics(struct, np.linspace(0.1, 0.5, n) * 1e308, blocks, allo_keys=keys[-6:])
+    assert cb_big == pytest.approx(cb_norm, abs=1e-12)
+
+    # (3, 3) symmetric non-zero-diagonal tuple-of-tuples int matrices match ndarray & list[list]
+    for mat_tot in (
+        ((1, 1, 0), (1, 1, 1), (0, 1, 1)),
+        ((1, 0, 0), (0, 1, 0), (0, 0, 1)),
+        ((2, 1, 0), (1, 2, 1), (0, 1, 2)),
+    ):
+        expected = project_raw_scores_to_residues(np.array(mat_tot), mode="edge", n_residues=3)
+        np.testing.assert_allclose(project_raw_scores_to_residues(mat_tot, mode="edge", n_residues=3), expected)
+        np.testing.assert_allclose(project_raw_scores_to_residues(mat_tot, mode="edge", n_residues=None), expected)
+        np.testing.assert_allclose(
+            project_raw_scores_to_residues([list(r) for r in mat_tot], mode="edge", n_residues=3), expected
+        )
+
+
+def test_projection_3x3_container_semantics_and_sym_float_diag_tuples() -> None:
+    """(3, 3) list[list] and symmetric float-diagonal tuple matrices match np.ndarray."""
+    # 1. Symmetric (3, 3) tuple-of-tuples matrix with float diagonal entry matches ndarray
+    m_sym_fdiag = ((1, 2, 1), (2, 1, 0), (1, 0, 0.5))
+    exp_sym = project_raw_scores_to_residues(np.array(m_sym_fdiag, dtype=float), mode="edge", n_residues=3)
+    np.testing.assert_allclose(project_raw_scores_to_residues(m_sym_fdiag, mode="edge", n_residues=3), exp_sym)
+    np.testing.assert_allclose(project_raw_scores_to_residues(m_sym_fdiag, mode="edge", n_residues=None), exp_sym)
+
+    # 2. Asymmetric (3, 3) list-of-lists matrix matches ndarray (never misclassified as 3-edge list)
+    m_asym_list = [[1, 2, 3.5], [0, 1, 2.5], [2, 0, 1.5]]
+    exp_asym = project_raw_scores_to_residues(np.array(m_asym_list, dtype=float), mode="edge", n_residues=3)
+    np.testing.assert_allclose(project_raw_scores_to_residues(m_asym_list, mode="edge", n_residues=3), exp_asym)
+    np.testing.assert_allclose(project_raw_scores_to_residues(m_asym_list, mode="edge", n_residues=None), exp_asym)
+
+    # 3. Genuine 3-edge 3-tuple sequences still project as edge-triple lists
+    edges = [(0, 1, 2.5), (1, 2, 3.5), (0, 2, 4.5)]
+    np.testing.assert_allclose(
+        project_raw_scores_to_residues(edges, mode="edge", n_residues=3),
+        [3.5, 3.0, 4.0],
+    )
+    np.testing.assert_allclose(
+        project_raw_scores_to_residues(tuple(edges), mode="edge", n_residues=3),
+        [3.5, 3.0, 4.0],
+    )
+
+
+def test_edge_mode_strict_container_semantics_and_coarse_block_validation(
+    make_synthetic_struct_and_graph: Any,
+) -> None:
+    """Edge-mode ndarray/list[tuple] validation and coarse-block assignment integer guards."""
+    # Symmetric-looking list[tuple] 3-edge list MUST parse as edges, NEVER as a 3x3 matrix
+    triples_sym = [(0, 1, 2.0), (1, 2, 0.0), (2, 0, 1.0)]
+    np.testing.assert_allclose(
+        project_raw_scores_to_residues(triples_sym, mode="edge", n_residues=3),
+        [1.5, 1.0, 0.5],
+    )
+
+    # np.ndarray is exclusively a dense square (N, N) matrix (no fall-through to edge loop)
+    bad_nd_nonsquare = np.array(
+        [[0.2, 1.8, 10.0], [1.1, 2.9, 20.0], [2.4, 3.7, 30.0], [3.1, 4.9, 40.0], [0.0, 4.0, 50.0]]
+    )
+    with pytest.raises(ValueError, match="2D square"):
+        project_raw_scores_to_residues(bad_nd_nonsquare, mode="edge", n_residues=5)
+
+    bad_nd_1d = np.array([1.0, 2.0, 3.0])
+    with pytest.raises(ValueError, match="2D square"):
+        project_raw_scores_to_residues(bad_nd_1d, mode="edge", n_residues=3)
+
+    bad_nd_mismatch = np.array([[0.0, 1.0, 2.0], [1.0, 0.0, 3.0], [2.0, 3.0, 0.0]])
+    with pytest.raises(ValueError, match="n_residues"):
+        project_raw_scores_to_residues(bad_nd_mismatch, mode="edge", n_residues=5)
+
+    # Edge-list loop strictly rejects bool/float indices, bool weights, and malformed entries
+    for bad_edges in (
+        [(True, False, 5.0)],
+        [(0, np.bool_(True), 5.0)],
+        [(0.7, 1.9, 5.0)],
+        [(0, 1, True)],
+        [(0, 1)],
+        [(True, False, 1.0), (False, True, 2.0), (True, True, 3.0)],
+    ):
+        with pytest.raises(ValueError):
+            project_raw_scores_to_residues(bad_edges, mode="edge", n_residues=3)
+
+    # compute_coarse_block_diagnostics rejects bools, floats, and int64 overflow with ValueError
+    struct, _ = make_synthetic_struct_and_graph(n=20)
+    sc = np.linspace(0.0, 1.0, 20)
+    allo = [struct.residues[-1].key, struct.residues[-2].key]
+    for bad_blocks in (
+        [2**63] + [0] * 19,
+        [-(2**63) - 1] + [0] * 19,
+        [i % 2 == 0 for i in range(20)],
+        np.array([i % 2 == 0 for i in range(20)], dtype=bool),
+        [0.5] * 20,
+    ):
+        with pytest.raises(ValueError):
+            compute_coarse_block_diagnostics(struct, sc, bad_blocks, allo_keys=allo)  # type: ignore[arg-type]
+
+
+def test_projection_rejects_bool_inputs_in_edge_residue_and_pocket_modes() -> None:
+    """Reject bool/np.bool_ elements in dense edge, tuple-edge, residue, and pocket inputs."""
+    # Edge mode: tuple[tuple] 3x3 with bool endpoint (no dense fallback) + bool ndarray + bool nested lists
+    for bad_edge in (
+        ((True, 1, 0.5), (1, 2, 0.7), (0, 2, 0.3)),
+        np.array([[False, True], [True, False]], dtype=bool),
+        [[False, True], [True, False]],
+        np.array([[0.0, np.bool_(True)], [np.bool_(True), 0.0]], dtype=object),
+    ):
+        n_res = 3 if len(bad_edge) == 3 else 2
+        with pytest.raises(ValueError, match="bool"):
+            project_raw_scores_to_residues(bad_edge, mode="edge", n_residues=n_res)  # type: ignore[arg-type]
+
+    # Residue mode: bool ndarray, list, dict key/val
+    for bad_res in (
+        np.array([True, False], dtype=bool),
+        [True, False],
+        [0.5, np.bool_(True)],
+        {True: 0.5},
+        {0: True},
+    ):
+        with pytest.raises(ValueError, match="bool"):
+            project_raw_scores_to_residues(bad_res, mode="residue", n_residues=2)  # type: ignore[arg-type]
+
+    # Pocket mode: bool score or bool residue index
+    with pytest.raises(ValueError, match="bool"):
+        project_raw_scores_to_residues([([0, 1], True)], mode="pocket", n_residues=3)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="bool"):
+        project_raw_scores_to_residues([([True, 1], 0.5)], mode="pocket", n_residues=3)  # type: ignore[arg-type]
+
+
+def test_projection_rejects_bool_scores_and_deque_iterables(
+    make_synthetic_struct_and_graph: Any,
+) -> None:
+    """Reject bool arrays, lists, deques, and generators in project_to_top5_sites and related projection APIs."""
+    ca = np.column_stack([np.arange(6, dtype=float) * 3.8, np.zeros(6), np.zeros(6)])
+    keys = [f"A:{i + 1}" for i in range(6)]
+    for bad_scores in (
+        np.array([True, False, True, False, True, False], dtype=bool),
+        [True, False, True, False, True, False],
+        deque([True, False, True, False, True, False]),
+        (x % 2 == 0 for x in range(6)),
+    ):
+        with pytest.raises(ValueError, match="bool"):
+            project_to_top5_sites(bad_scores, ca, keys)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="bool"):
+        project_raw_scores_to_residues(deque([True, False]), mode="residue", n_residues=2)
+
+    struct, _ = make_synthetic_struct_and_graph(n=10)
+    bool_arr = np.array([i % 2 == 0 for i in range(10)], dtype=bool)
+    with pytest.raises(ValueError, match="bool"):
+        extract_native_discrete_pocket_sites(struct, bool_arr)
+    with pytest.raises(ValueError, match="bool"):
+        compute_coarse_block_diagnostics(struct, bool_arr, [0] * 10, allo_keys=[struct.residues[-1].key])
+
+
+def test_projection_rejects_complex_and_bool_inputs() -> None:
+    """Projection APIs reject complex and bool inputs cleanly with zero ComplexWarnings."""
+    ca = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0], [15.0, 0.0, 0.0]])
+    keys = ["A:1", "A:2", "A:3", "A:4"]
+    s_cplx = np.array([1.0 + 2j, 2.0 + 3j, 3.0 + 4j, 4.0 + 5j])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError, match="complex"):
+            project_raw_scores_to_residues(s_cplx, mode="residue")
+        with pytest.raises(ValueError, match="complex"):
+            project_raw_scores_to_residues(np.eye(4) + 1j * np.ones((4, 4)), mode="edge")
+        with pytest.raises(ValueError, match="complex"):
+            project_raw_scores_to_residues([([0, 1], 1.0 + 2j)], mode="pocket", n_residues=4)
+        with pytest.raises(ValueError, match="complex"):
+            project_to_top5_sites(s_cplx, ca, keys)
+        with pytest.raises(ValueError, match="complex"):
+            project_to_top5_sites([1.0, 2.0, 3.0, 4.0], ca.astype(np.complex128) + 1j, keys)
+        with pytest.raises(ValueError, match="bool"):
+            project_to_top5_sites([1.0, 2.0, 3.0, 4.0], ca, keys, rsasa=np.array([True, False, True, False]))  # type: ignore[arg-type]
+    assert not caught
+
+
+def test_projection_helpers_reject_complex_bool_and_nonfinite() -> None:
+    """Public projection geometry helpers reject complex, bool, and non-finite inputs with zero warnings."""
+    ca = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0], [15.0, 0.0, 0.0]])
+    ca_c = ca.astype(np.complex128) + 1j
+    ca_b = np.ones((4, 3), dtype=bool)
+    ca_nan = ca.copy()
+    ca_nan[0, 0] = np.nan
+    r_vec = np.array([0.2, 0.4, 0.6, 0.8])
+    b_vec = np.array([True, False, True, False], dtype=bool)
+    n_vec = np.array([1, 2, 2, 1])
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for bad_ca in (ca_c, ca_b, ca_nan):
+            with pytest.raises(ValueError):
+                compute_ortho_exclusion_mask(4, bad_ca, [0])  # type: ignore[arg-type]
+            with pytest.raises(ValueError):
+                build_surface_and_distal_mask(bad_ca, None, r_vec, n_vec, [0])  # type: ignore[arg-type]
+            with pytest.raises(ValueError):
+                detect_elongated_coiled_coil(bad_ca)  # type: ignore[arg-type]
+            with pytest.raises(ValueError):
+                compute_geodesic_distance_matrix(bad_ca)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="bool"):
+            build_surface_and_distal_mask(ca, None, b_vec, n_vec, [0])  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="complex"):
+            compute_ortho_exclusion_mask(
+                4, ca, [0], ortho_partner_coords=np.array([[1.0 + 1j, 0.0, 0.0]]), ortho_buffer_A=4.0
+            )
+        with pytest.raises(ValueError, match="finite"):
+            compute_ortho_exclusion_mask(
+                4, ca, [0], ortho_partner_coords=np.array([[np.nan, 0.0, 0.0]]), ortho_buffer_A=0.0
+            )
+    assert not caught
+
+
+def test_projection_hyperparameter_and_k_cand_validation() -> None:
+    """project_to_top5_sites validates all clustering hyperparameters and compute_k_cand validates n_surf."""
+    coords = np.array([[float(i * 9.5), 0.0, 0.0] for i in range(20)], dtype=np.float64)
+    keys = [f"A:{i + 1}" for i in range(20)]
+    scores = np.linspace(0.1, 1.0, 20)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for bad_kw in (
+            {"max_diameter_A": float("nan")},
+            {"max_diameter_A": 0.0},
+            {"max_diameter_A": -5.0},
+            {"max_diameter_A": True},
+            {"top_m_score_mean": 0},
+            {"top_m_score_mean": -1},
+            {"top_m_score_mean": True},
+            {"min_cluster_size": 0},
+            {"min_cluster_size": False},
+            {"min_centroid_sep_A": -1.0},
+            {"min_centroid_sep_A": float("nan")},
+            {"top_k_sites": 0},
+            {"top_k_sites": True},
+            {"geodesic_cutoff_A": 0.0},
+            {"geodesic_cutoff_A": float("inf")},
+            {"rsasa_min": 1.5},
+            {"rsasa_min": -0.1},
+            {"burial_pct": 105.0},
+            {"burial_pct": float("nan")},
+        ):
+            with pytest.raises(ValueError):
+                project_to_top5_sites(scores, coords, keys, use_geodesic=False, **bad_kw)  # type: ignore[arg-type]
+
+        for bad_ns in (True, False, -5, 1.5, float("nan")):
+            with pytest.raises(ValueError):
+                compute_k_cand(bad_ns)  # type: ignore[arg-type]
+    assert not caught
+
+
+def test_projection_secondary_api_hyperparameter_validation(
+    make_synthetic_struct_and_graph: Any,
+) -> None:
+    """Secondary public projection APIs strictly validate integer and finite float hyperparameters."""
+    struct, _ = make_synthetic_struct_and_graph(n=20)
+    n = len(struct.residues)
+    scores = np.linspace(0.1, 1.0, n)
+    allo = [struct.residues[-1].key, struct.residues[-2].key]
+
+    # project_raw_scores_to_residues rejects bool/negative/non-int n_residues
+    for bad_n in (True, False, -1, 2.5):
+        with pytest.raises(ValueError, match="n_residues"):
+            project_raw_scores_to_residues([1.0, 2.0], mode="residue", n_residues=bad_n)  # type: ignore[arg-type]
+
+    # project_symmetry_collapsed_top5_sites rejects invalid top_k_sites and symmetry_overlap_ji
+    for bad_k in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="top_k_sites"):
+            project_symmetry_collapsed_top5_sites(struct, scores, top_k_sites=bad_k)  # type: ignore[arg-type]
+    for bad_ji in (float("nan"), float("inf"), -0.1, 1.1, True):
+        with pytest.raises(ValueError, match="symmetry_overlap_ji"):
+            project_symmetry_collapsed_top5_sites(
+                struct,
+                scores,
+                symmetry_overlap_ji=bad_ji,  # type: ignore[arg-type]
+            )
+
+    # extract_native_discrete_pocket_sites rejects invalid pocket/cutoff/level hyperparameters
+    for bad_kw in (
+        {"min_pocket_size": 0},
+        {"min_pocket_size": True},
+        {"component_cutoff_A": -5.0},
+        {"component_cutoff_A": 0.0},
+        {"component_cutoff_A": float("nan")},
+        {"component_cutoff_A": True},
+        {"max_distinct_levels": 0},
+        {"max_components_per_level": 0},
+        {"top_k_sites": 0},
+        {"ortho_buffer_A": -1.0},
+        {"ortho_buffer_A": float("nan")},
+    ):
+        with pytest.raises(ValueError):
+            extract_native_discrete_pocket_sites(struct, scores, **bad_kw)  # type: ignore[arg-type]
+
+    # compute_coarse_block_diagnostics rejects non-positive/bool top_k_blocks
+    for bad_k_blocks in (0, -2, True, False, 1.5):
+        with pytest.raises(ValueError, match="top_k_blocks"):
+            compute_coarse_block_diagnostics(
+                struct,
+                scores,
+                [0] * n,
+                allo_keys=allo,
+                top_k_blocks=bad_k_blocks,  # type: ignore[arg-type]
+            )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -11,7 +12,8 @@ from typing import Any, Literal, get_args
 import numpy as np
 from rich.table import Table
 
-from evalpipe import HARNESS_VERSION
+from evalpipe._validation import loads_json_no_duplicate_keys as _loads_json_no_duplicate_keys
+from evalpipe._version import HARNESS_VERSION
 from evalpipe.contract import (
     CRASH_FAILURE_STATUSES,
     FAILED_STATUSES,
@@ -24,9 +26,12 @@ from evalpipe.contract import (
     TaxonomyGroup,
 )
 from evalpipe.stats import (
+    bayesian_signed_rank_rope,
+    bootstrap_rank1_stability,
     evaluate_neutral_superiority_gate,
     holm_bonferroni,
     paired_wilcoxon_signed_rank,
+    tost_rope_equivalence,
 )
 
 VALID_TAXONOMY_GROUPS: frozenset[str] = frozenset(get_args(TaxonomyGroup))
@@ -36,7 +41,20 @@ def _load_run_report(path: str | Path) -> EvaluationRunReport:
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"Evaluation run report not found: {p}")
-    return EvaluationRunReport.model_validate_json(p.read_text(encoding="utf-8"))
+    raw_doc = _loads_json_no_duplicate_keys(p.read_text(encoding="utf-8"))
+    return EvaluationRunReport.model_validate(raw_doc)
+
+
+def _assert_unique_record_target_ids(report: EvaluationRunReport, *, role: str) -> None:
+    """Fail closed if an ``EvaluationRunReport`` contains duplicate ``target_id`` records."""
+    seen: set[str] = set()
+    dups: set[str] = set()
+    for rec in report.records:
+        if rec.target_id in seen:
+            dups.add(rec.target_id)
+        seen.add(rec.target_id)
+    if dups:
+        raise ValueError(f"Duplicate target_id(s) in {role} '{report.solver_metadata.solver_name}': {sorted(dups)[:5]}")
 
 
 def _extract_paired_records(
@@ -44,10 +62,10 @@ def _extract_paired_records(
     candidate: EvaluationRunReport,
 ) -> list[tuple[TargetEvalRecord, TargetEvalRecord]]:
     """Align non-blind target records by ``target_id`` in baseline order."""
+    _assert_unique_record_target_ids(baseline, role="baseline")
+    _assert_unique_record_target_ids(candidate, role="candidate")
     base_non_blind = [r for r in baseline.records if r.stratum not in ("blind", "rigid_negative")]
-    cand_by_id = {
-        r.target_id: r for r in candidate.records if r.stratum not in ("blind", "rigid_negative")
-    }
+    cand_by_id = {r.target_id: r for r in candidate.records if r.stratum not in ("blind", "rigid_negative")}
 
     base_ids = [r.target_id for r in base_non_blind]
     if set(base_ids) != set(cand_by_id.keys()):
@@ -112,7 +130,7 @@ def _collapse_pairs_by_cluster_stratum(
     np.ndarray,
     list[str],
 ]:
-    """Collapse pairs by ``(homolog_cluster, stratum)`` for strict stratum purity (Protocol v3.4)."""
+    """Collapse pairs by ``(homolog_cluster, stratum)`` for strict stratum purity (Protocol v3.5)."""
     clusters: dict[str, list[tuple[TargetEvalRecord, TargetEvalRecord]]] = {}
     for b, c in pairs:
         base_cid = str(b.covariates.get("homolog_cluster") or b.target_id)
@@ -135,25 +153,14 @@ def _collapse_pairs_by_cluster_stratum(
         members = clusters[cid]
         c_pr_b.append(float(np.mean([float(b.pr_auc or 0.0) for b, _ in members])))
         c_pr_c.append(float(np.mean([float(c.pr_auc or 0.0) for _, c in members])))
-        c_au_b.append(
-            float(np.mean([float(b.auroc if b.auroc is not None else 0.5) for b, _ in members]))
-        )
-        c_au_c.append(
-            float(np.mean([float(c.auroc if c.auroc is not None else 0.5) for _, c in members]))
-        )
+        c_au_b.append(float(np.mean([float(b.auroc if b.auroc is not None else 0.5) for b, _ in members])))
+        c_au_c.append(float(np.mean([float(c.auroc if c.auroc is not None else 0.5) for _, c in members])))
         c_ji_b.append(float(np.mean([float(b.max_ji_top5 or 0.0) for b, _ in members])))
         c_ji_c.append(float(np.mean([float(c.max_ji_top5 or 0.0) for _, c in members])))
         c_hit_b.append(float(np.mean([1.0 if b.top5_hit else 0.0 for b, _ in members])))
         c_hit_c.append(float(np.mean([1.0 if c.top5_hit else 0.0 for _, c in members])))
         c_pi.append(
-            float(
-                np.mean(
-                    [
-                        float(b.pi_p if b.pi_p is not None and b.pi_p > 0.0 else 1e-4)
-                        for b, _ in members
-                    ]
-                )
-            )
+            float(np.mean([float(b.pi_p if b.pi_p is not None and b.pi_p > 0.0 else 1e-4) for b, _ in members]))
         )
         c_ndist.append(float(np.mean([float(max(1, b.n_distal_eligible)) for b, _ in members])))
         c_strata.append(members[0][0].stratum)
@@ -182,7 +189,7 @@ def _cluster_collapsed_paired_comparison(
     p_holm_pr_auc: float | None = None,
     p_holm_auroc: float | None = None,
 ) -> dict[str, Any]:
-    """Stratum-pure family-cluster-collapsed paired comparison with Holm-Bonferroni correction (Protocol v3.4)."""
+    """Stratum-pure family-cluster-collapsed paired comparison with Holm-Bonferroni correction (Protocol v3.5)."""
     if not pairs:
         return {
             "n_clusters": 0,
@@ -239,9 +246,7 @@ def _cluster_collapsed_paired_comparison(
     return {
         "n_clusters": len(clusters),
         "n_paired_targets": len(pairs),
-        "multi_member_clusters": {
-            cid: len(members) for cid, members in clusters.items() if len(members) > 1
-        },
+        "multi_member_clusters": {cid: len(members) for cid, members in clusters.items() if len(members) > 1},
         "mean_pr_auc_baseline": float(np.mean(pr_b_arr)),
         "mean_pr_auc_candidate": float(np.mean(pr_c_arr)),
         "delta_pr_auc": float(np.mean(pr_c_arr - pr_b_arr)),
@@ -263,28 +268,34 @@ def _format_track_label(
     uses_external_ml: bool,
     paradigm: str | None = None,
     taxonomy_group: str | None = None,
+    hybrid_subtype: str | None = None,
+    hardware_tier: str | None = None,
 ) -> str:
-    """Render a clear Track label distinguishing physics, ML/DL, hybrid, and quantum/NISQ solvers."""
+    """Render a clear MECE 5-Paradigm Track label distinguishing classical, ML/DL, hybrid, and quantum solvers."""
+    is_quantum = (paradigm == "quantum") or (taxonomy_group == "quantum")
+    q_tag = str(hardware_tier) if hardware_tier and hardware_tier != "classical_cpu_gpu" else "Quantum"
+    h_tag = f"Hybrid:{hybrid_subtype}" if hybrid_subtype else "Hybrid"
+
+    if track == "A":
+        if is_quantum:
+            return f"A ({q_tag})"
+        if paradigm == "hybrid_prior" or taxonomy_group == "hybrid":
+            return f"A ({h_tag})"
+        return "A"
     if track == "B":
-        if paradigm == "hardware_nisq" or taxonomy_group == "hardware_nisq":
-            return "B (NISQ)"
-        if paradigm == "quantum_propagator" or taxonomy_group == "quantum_propagator":
-            return "B (Quantum)"
-        if paradigm == "coarse_grained" or taxonomy_group == "coarse_grained":
-            return "B (Coarse-Grained)"
+        if is_quantum:
+            return f"B ({q_tag})"
+        if paradigm == "hybrid_prior" or taxonomy_group == "hybrid":
+            return f"B ({h_tag})"
         if uses_external_ml or paradigm == "ml_dl" or taxonomy_group in ("traditional_ml", "deep_learning"):
             return "B (ML)"
-        if paradigm == "hybrid_prior" or taxonomy_group == "hybrid":
-            return "B (Hybrid)"
         return "B (Physics)"
     if track == "C":
-        if paradigm == "hardware_nisq" or taxonomy_group == "hardware_nisq":
-            return "C (NISQ)"
-        if paradigm == "quantum_propagator" or taxonomy_group == "quantum_propagator":
-            return "C (Quantum)"
+        if is_quantum:
+            return f"C ({q_tag})"
         if paradigm == "hybrid_prior" or taxonomy_group == "hybrid":
-            return "C (Hybrid)"
-        if uses_external_ml or paradigm == "ml_dl":
+            return f"C ({h_tag})"
+        if uses_external_ml or paradigm == "ml_dl" or taxonomy_group in ("traditional_ml", "deep_learning"):
             return "C (ML)"
         return "C"
     return track
@@ -321,21 +332,13 @@ def _records_subset_rates(recs: list[TargetEvalRecord]) -> dict[str, Any]:
         "n_ok": len(ok_recs),
         "completion_rate": float(len(ok_recs) / len(recs)),
         "mean_pr_auc": float(np.mean([float(r.pr_auc or 0.0) for r in recs])),
-        "mean_auroc": float(
-            np.mean([float(r.auroc if r.auroc is not None else 0.5) for r in recs])
-        ),
+        "mean_auroc": float(np.mean([float(r.auroc if r.auroc is not None else 0.5) for r in recs])),
         "mean_max_ji_top5": float(np.mean([float(r.max_ji_top5 or 0.0) for r in recs])),
         "top5_hit_rate": float(np.mean([1.0 if r.top5_hit else 0.0 for r in recs])),
-        "top5_any_overlap_rate": float(
-            np.mean([1.0 if r.top5_any_overlap else 0.0 for r in recs])
-        ),
-        "completed_mean_pr_auc": (
-            float(np.mean([float(r.pr_auc or 0.0) for r in ok_recs])) if ok_recs else None
-        ),
+        "top5_any_overlap_rate": float(np.mean([1.0 if r.top5_any_overlap else 0.0 for r in recs])),
+        "completed_mean_pr_auc": (float(np.mean([float(r.pr_auc or 0.0) for r in ok_recs])) if ok_recs else None),
         "completed_mean_auroc": (
-            float(np.mean([float(r.auroc if r.auroc is not None else 0.5) for r in ok_recs]))
-            if ok_recs
-            else None
+            float(np.mean([float(r.auroc if r.auroc is not None else 0.5) for r in ok_recs])) if ok_recs else None
         ),
         "completed_mean_max_ji_top5": (
             float(np.mean([float(r.max_ji_top5 or 0.0) for r in ok_recs])) if ok_recs else None
@@ -359,6 +362,8 @@ def _track_parity(
         "same_track_A",
         "same_track_B",
         "same_track_C",
+        "track_C_vs_A_coarsened_canonical",
+        "track_C_vs_B_hardware_constrained",
         "cross_track_warning",
         "seed_mismatch_warning",
         "ml_vs_physics_warning",
@@ -367,28 +372,54 @@ def _track_parity(
     Literal["same_seed_regime", "seeded_vs_unseeded_warning"],
     Literal["same_ml_regime", "ml_vs_physics_cross_paradigm"],
 ]:
-    """Evaluate symmetric Track, Seed, and ML parity across all formal paradigms (Protocol v3.4)."""
+    """Evaluate symmetric Track, Seed, and ML parity across all 5 formal paradigms (Protocol v3.5).
+
+    Track A (Fixed-Graph) vs Track B (Custom/ML) remains strictly ``cross_track_warning``.
+    Track C (Coarse-Graining / Finite-Shot / Hardware-Realism) is comparable against:
+    - Track A (``track_C_vs_A_coarsened_canonical``) iff the Track C solver consumes the
+      canonical ``GraphBundle`` without custom graphs or external ML and matches seed regime;
+    - Track B (``track_C_vs_B_hardware_constrained``) under matching seed regime.
+    """
     seed_parity: Literal["same_seed_regime", "seeded_vs_unseeded_warning"] = (
         "same_seed_regime"
         if base_meta.uses_orthosteric_seed == cand_meta.uses_orthosteric_seed
         else "seeded_vs_unseeded_warning"
     )
     ml_parity: Literal["same_ml_regime", "ml_vs_physics_cross_paradigm"] = (
-        "same_ml_regime"
-        if base_meta.uses_external_ml == cand_meta.uses_external_ml
-        else "ml_vs_physics_cross_paradigm"
+        "same_ml_regime" if base_meta.uses_external_ml == cand_meta.uses_external_ml else "ml_vs_physics_cross_paradigm"
     )
-    if base_meta.track != cand_meta.track:
+
+    tracks = {base_meta.track, cand_meta.track}
+    if len(tracks) == 1:
+        if seed_parity != "same_seed_regime":
+            return "seed_mismatch_warning", False, seed_parity, ml_parity
+        if ml_parity == "ml_vs_physics_cross_paradigm":
+            return "ml_vs_physics_warning", True, seed_parity, ml_parity
+        if base_meta.track == "A":
+            return "same_track_A", True, seed_parity, ml_parity
+        if base_meta.track == "B":
+            return "same_track_B", True, seed_parity, ml_parity
+        return "same_track_C", True, seed_parity, ml_parity
+
+    if tracks == {"A", "C"}:
+        c_meta = cand_meta if cand_meta.track == "C" else base_meta
+        c_consumes_canon = (
+            bool(c_meta.consumes_canonical_graph)
+            if c_meta.consumes_canonical_graph is not None
+            else (not c_meta.uses_custom_graph)
+        )
+        if (not c_meta.uses_custom_graph) and (not c_meta.uses_external_ml) and c_consumes_canon:
+            if seed_parity != "same_seed_regime":
+                return "seed_mismatch_warning", False, seed_parity, ml_parity
+            return "track_C_vs_A_coarsened_canonical", True, seed_parity, ml_parity
         return "cross_track_warning", False, seed_parity, ml_parity
-    if seed_parity != "same_seed_regime":
-        return "seed_mismatch_warning", False, seed_parity, ml_parity
-    if ml_parity == "ml_vs_physics_cross_paradigm":
-        return "ml_vs_physics_warning", True, seed_parity, ml_parity
-    if base_meta.track == "A":
-        return "same_track_A", True, seed_parity, ml_parity
-    if base_meta.track == "B":
-        return "same_track_B", True, seed_parity, ml_parity
-    return "same_track_C", True, seed_parity, ml_parity
+
+    if tracks == {"B", "C"}:
+        if seed_parity != "same_seed_regime":
+            return "seed_mismatch_warning", False, seed_parity, ml_parity
+        return "track_C_vs_B_hardware_constrained", True, seed_parity, ml_parity
+
+    return "cross_track_warning", False, seed_parity, ml_parity
 
 
 def _apply_holm_with_family_size(
@@ -396,6 +427,8 @@ def _apply_holm_with_family_size(
     family_size: int | None = None,
 ) -> list[float]:
     """Compute step-down Holm-Bonferroni adjusted p-values for an explicit family size m."""
+    if family_size is not None and int(family_size) <= 0:
+        raise ValueError(f"family_size must be a positive integer (>= 1), got {family_size}.")
     if not raw_p_values:
         return []
     m_eff = max(len(raw_p_values), int(family_size)) if family_size is not None else len(raw_p_values)
@@ -421,7 +454,7 @@ def compare_runs(
 ) -> ComparisonReport:
     """Compare one or more candidate ``EvaluationRunReport`` JSONs against a baseline.
 
-    Enforces (Protocol v3.4):
+    Enforces (Protocol v3.5):
     1. Hard fairness guard: ``tier``, ``manifest_sha256``, ``eval_mode``, ``beta``,
        ``harness_version``, ``seed``, and ``invariance_check.passed`` parity MUST match
        (and no run with ``invariance_check.passed == False`` may be compared).
@@ -430,7 +463,7 @@ def compare_runs(
        mismatches emit distinct ``SEED_REGIME_UNCOMPARABLE``.
     3. Two-pass one-sided superiority Holm-Bonferroni multiplicity correction
        (``p_one_sided_greater``, clamped to ``1.0`` whenever ``mean_diff <= 0`` or
-       ``median_diff <= 0`` so inferior solvers can NEVER consume top Holm multipliers)
+       ``r_rb <= 0`` so inferior solvers can NEVER consume top Holm multipliers)
        in BOTH primary and family-cluster-collapsed comparisons, plus optional global
        ``m_global`` co-reporting.
     4. Stratum-pure ``(homolog_cluster, stratum)`` collapsing, order-invariant BCa
@@ -439,22 +472,60 @@ def compare_runs(
     """
     if not candidate_paths:
         raise ValueError("candidate_paths must contain at least one candidate run report.")
+    if holm_family_size is not None:
+        if (
+            isinstance(holm_family_size, (bool, np.bool_))
+            or not isinstance(holm_family_size, (int, np.integer))
+            or int(holm_family_size) <= 0
+        ):
+            raise ValueError(
+                f"holm_family_size must be a positive integer (>= 1), not "
+                f"{type(holm_family_size).__name__} ({holm_family_size!r})."
+            )
+    if global_holm_family_size is not None:
+        if (
+            isinstance(global_holm_family_size, (bool, np.bool_))
+            or not isinstance(global_holm_family_size, (int, np.integer))
+            or int(global_holm_family_size) <= 0
+        ):
+            raise ValueError(
+                f"global_holm_family_size must be a positive integer (>= 1), not "
+                f"{type(global_holm_family_size).__name__} ({global_holm_family_size!r})."
+            )
+
+    if (
+        isinstance(n_resamples, (bool, np.bool_))
+        or not isinstance(n_resamples, (int, np.integer))
+        or int(n_resamples) <= 0
+    ):
+        raise ValueError(
+            f"n_resamples must be a positive integer (>= 1), not {type(n_resamples).__name__} ({n_resamples!r})."
+        )
+    if isinstance(seed, (bool, np.bool_)) or not isinstance(seed, (int, np.integer)):
+        raise ValueError(f"seed must be an integer (not bool), got {type(seed).__name__} ({seed!r}).")
 
     base_p = Path(baseline_path)
     cand_ps = [Path(p) for p in candidate_paths]
     baseline = _load_run_report(base_p)
     candidates = [_load_run_report(p) for p in cand_ps]
 
-    if baseline.invariance_check is not None and not bool(baseline.invariance_check.get("passed")):
+    if baseline.invariance_check is not None and baseline.invariance_check.get("passed") is not True:
         raise ValueError(
             f"Fairness guard: baseline '{baseline.solver_metadata.solver_name}' failed invariance_check ({base_p})."
         )
-    base_inv_passed = bool(
-        baseline.invariance_check is not None and baseline.invariance_check.get("passed") is True
-    )
+    base_inv_passed = baseline.invariance_check is not None and baseline.invariance_check.get("passed") is True
+
+    _assert_unique_record_target_ids(baseline, role="baseline")
+    if isinstance(baseline.beta, (bool, np.bool_)) or not math.isfinite(float(baseline.beta)):
+        raise ValueError(
+            f"Fairness guard: baseline '{baseline.solver_metadata.solver_name}' has invalid non-finite "
+            f"beta={baseline.beta!r} ({base_p})."
+        )
+    base_beta = float(baseline.beta)
 
     # Hard fairness checks across all runs.
     for cand_p, cand in zip(cand_ps, candidates, strict=True):
+        _assert_unique_record_target_ids(cand, role="candidate")
         if cand.tier != baseline.tier:
             raise ValueError(
                 f"Fairness mismatch: baseline tier='{baseline.tier}' != candidate tier='{cand.tier}' ({cand_p})."
@@ -469,7 +540,12 @@ def compare_runs(
                 f"Fairness mismatch: baseline eval_mode='{baseline.eval_mode}' != "
                 f"candidate eval_mode='{cand.eval_mode}' ({cand_p})."
             )
-        if abs(float(cand.beta) - float(baseline.beta)) > 1e-9:
+        if isinstance(cand.beta, (bool, np.bool_)) or not math.isfinite(float(cand.beta)):
+            raise ValueError(
+                f"Fairness mismatch: candidate '{cand.solver_metadata.solver_name}' has invalid non-finite "
+                f"beta={cand.beta!r} ({cand_p})."
+            )
+        if abs(float(cand.beta) - base_beta) > 1e-9:
             raise ValueError(
                 f"Fairness mismatch: baseline beta={baseline.beta} != candidate beta={cand.beta} ({cand_p})."
             )
@@ -482,13 +558,11 @@ def compare_runs(
             raise ValueError(
                 f"Fairness mismatch: baseline seed={baseline.seed} != candidate seed={cand.seed} ({cand_p})."
             )
-        if cand.invariance_check is not None and not bool(cand.invariance_check.get("passed")):
+        if cand.invariance_check is not None and cand.invariance_check.get("passed") is not True:
             raise ValueError(
                 f"Fairness guard: candidate '{cand.solver_metadata.solver_name}' failed invariance_check ({cand_p})."
             )
-        cand_inv_passed = bool(
-            cand.invariance_check is not None and cand.invariance_check.get("passed") is True
-        )
+        cand_inv_passed = cand.invariance_check is not None and cand.invariance_check.get("passed") is True
         if cand_inv_passed != base_inv_passed:
             raise ValueError(
                 f"Fairness mismatch: baseline invariance_check.passed={base_inv_passed} != "
@@ -499,9 +573,7 @@ def compare_runs(
     if taxonomy_group is not None and taxonomy_group != "all":
         if taxonomy_group not in VALID_TAXONOMY_GROUPS:
             valid_list = ", ".join(sorted(["all", *VALID_TAXONOMY_GROUPS]))
-            raise ValueError(
-                f"Invalid taxonomy_group '{taxonomy_group}'. Valid values: {valid_list}."
-            )
+            raise ValueError(f"Invalid taxonomy_group '{taxonomy_group}'. Valid values: {valid_list}.")
         filtered = [
             (p, c)
             for p, c in zip(cand_ps, candidates, strict=True)
@@ -517,38 +589,25 @@ def compare_runs(
     selected_base_records = base_non_blind
 
     if subset_active:
-        include_set = (
-            {str(t).strip() for t in target_ids if str(t).strip()}
-            if target_ids is not None
-            else None
-        )
+        include_set = {str(t).strip() for t in target_ids if str(t).strip()} if target_ids is not None else None
         exclude_set = (
-            {str(t).strip() for t in exclude_targets if str(t).strip()}
-            if exclude_targets is not None
-            else set()
+            {str(t).strip() for t in exclude_targets if str(t).strip()} if exclude_targets is not None else set()
         )
         all_base_ids = {r.target_id for r in baseline.records}
         if include_set is not None:
             unknown_ids = sorted(include_set - all_base_ids)
             if unknown_ids:
-                raise ValueError(
-                    f"Unknown target_ids not found in baseline report: {unknown_ids[:5]}"
-                )
+                raise ValueError(f"Unknown target_ids not found in baseline report: {unknown_ids[:5]}")
         selected_base_records = [
             r
             for r in base_non_blind
-            if (include_set is None or r.target_id in include_set)
-            and r.target_id not in exclude_set
+            if (include_set is None or r.target_id in include_set) and r.target_id not in exclude_set
         ]
         selected_ids = [r.target_id for r in selected_base_records]
         if not selected_ids:
-            raise ValueError(
-                "Target subset filter selected 0 non-blind targets for comparison."
-            )
+            raise ValueError("Target subset filter selected 0 non-blind targets for comparison.")
         selected_id_set = set(selected_ids)
-        excluded_ids = [
-            r.target_id for r in base_non_blind if r.target_id not in selected_id_set
-        ]
+        excluded_ids = [r.target_id for r in base_non_blind if r.target_id not in selected_id_set]
         target_subset_applied = {
             "n_selected": len(selected_ids),
             "target_ids": selected_ids,
@@ -556,11 +615,6 @@ def compare_runs(
         }
 
     base_rates = _records_subset_rates(selected_base_records)
-    base_overall = (
-        base_rates
-        if subset_active
-        else baseline.aggregate_summary.get("overall", base_rates)
-    )
     base_meta = baseline.solver_metadata
     leaderboard: list[dict[str, Any]] = [
         {
@@ -576,6 +630,8 @@ def compare_runs(
                 base_meta.uses_external_ml,
                 base_meta.paradigm,
                 base_meta.taxonomy_group,
+                base_meta.hybrid_subtype,
+                base_meta.hardware_tier,
             ),
             "uses_orthosteric_seed": base_meta.uses_orthosteric_seed,
             "uses_external_ml": base_meta.uses_external_ml,
@@ -583,22 +639,20 @@ def compare_runs(
             "n_total": base_rates["n_total"],
             "n_ok": base_rates["n_ok"],
             "completion_rate": base_rates["completion_rate"],
-            "mean_pr_auc": base_overall.get("mean_pr_auc"),
-            "mean_auroc": base_overall.get("mean_auroc"),
-            "mean_max_ji_top5": base_overall.get("mean_max_ji_top5"),
+            "mean_pr_auc": base_rates["mean_pr_auc"],
+            "mean_auroc": base_rates["mean_auroc"],
+            "mean_max_ji_top5": base_rates["mean_max_ji_top5"],
             "completed_mean_pr_auc": base_rates["completed_mean_pr_auc"],
             "completed_mean_auroc": base_rates["completed_mean_auroc"],
             "completed_mean_max_ji_top5": base_rates["completed_mean_max_ji_top5"],
-            "top5_hit_rate": base_overall.get("top5_hit_rate"),
-            "top5_any_overlap_rate": base_overall.get("top5_any_overlap_rate"),
+            "top5_hit_rate": base_rates["top5_hit_rate"],
+            "top5_any_overlap_rate": base_rates["top5_any_overlap_rate"],
             "delta_pr_auc": 0.0,
             "delta_auroc": 0.0,
             "delta_max_ji_top5": 0.0,
             "median_runtime_sec": base_rates["median_runtime_sec"],
             "mean_runtime_sec": base_rates["mean_runtime_sec"],
-            "n_failed": (
-                base_rates["n_failed"] if subset_active else baseline.n_failed
-            ),
+            "n_failed": base_rates["n_failed"],
             "parity_status": f"same_track_{base_meta.track}",
             "verdict": "BASELINE",
         }
@@ -618,20 +672,29 @@ def compare_runs(
         if selected_id_set is not None:
             pairs = [(b, c) for b, c in pairs if b.target_id in selected_id_set]
         if not pairs:
-            raise ValueError(
-                f"No non-blind paired targets available to compare '{cand.solver_metadata.solver_name}'."
-            )
+            raise ValueError(f"No non-blind paired targets available to compare '{cand.solver_metadata.solver_name}'.")
 
         pr_base = np.asarray([float(b.pr_auc or 0.0) for b, _ in pairs], dtype=np.float64)
         pr_cand = np.asarray([float(c.pr_auc or 0.0) for _, c in pairs], dtype=np.float64)
-        au_base = np.asarray(
-            [float(b.auroc if b.auroc is not None else 0.5) for b, _ in pairs], dtype=np.float64
-        )
-        au_cand = np.asarray(
-            [float(c.auroc if c.auroc is not None else 0.5) for _, c in pairs], dtype=np.float64
-        )
+        au_base = np.asarray([float(b.auroc if b.auroc is not None else 0.5) for b, _ in pairs], dtype=np.float64)
+        au_cand = np.asarray([float(c.auroc if c.auroc is not None else 0.5) for _, c in pairs], dtype=np.float64)
         ji_base = np.asarray([float(b.max_ji_top5 or 0.0) for b, _ in pairs], dtype=np.float64)
         ji_cand = np.asarray([float(c.max_ji_top5 or 0.0) for _, c in pairs], dtype=np.float64)
+        for arr_label, arr_vec in (
+            ("pr_auc (baseline)", pr_base),
+            ("pr_auc (candidate)", pr_cand),
+            ("auroc (baseline)", au_base),
+            ("auroc (candidate)", au_cand),
+            ("max_ji_top5 (baseline)", ji_base),
+            ("max_ji_top5 (candidate)", ji_cand),
+        ):
+            if not np.all(np.isfinite(arr_vec)):
+                raise ValueError(
+                    f"Non-finite values in {arr_label} for candidate '{cand.solver_metadata.solver_name}'."
+                )
+        for b_rec, _ in pairs:
+            if b_rec.pi_p is not None and not math.isfinite(float(b_rec.pi_p)):
+                raise ValueError(f"Non-finite pi_p={b_rec.pi_p!r} for target '{b_rec.target_id}'.")
         pi_vals = np.asarray(
             [float(b.pi_p if b.pi_p is not None and b.pi_p > 0.0 else 1e-4) for b, _ in pairs],
             dtype=np.float64,
@@ -647,7 +710,7 @@ def compare_runs(
             cand.solver_metadata,
         )
         # Use one-sided superiority p-values (clamped to 1.0 whenever mean_diff <= 0
-        # or median_diff <= 0) for step-down Holm-Bonferroni so inferior solvers never
+        # or r_rb <= 0) for step-down Holm-Bonferroni so inferior solvers never
         # consume top Holm multipliers.
         w_pr_raw = float(paired_wilcoxon_signed_rank(pr_cand, pr_base)["p_one_sided_greater"])
         w_au_raw = float(paired_wilcoxon_signed_rank(au_cand, au_base)["p_one_sided_greater"])
@@ -655,12 +718,8 @@ def compare_runs(
         cc_tuple = _collapse_pairs_by_cluster_stratum(pairs)
         cc_clusters = cc_tuple[0]
         if len(cc_clusters) >= 2:
-            cc_w_pr_raw = float(
-                paired_wilcoxon_signed_rank(cc_tuple[2], cc_tuple[1])["p_one_sided_greater"]
-            )
-            cc_w_au_raw = float(
-                paired_wilcoxon_signed_rank(cc_tuple[4], cc_tuple[3])["p_one_sided_greater"]
-            )
+            cc_w_pr_raw = float(paired_wilcoxon_signed_rank(cc_tuple[2], cc_tuple[1])["p_one_sided_greater"])
+            cc_w_au_raw = float(paired_wilcoxon_signed_rank(cc_tuple[4], cc_tuple[3])["p_one_sided_greater"])
         else:
             cc_w_pr_raw = 1.0
             cc_w_au_raw = 1.0
@@ -707,9 +766,7 @@ def compare_runs(
     cc_adj_au_list = _apply_holm_with_family_size(cc_raw_au_pvals, family_size=holm_family_size)
 
     resolved_global_m = (
-        max(n_family_tests, int(global_holm_family_size))
-        if global_holm_family_size is not None
-        else None
+        max(n_family_tests, int(global_holm_family_size)) if global_holm_family_size is not None else None
     )
     global_adj_pr_list = (
         _apply_holm_with_family_size(raw_pr_pvals, family_size=resolved_global_m)
@@ -760,12 +817,8 @@ def compare_runs(
             cc_p_holm_au = cc_adj_au_list[pos]
             g_p_holm_pr = global_adj_pr_list[pos] if global_adj_pr_list is not None else None
             g_p_holm_au = global_adj_au_list[pos] if global_adj_au_list is not None else None
-            g_cc_p_holm_pr = (
-                global_cc_adj_pr_list[pos] if global_cc_adj_pr_list is not None else None
-            )
-            g_cc_p_holm_au = (
-                global_cc_adj_au_list[pos] if global_cc_adj_au_list is not None else None
-            )
+            g_cc_p_holm_pr = global_cc_adj_pr_list[pos] if global_cc_adj_pr_list is not None else None
+            g_cc_p_holm_au = global_cc_adj_au_list[pos] if global_cc_adj_au_list is not None else None
         else:
             p_holm_pr = item["w_pr_raw"]
             p_holm_au = item["w_au_raw"]
@@ -810,6 +863,32 @@ def compare_runs(
         min_stratum_n = min(stratum_counts.values()) if stratum_counts else 0
         underpowered_warning = bool(len(pairs) < 10 or min_stratum_n < 3)
 
+        # Flag exact Wilcoxon sign-rank Holm mathematical infeasibility (p_min * m >= 0.05).
+        n_paired = len(pairs)
+        p_min_exact = 2.0 ** (-n_paired) if n_paired > 0 else 1.0
+        holm_infeasible = bool(n_paired <= 0 or (float(n_family_tests) * p_min_exact >= 0.05))
+        global_holm_infeasible = bool(
+            resolved_global_m is not None and (n_paired <= 0 or (float(resolved_global_m) * p_min_exact >= 0.05))
+        )
+
+        # Wire TOST/ROPE equivalence and Benavoli Bayesian signed-rank ROPE.
+        tost_res: dict[str, Any] | None = None
+        bayes_res: dict[str, float] | None = None
+        if n_paired >= 2:
+            tost_res = tost_rope_equivalence(
+                au_cand - au_base,
+                pr_cand - pr_base,
+                n_resamples=n_resamples,
+                seed=seed + 200,
+            )
+            bayes_res = bayesian_signed_rank_rope(
+                pr_cand - pr_base,
+                rope=(-0.03, 0.03),
+                prior_strength=0.5,
+                n_mc_samples=n_resamples,
+                seed=seed + 300,
+            )
+
         stratum_summary = {
             "preformed": _pair_subset_summary([p for p in pairs if p[0].stratum == "preformed"]),
             "cryptic": _pair_subset_summary([p for p in pairs if p[0].stratum == "cryptic"]),
@@ -826,9 +905,7 @@ def compare_runs(
             ),
         }
         cluster_counts = Counter(
-            str(p[0].covariates.get("homolog_cluster"))
-            for p in pairs
-            if p[0].covariates.get("homolog_cluster")
+            str(p[0].covariates.get("homolog_cluster")) for p in pairs if p[0].covariates.get("homolog_cluster")
         )
         for cid in sorted(c for c, cnt in cluster_counts.items() if cnt >= 2):
             covariate_summary[cid] = _pair_subset_summary(
@@ -857,13 +934,15 @@ def compare_runs(
             seed_parity=seed_parity,
             ml_parity=ml_parity,
             parity_comparable=parity_comparable,
-            n_paired_targets=len(pairs),
+            n_paired_targets=n_paired,
             n_family_tests=n_family_tests,
             global_holm_family_size=resolved_global_m,
             global_p_holm_pr_auc=g_p_holm_pr,
             global_p_holm_auroc=g_p_holm_au,
             global_cc_p_holm_pr_auc=g_cc_p_holm_pr,
             global_cc_p_holm_auroc=g_cc_p_holm_au,
+            holm_mathematically_infeasible=holm_infeasible,
+            global_holm_mathematically_infeasible=global_holm_infeasible,
             underpowered_subset_warning=underpowered_warning,
             mean_pr_auc_baseline=float(np.mean(pr_base)),
             mean_pr_auc_candidate=float(np.mean(pr_cand)),
@@ -875,6 +954,8 @@ def compare_runs(
             mean_max_ji_top5_candidate=float(np.mean(ji_cand)),
             delta_max_ji_top5=float(np.mean(ji_cand - ji_base)),
             neutral_superiority_gate=gate,
+            tost_rope_equivalence=tost_res,
+            bayesian_signed_rank=bayes_res,
             verdict=verdict,
             stratum_summary=stratum_summary,
             covariate_summary=covariate_summary,
@@ -883,11 +964,6 @@ def compare_runs(
         comparisons.append(comp)
 
         cand_rates = _records_subset_rates([c for _, c in pairs])
-        cand_overall = (
-            cand_rates
-            if subset_active
-            else cand.aggregate_summary.get("overall", cand_rates)
-        )
         cand_meta = cand.solver_metadata
         row_entry = {
             "role": "candidate",
@@ -902,6 +978,8 @@ def compare_runs(
                 cand_meta.uses_external_ml,
                 cand_meta.paradigm,
                 cand_meta.taxonomy_group,
+                cand_meta.hybrid_subtype,
+                cand_meta.hardware_tier,
             ),
             "uses_orthosteric_seed": cand_meta.uses_orthosteric_seed,
             "uses_external_ml": cand_meta.uses_external_ml,
@@ -909,26 +987,59 @@ def compare_runs(
             "n_total": cand_rates["n_total"],
             "n_ok": cand_rates["n_ok"],
             "completion_rate": cand_rates["completion_rate"],
-            "mean_pr_auc": comp.mean_pr_auc_candidate,
-            "mean_auroc": comp.mean_auroc_candidate,
-            "mean_max_ji_top5": comp.mean_max_ji_top5_candidate,
+            "mean_pr_auc": cand_rates["mean_pr_auc"],
+            "mean_auroc": cand_rates["mean_auroc"],
+            "mean_max_ji_top5": cand_rates["mean_max_ji_top5"],
             "completed_mean_pr_auc": cand_rates["completed_mean_pr_auc"],
             "completed_mean_auroc": cand_rates["completed_mean_auroc"],
             "completed_mean_max_ji_top5": cand_rates["completed_mean_max_ji_top5"],
-            "top5_hit_rate": cand_overall.get("top5_hit_rate"),
-            "top5_any_overlap_rate": cand_overall.get("top5_any_overlap_rate"),
+            "top5_hit_rate": cand_rates["top5_hit_rate"],
+            "top5_any_overlap_rate": cand_rates["top5_any_overlap_rate"],
             "delta_pr_auc": comp.delta_pr_auc,
             "delta_auroc": comp.delta_auroc,
             "delta_max_ji_top5": comp.delta_max_ji_top5,
             "median_runtime_sec": cand_rates["median_runtime_sec"],
             "mean_runtime_sec": cand_rates["mean_runtime_sec"],
-            "n_failed": (
-                cand_rates["n_failed"] if subset_active else cand.n_failed
-            ),
+            "n_failed": cand_rates["n_failed"],
             "parity_status": comp.parity_status,
             "verdict": comp.verdict,
         }
         leaderboard.append(row_entry)
+
+    # Wiesenfarth (2021) challengeR bootstrap P(rank=1) stability over paired PR-AUC matrix.
+    rank1_stability: dict[str, float] | None = None
+    if prepared and len(selected_base_records) >= 2:
+        rank_names: list[str] = [base_meta.solver_name]
+        rank_rows: list[np.ndarray] = [
+            np.asarray([float(r.pr_auc or 0.0) for r in selected_base_records], dtype=np.float64)
+        ]
+        all_names: set[str] = {base_meta.solver_name} | {item["cand"].solver_metadata.solver_name for item in prepared}
+        seen_names: set[str] = {base_meta.solver_name}
+        for item in prepared:
+            cname = item["cand"].solver_metadata.solver_name
+            if cname not in seen_names:
+                label_name = cname
+            else:
+                k = 2
+                while f"{cname}#{k}" in seen_names or f"{cname}#{k}" in all_names:
+                    k += 1
+                label_name = f"{cname}#{k}"
+            seen_names.add(label_name)
+            rank_names.append(label_name)
+            rank_rows.append(item["pr_cand"])
+        if len(rank_rows) >= 2:
+            rank1_stability = bootstrap_rank1_stability(
+                np.vstack(rank_rows),
+                solver_names=rank_names,
+                n_resamples=n_resamples,
+                seed=seed + 900,
+            )
+
+    # Explicit audit warnings for unverified invariance and live-vs-offline null asymmetry.
+    unverified_inv_warning = bool(not base_inv_passed)
+    offline_nulls_asym_warning = bool(
+        baseline.eval_mode == "full" and any(c.nulls_mode != baseline.nulls_mode for c in candidates)
+    )
 
     report = ComparisonReport(
         harness_version=HARNESS_VERSION,
@@ -936,10 +1047,14 @@ def compare_runs(
         tier=baseline.tier,
         eval_mode=baseline.eval_mode,
         manifest_sha256=baseline.manifest_sha256,
+        baseline_solver=base_meta.solver_name,
         baseline_path=str(base_p),
         candidate_paths=[str(p) for p in cand_ps],
         taxonomy_group_filter=taxonomy_group,
         target_subset_applied=target_subset_applied,
+        unverified_invariance_warning=unverified_inv_warning,
+        offline_nulls_asymmetry_warning=offline_nulls_asym_warning,
+        rank1_stability=rank1_stability,
         leaderboard=leaderboard,
         comparisons=comparisons,
     )
@@ -971,9 +1086,7 @@ def _fmt_float(val: float | None, signed: bool = False) -> str:
 def render_comparison_rich_table(report: ComparisonReport) -> Table:
     """Build a Rich terminal table summarizing the comparison leaderboard."""
     subset_suffix = (
-        f", subset={report.target_subset_applied['n_selected']}"
-        if report.target_subset_applied is not None
-        else ""
+        f", subset={report.target_subset_applied['n_selected']}" if report.target_subset_applied is not None else ""
     )
     table = Table(
         title=(
@@ -1021,11 +1134,7 @@ def render_comparison_rich_table(report: ComparisonReport) -> Table:
         ok_n_str = f"{n_ok}/{n_tot}" if (n_ok is not None and n_tot is not None) else f"-/{row['n_failed']}f"
         med_rt = row.get("median_runtime_sec")
         mean_rt = row.get("mean_runtime_sec")
-        rt_str = (
-            f"{med_rt:.2f}/{mean_rt:.2f}"
-            if (med_rt is not None and mean_rt is not None)
-            else "N/A"
-        )
+        rt_str = f"{med_rt:.2f}/{mean_rt:.2f}" if (med_rt is not None and mean_rt is not None) else "N/A"
         table.add_row(
             str(row["solver_name"]),
             track_display,
@@ -1057,9 +1166,7 @@ def render_comparison_markdown(report: ComparisonReport) -> str:
     if report.target_subset_applied is not None:
         n_sel = report.target_subset_applied.get("n_selected", 0)
         n_exc = len(report.target_subset_applied.get("excluded_ids", []))
-        lines.append(
-            f"- **Target Subset:** `n_selected={n_sel}` (`{n_exc}` excluded)"
-        )
+        lines.append(f"- **Target Subset:** `n_selected={n_sel}` (`{n_exc}` excluded)")
     lines.extend(
         [
             "",
@@ -1085,11 +1192,7 @@ def render_comparison_markdown(report: ComparisonReport) -> str:
         ok_n_str = f"{n_ok}/{n_tot}" if (n_ok is not None and n_tot is not None) else "N/A"
         med_rt = row.get("median_runtime_sec")
         mean_rt = row.get("mean_runtime_sec")
-        rt_str = (
-            f"{med_rt:.2f}/{mean_rt:.2f}"
-            if (med_rt is not None and mean_rt is not None)
-            else "N/A"
-        )
+        rt_str = f"{med_rt:.2f}/{mean_rt:.2f}" if (med_rt is not None and mean_rt is not None) else "N/A"
         lines.append(
             f"| `{row['solver_name']}` | {track_display} | {seeded_str} | {ok_n_str} | "
             f"{_fmt_float(row['mean_pr_auc'])} | {_fmt_float(row.get('completed_mean_pr_auc'))} | "

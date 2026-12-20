@@ -1,19 +1,15 @@
-"""Tests for evalpipe.metrics: residue/pocket/rank metrics and 5-axis connectivity validation."""
+"""Tests for evalpipe.metrics: residue-level, Top-5 pocket, and rank correlation metrics."""
 
 from __future__ import annotations
 
 import math
-from pathlib import Path
+import warnings
 
 import numpy as np
 import pytest
-from scipy.spatial.distance import cdist
 
-from evalpipe.hygiene import load_and_clean_structure
 from evalpipe.metrics import (
-    compare_connectivity_matrices,
     compute_auroc,
-    compute_distance_residualized_spearman,
     compute_enrichment_factor,
     compute_f1,
     compute_mcc,
@@ -22,23 +18,8 @@ from evalpipe.metrics import (
     compute_weighted_kendall_tau,
     evaluate_top5_hits,
     jaccard_index,
-    validate_connectivity_matrix,
 )
 from evalpipe.models import ProjectedSite
-
-
-def _make_synthetic_protein_geometry(n: int = 80, seed: int = 42) -> tuple[np.ndarray, np.ndarray]:
-    """Build a deterministic 3D folded 4-strand bundle of length N."""
-    rng = np.random.default_rng(seed)
-    coords = np.zeros((n, 3), dtype=np.float64)
-    for i in range(n):
-        strand = i // 20
-        pos = i % 20
-        x = pos * 3.8 if strand % 2 == 0 else (19 - pos) * 3.8
-        y = (strand % 2) * 6.0
-        z = (strand // 2) * 6.0
-        coords[i] = [x, y, z] + rng.normal(0.0, 0.2, size=3)
-    return coords, cdist(coords, coords)
 
 
 def test_residue_metrics_exact_and_finite_edge_cases() -> None:
@@ -209,9 +190,7 @@ def test_sub3_split_fragment_cannot_earn_top1_hit() -> None:
     ca_map = {"A:278": np.array([0.0, 0.0, 0.0])}
     for idx, k in enumerate(site_b_13):
         ca_map[k] = np.array([5.0 + 0.5 * idx, 0.0, 0.0])
-    res_merged = evaluate_top5_hits(
-        [pred_exploit], true_union, true_sites=true_sites_split, ca_coords_by_key=ca_map
-    )
+    res_merged = evaluate_top5_hits([pred_exploit], true_union, true_sites=true_sites_split, ca_coords_by_key=ca_map)
     assert res_merged["top1_hit"] is False
     assert res_merged["max_ji_top5"] == pytest.approx(1.0 / 16.0)
 
@@ -223,9 +202,7 @@ def test_sub3_split_fragment_cannot_earn_top1_hit() -> None:
         n_residues=14,
         max_diameter_A=12.0,
     )
-    res_oracle = evaluate_top5_hits(
-        [pred_oracle], true_union, true_sites=true_sites_split, ca_coords_by_key=ca_map
-    )
+    res_oracle = evaluate_top5_hits([pred_oracle], true_union, true_sites=true_sites_split, ca_coords_by_key=ca_map)
     assert res_oracle["max_ji_top5"] == pytest.approx(1.0)
     assert res_oracle["top1_hit"] is True
 
@@ -267,130 +244,108 @@ def test_tail_and_rank_metrics() -> None:
     assert compute_weighted_kendall_tau(x, x) == pytest.approx(1.0)
     assert compute_weighted_kendall_tau(x, -x) == pytest.approx(-1.0)
 
-    d = np.linspace(5.0, 35.0, 40)
-    pure_decay = np.exp(-d / 8.0)
-    signal = np.zeros(40)
-    signal[30:] = 1.0
-    assert abs(compute_distance_residualized_spearman(pure_decay, signal, d)) < 1e-6
-    assert compute_distance_residualized_spearman(pure_decay + 0.5 * signal, signal, d) > 0.5
+
+def test_residue_and_rank_metrics_extreme_scale_zero_overflow_warnings() -> None:
+    """Extreme finite ±0.9e308 inputs emit zero RuntimeWarnings in PR-AUC, AUROC, and weighted Kendall tau."""
+    scores_alt = np.array([0.9e308, -0.9e308, 0.8e308, -0.8e308, 0.7e308, -0.7e308], dtype=np.float64)
+    ref_alt = np.array([0.9e308, -0.9e308, 0.8e308, -0.8e308, 0.7e308, -0.7e308], dtype=np.float64)
+    labels_alt = np.array([1, 0, 1, 0, 1, 0], dtype=int)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        pr = compute_pr_auc(scores_alt, labels_alt)
+        au = compute_auroc(scores_alt, labels_alt)
+        kt = compute_weighted_kendall_tau(scores_alt, ref_alt)
+    assert pr == pytest.approx(1.0)
+    assert au == pytest.approx(1.0)
+    assert kt == pytest.approx(1.0)
 
 
-def test_5axis_valid_physical_matrix_passes_all_axes() -> None:
-    n = 80
-    _coords, dmat = _make_synthetic_protein_geometry(n=n, seed=42)
-    ortho = [0, 1, 2, 3]
-    allo = [16, 17, 18, 19]
-    relay_hubs = [6, 7, 8, 9, 10, 11]
+def test_residue_and_rank_metrics_reject_bool_complex_and_invalid_thresholds() -> None:
+    """Scalar residue and rank metrics reject bool/complex score inputs and invalid scalar thresholds with zero warnings."""
+    b_vec = np.array([True, False, True, False], dtype=bool)
+    b_list = [True, False, True, False]
+    r_vec = np.array([0.1, 0.2, 0.8, 0.9], dtype=np.float64)
+    y_bin = np.array([0, 0, 1, 1], dtype=np.int8)
+    y_bool = np.array([False, False, True, True], dtype=bool)
+    c_scores = np.array([10 + 1j, 9 + 2j, 8, 7, 6, 5], dtype=np.complex128)
+    y_six = np.array([1, 1, 0, 0, 0, 0], dtype=np.int8)
 
-    rng = np.random.default_rng(123)
-    mat_a = rng.normal(0.0, 0.15, size=(n, 20))
-    c_mat = np.abs(mat_a @ mat_a.T)
-    for a in ortho:
-        for x in allo:
-            c_mat[a, x] = c_mat[x, a] = 2.5
-    for k in range(19):
-        c_mat[k, k + 1] = c_mat[k + 1, k] = 3.0
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        # Complex continuous arrays rejected cleanly with zero ComplexWarning
+        with pytest.raises(ValueError, match="complex"):
+            compute_auroc(c_scores, y_six)
+        with pytest.raises(ValueError, match="complex"):
+            compute_pr_auc(c_scores, y_six)
+        with pytest.raises(ValueError, match="complex"):
+            compute_enrichment_factor(c_scores, y_six, 0.2)
+        with pytest.raises(ValueError, match="complex"):
+            compute_mcc(c_scores, y_six)
+        with pytest.raises(ValueError, match="complex"):
+            compute_f1(c_scores, y_six)
+        with pytest.raises(ValueError, match="complex"):
+            compute_weighted_kendall_tau(c_scores, np.arange(6, dtype=float))
 
-    report = validate_connectivity_matrix(
-        c_mat, dmat, ortho_indices=ortho, allo_indices=allo, relay_hub_indices=relay_hubs
-    )
-    assert report["n_nonfinite"] == 0
-    assert report["axis1"]["passed"] is True
-    assert report["axis1"]["eta_sym"] <= 1e-12
-    assert report["axis2"]["passed"] is True
-    assert report["axis2"]["pr_sigma"] >= min(5.0, 0.05 * n)
-    assert report["axis3"]["passed"] is True
-    assert report["axis3"]["anti_proximity_passed"] is True
-    assert report["axis3"]["mwu_p"] < 0.05
-    assert report["axis3"]["cliffs_delta"] >= 0.25
-    assert report["axis4"]["passed"] is True
-    assert report["axis4"]["n_paths_found"] >= 1
-    assert report["axis4"]["relay_auroc"] is not None
-    assert report["axis4"]["relay_auroc"] >= 0.65
-    assert report["all_axes_passed"] is True
+        # Bool continuous arrays rejected (both ndarray and list), while binary labels accept bool
+        for bad_s in (b_vec, b_list):
+            with pytest.raises(ValueError, match="bool"):
+                compute_pr_auc(bad_s, y_bin)  # type: ignore[arg-type]
+            with pytest.raises(ValueError, match="bool"):
+                compute_auroc(bad_s, y_bin)  # type: ignore[arg-type]
+            with pytest.raises(ValueError, match="bool"):
+                compute_mcc(bad_s, y_bin)  # type: ignore[arg-type]
+            with pytest.raises(ValueError, match="bool"):
+                compute_f1(bad_s, y_bin)  # type: ignore[arg-type]
+            with pytest.raises(ValueError, match="bool"):
+                compute_enrichment_factor(bad_s, y_bin)  # type: ignore[arg-type]
+            with pytest.raises(ValueError, match="bool"):
+                compute_weighted_kendall_tau(bad_s, r_vec)  # type: ignore[arg-type]
 
+        assert compute_pr_auc(r_vec, y_bool) == pytest.approx(1.0)
+        assert compute_auroc(r_vec, y_bool) == pytest.approx(1.0)
 
-def test_5axis_catches_asymmetry_rank1_and_euclidean_decay() -> None:
-    n = 60
-    _coords, dmat = _make_synthetic_protein_geometry(n=n, seed=7)
-    ortho = [0, 1, 2]
-    allo = [17, 18, 19]
-
-    s = np.linspace(0.5, 2.0, n)
-    rep_rank1 = validate_connectivity_matrix(np.outer(s, s), dmat, ortho, allo)
-    assert rep_rank1["axis1"]["passed"] is True
-    assert rep_rank1["axis2"]["passed"] is False
-    assert rep_rank1["axis2"]["pr_sigma"] < min(5.0, 0.05 * n)
-
-    rep_euclid = validate_connectivity_matrix(np.exp(-dmat / 5.0), dmat, ortho, allo)
-    assert rep_euclid["axis3"]["anti_proximity_passed"] is False
-    assert abs(rep_euclid["axis3"]["rho_neg_dist"]) >= 0.85
-    assert rep_euclid["axis3"]["passed"] is False
-
-    rng = np.random.default_rng(9)
-    rep_asym = validate_connectivity_matrix(rng.uniform(0.0, 1.0, size=(n, n)), dmat, ortho, allo)
-    assert rep_asym["axis1"]["eta_sym"] > 0.1
-    assert rep_asym["axis1"]["passed"] is False
+        # Scalar threshold validation
+        for bad_thr in (True, False, float("nan"), float("inf")):
+            with pytest.raises(ValueError):
+                compute_mcc(r_vec, y_bin, threshold=bad_thr)  # type: ignore[arg-type]
+            with pytest.raises(ValueError):
+                compute_f1(r_vec, y_bin, threshold=bad_thr)  # type: ignore[arg-type]
+            with pytest.raises(ValueError):
+                compute_enrichment_factor(r_vec, y_bin, top_frac=bad_thr)  # type: ignore[arg-type]
+    assert not caught
 
 
-def test_axis5_compare_connectivity_matrices() -> None:
-    n = 50
-    _coords, dmat = _make_synthetic_protein_geometry(n=n, seed=11)
-    rng = np.random.default_rng(12)
-    mat_b = rng.normal(0.0, 1.0, size=(n, 15))
-    c_ideal = 0.5 * (mat_b @ mat_b.T + (mat_b @ mat_b.T).T)
+def test_evaluate_top5_hits_and_binary_label_input_validation() -> None:
+    """evaluate_top5_hits rejects malformed centroids/ligands and binary metrics reject non-finite/complex labels."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        # NaN/Inf/bool/complex centroids and holo ligand atoms raise ValueError
+        for bad_sites, bad_lig in (
+            (
+                [
+                    {"residue_keys": ["A:1"], "centroid_xyz": (float("nan"), 0.0, 0.0)},
+                    {"residue_keys": ["A:2"], "centroid_xyz": (1.0, 2.0, 3.0)},
+                ],
+                np.array([[1.0, 2.0, 3.0]]),
+            ),
+            ([{"residue_keys": ["A:1"], "centroid_xyz": (float("inf"), 0.0, 0.0)}], np.array([[1.0, 2.0, 3.0]])),
+            ([{"residue_keys": ["A:1"], "centroid_xyz": (True, 0.0, 0.0)}], np.array([[1.0, 2.0, 3.0]])),
+            ([{"residue_keys": ["A:1"], "centroid_xyz": (1.0, 2.0, 3.0)}], np.array([[1.0 + 5j, 2.0, 3.0]])),
+            ([{"residue_keys": ["A:1"], "centroid_xyz": (1.0, 2.0, 3.0)}], np.array([[True, False, True]])),
+            ([{"residue_keys": ["A:1"], "centroid_xyz": (1.0, 2.0, 3.0)}], np.array([[float("nan"), 2.0, 3.0]])),
+        ):
+            with pytest.raises(ValueError):
+                evaluate_top5_hits(bad_sites, ["A:2"], holo_ligand_atoms=bad_lig)  # type: ignore[arg-type]
 
-    noise_small = rng.normal(0.0, 0.02 * float(np.std(c_ideal)), size=(n, n))
-    c_mild = c_ideal + 0.5 * (noise_small + noise_small.T)
-    cmp_mild = compare_connectivity_matrices(c_ideal, c_mild, dmat)
-    assert cmp_mild["n_nonfinite"] == 0
-    assert cmp_mild["mantel_spearman_rho"] >= 0.95
-    assert cmp_mild["rel_frobenius_error"] <= 0.15
-    assert cmp_mild["g4_passed"] is True
-    assert cmp_mild["g5_passed"] is True
-
-    cmp_bad = compare_connectivity_matrices(c_ideal, rng.normal(0.0, 5.0, size=(n, n)), dmat)
-    assert cmp_bad["g4_passed"] is False
-    assert cmp_bad["g5_passed"] is False
-    assert cmp_bad["symmetry_drift"] > 0.5
-
-
-@pytest.mark.requires_structures
-def test_connectivity_validation_permutation_invariance(
-    repo_paths: dict[str, Path],
-    ref_site_keys: dict[str, list[str]],
-) -> None:
-    """validate_connectivity_matrix is strictly invariant to residue-order permutations."""
-    s4 = load_and_clean_structure(repo_paths["struct_dir"] / "pdb_00004obe.cif", chains=["B"])
-    n = len(s4.residues)
-    keys = [r.key for r in s4.residues]
-    ortho_idx = [s4.key_to_idx[k] for k in ref_site_keys["obe_ortho"] if k in s4.key_to_idx]
-    allo_idx = [s4.key_to_idx[k] for k in ref_site_keys["obe_switch2"] if k in s4.key_to_idx]
-
-    rng = np.random.default_rng(77)
-    mat_b = rng.normal(0.0, 0.2, size=(n, 16))
-    c_mat = np.abs(mat_b @ mat_b.T)
-    for a in ortho_idx:
-        for x in allo_idx:
-            c_mat[a, x] = c_mat[x, a] = 2.0
-    base_val = validate_connectivity_matrix(c_mat, s4.ca_dmat, ortho_idx, allo_idx, residue_keys=keys)
-
-    for seed in (101, 202, 303):
-        perm = np.random.default_rng(seed).permutation(n)
-        inv_perm = np.empty(n, dtype=int)
-        inv_perm[perm] = np.arange(n)
-
-        perm_val = validate_connectivity_matrix(
-            c_mat[np.ix_(perm, perm)],
-            s4.ca_dmat[np.ix_(perm, perm)],
-            [int(inv_perm[i]) for i in ortho_idx],
-            [int(inv_perm[i]) for i in allo_idx],
-            residue_keys=[keys[i] for i in perm],
-        )
-        assert perm_val["axis1"]["eta_sym"] == pytest.approx(base_val["axis1"]["eta_sym"], abs=1e-12)
-        assert perm_val["axis2"]["pr_sigma"] == pytest.approx(base_val["axis2"]["pr_sigma"], abs=1e-12)
-        assert perm_val["axis3"]["rho_neg_dist"] == pytest.approx(base_val["axis3"]["rho_neg_dist"], abs=1e-12)
-        assert perm_val["axis3"]["cliffs_delta"] == pytest.approx(base_val["axis3"]["cliffs_delta"], abs=1e-12)
-        assert perm_val["axis3"]["mwu_p"] == pytest.approx(base_val["axis3"]["mwu_p"], abs=1e-12)
-        perm_cfb_mapped = np.array(perm_val["axis4"]["cfb_scores"])[inv_perm]
-        np.testing.assert_allclose(perm_cfb_mapped, base_val["axis4"]["cfb_scores"], atol=1e-12)
+        # Non-finite and complex binary labels raise ValueError across all binary metrics
+        scores = np.array([0.1, 0.2, 0.8, 0.9])
+        for bad_labels in (
+            np.array([float("nan"), 0.0, 1.0, 1.0]),
+            np.array([0.0, 0.0, 1.0, float("inf")]),
+            np.array([0.0, 0.0, 1.0 + 1j, 1.0]),
+        ):
+            for metric_fn in (compute_pr_auc, compute_auroc, compute_mcc, compute_f1, compute_enrichment_factor):
+                with pytest.raises(ValueError):
+                    metric_fn(scores, bad_labels)  # type: ignore[arg-type]
+    assert not caught

@@ -39,16 +39,12 @@ from allostery._shared import (
     run_fpocket,
     write_cleaned_pdb,
 )
-from allostery.classical._shared import adfr_tool_path
+from allostery.classical._physics_math import adfr_tool_path
 from allostery.interface import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
 
-_FPOCKET_CONVEX_VOL_RE = re.compile(
-    r"HEADER\s+10\s+-\s+Pocket\s+volume\s*\(convex\s+hull\)\s*:\s*([+-]?\d+(?:\.\d+)?)"
-)
-_FPOCKET_ALPHA_COUNT_RE = re.compile(
-    r"HEADER\s+2\s+-\s+Number\s+of\s+alpha\s+spheres\s*:\s*([+-]?\d+(?:\.\d+)?)"
-)
+_FPOCKET_CONVEX_VOL_RE = re.compile(r"HEADER\s+10\s+-\s+Pocket\s+volume\s*\(convex\s+hull\)\s*:\s*([+-]?\d+(?:\.\d+)?)")
+_FPOCKET_ALPHA_COUNT_RE = re.compile(r"HEADER\s+2\s+-\s+Number\s+of\s+alpha\s+spheres\s*:\s*([+-]?\d+(?:\.\d+)?)")
 
 
 def parse_ghecom_res_file(
@@ -147,9 +143,11 @@ class FPocketVolumeSolver:
         *,
         fpocket_bin: Path | None = None,
         timeout_sec: float | None = None,
+        canonicalize_se3: bool = True,
     ) -> None:
         self._fpocket_bin = fpocket_bin
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
+        self._canonicalize = bool(canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="fpocket_volume",
             family="geometry_pockets",
@@ -160,19 +158,21 @@ class FPocketVolumeSolver:
             uses_custom_graph=True,
             uses_external_ml=False,
             r3_policy="unsupported",
-            uses_se3_canonicalization=True,
+            uses_se3_canonicalization=self._canonicalize,
+            raw_native_se3_drift=0.0149,
             hyperparameters={
-                "tool": "fpocket",
+                "tool": "fpocket 4.2.3",
                 "min_alpha_size_A": 3.4,
                 "max_alpha_size_A": 6.2,
                 "clustering_distance_A": 2.4,
                 "score_field": "HEADER 10 - Pocket volume (convex hull) [pure zero-ML Voronoi geometry]",
                 "score_aggregation": "max_pocket_convex_hull_volume",
+                "raw_native_se3_drift": {"1BTL": 0.0149},
                 "uses_force_field": False,
                 "emits_connectivity_matrix": False,
                 "r3_compatible": False,
             },
-            version="0.3.0",
+            version="0.4.0",
         )
 
     def solve(
@@ -192,10 +192,14 @@ class FPocketVolumeSolver:
             )
 
         n = len(structure.residues)
-        canon = canonicalize_se3_structure(structure)
+        work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
         with tempfile.TemporaryDirectory(prefix="fpocket_vol_") as tmpdir:
             pdb_path = Path(tmpdir) / f"{structure.pdb_id.lower() or 'apo'}.pdb"
-            residue_map = write_cleaned_pdb(canon, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                preserve_order=not self._canonicalize,
+            )
             out_dir = run_fpocket(
                 pdb_path,
                 fpocket_bin=self._fpocket_bin,
@@ -222,9 +226,11 @@ class GHECOMSolver:
         *,
         ghecom_bin: Path | None = None,
         timeout_sec: float | None = None,
+        canonicalize_se3: bool = True,
     ) -> None:
         self._ghecom_bin = ghecom_bin
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
+        self._canonicalize = bool(canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="ghecom",
             family="geometry_pockets",
@@ -235,7 +241,8 @@ class GHECOMSolver:
             uses_custom_graph=True,
             uses_external_ml=False,
             r3_policy="unsupported",
-            uses_se3_canonicalization=True,
+            uses_se3_canonicalization=self._canonicalize,
+            raw_native_se3_drift=100.0,
             hyperparameters={
                 "tool": "ghecom",
                 "mode": "M",
@@ -245,11 +252,12 @@ class GHECOMSolver:
                 "r_large_min_A": 2.0,
                 "r_large_max_A": 10.0,
                 "r_large_bin_A": 0.5,
+                "raw_native_se3_drift": {"1BTL": 100.0},
                 "uses_force_field": False,
                 "emits_connectivity_matrix": False,
                 "r3_compatible": False,
             },
-            version="0.1.0",
+            version="0.2.0",
         )
 
     def solve(
@@ -269,14 +277,18 @@ class GHECOMSolver:
             )
 
         n = len(structure.residues)
-        canon = canonicalize_se3_structure(structure)
+        work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
         exe = self._ghecom_bin if self._ghecom_bin is not None else resolve_tool("ghecom")
 
         with tempfile.TemporaryDirectory(prefix="ghecom_") as tmpdir:
             tmp = Path(tmpdir)
             pdb_path = tmp / f"{structure.pdb_id.lower() or 'apo'}.pdb"
             res_out = tmp / "ghecom_res.txt"
-            residue_map = write_cleaned_pdb(canon, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                preserve_order=not self._canonicalize,
+            )
             proc = subprocess.run(
                 [str(exe), "-M", "M", "-ipdb", pdb_path.name, "-ores", res_out.name],
                 cwd=str(tmp),
@@ -302,7 +314,6 @@ class GHECOMSolver:
             metadata=self.metadata,
             runtime_sec=time.perf_counter() - t0,
         )
-
 
 
 def parse_pykvfinder_output_json(
@@ -342,7 +353,6 @@ def parse_pykvfinder_output_json(
                 scores[orig_idx] = cav_score
 
     return np.where(np.isfinite(scores), scores, 0.0)
-
 
 
 def parse_autosite_output_dir(
@@ -443,7 +453,6 @@ def parse_autosite_output_dir(
     return np.where(np.isfinite(scores), scores, 0.0)
 
 
-
 # ---------------------------------------------------------------------------
 # 3. PyKVFinderSolver (pyKVFinder, GPL-3.0)
 # ---------------------------------------------------------------------------
@@ -491,9 +500,11 @@ class PyKVFinderSolver:
         *,
         biophys_python: Path | None = None,
         timeout_sec: float | None = None,
+        canonicalize_se3: bool = True,
     ) -> None:
         self._biophys_python = biophys_python
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
+        self._canonicalize = bool(canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="pykvfinder",
             family="geometry_pockets",
@@ -504,7 +515,8 @@ class PyKVFinderSolver:
             uses_custom_graph=True,
             uses_external_ml=False,
             r3_policy="unsupported",
-            uses_se3_canonicalization=True,
+            uses_se3_canonicalization=self._canonicalize,
+            raw_native_se3_drift=123.34,
             hyperparameters={
                 "tool": "pyKVFinder 0.9.7",
                 "step_A": 0.6,
@@ -513,13 +525,15 @@ class PyKVFinderSolver:
                 "removal_distance_A": 2.4,
                 "volume_cutoff_A3": 5.0,
                 "surface": "SES",
-                "hydrophobicity_scale": "EisenbergWeiss",
+                "include_depth": False,
+                "include_hydropathy": False,
                 "score_aggregation": "max_over_lining_cavities_of_volume",
+                "raw_native_se3_drift": {"1BTL": 123.34},
                 "uses_force_field": False,
                 "emits_connectivity_matrix": False,
                 "r3_compatible": False,
             },
-            version="0.3.0",
+            version="0.4.0",
         )
 
     def solve(
@@ -543,12 +557,16 @@ class PyKVFinderSolver:
         if not py_exe.exists():
             raise FileNotFoundError(f"Biophys Python interpreter not found at {py_exe}")
 
-        canon = canonicalize_se3_structure(structure)
+        work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
         with tempfile.TemporaryDirectory(prefix="pykvfinder_") as tmpdir:
             tmp = Path(tmpdir)
             pdb_path = tmp / f"{structure.pdb_id.lower() or 'apo'}.pdb"
             out_json = tmp / "pykvfinder_out.json"
-            residue_map = write_cleaned_pdb(canon, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                preserve_order=not self._canonicalize,
+            )
 
             proc = subprocess.run(
                 [str(py_exe), "-c", _PYKVFINDER_RUNNER_SCRIPT, str(pdb_path), str(out_json)],
@@ -577,14 +595,19 @@ class PyKVFinderSolver:
         )
 
 
-
 # ---------------------------------------------------------------------------
 # 4. AutoSiteSolver (ADFRsuite 1.0 / AutoGrid4, LGPL/GPL)
 # ---------------------------------------------------------------------------
 
 
 class AutoSiteSolver:
-    """AutoSite physical AutoDock4 affinity-grid probes (Ravindranath & Sanner 2016)."""
+    """AutoSite physical AutoDock4 affinity-grid probes (Ravindranath & Sanner 2016).
+
+    Uses AutoGrid 4.2.7 semi-empirical AutoDock4 physics force-field affinity maps
+    (``C``, ``OA``, ``HD`` probes; Huey et al. 2007 / Morris et al. 2009) followed by
+    parameter-free geometric cluster scoring ``v * buriedness^2 / Rg`` (zero supervised
+    pocket-classification ML weights).
+    """
 
     def __init__(
         self,
@@ -593,11 +616,13 @@ class AutoSiteSolver:
         autosite_bin: Path | None = None,
         contact_cutoff_A: float = 4.5,
         timeout_sec: float | None = None,
+        canonicalize_se3: bool = True,
     ) -> None:
         self._prepare_receptor_bin = prepare_receptor_bin
         self._autosite_bin = autosite_bin
         self._contact_cutoff_A = float(contact_cutoff_A)
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
+        self._canonicalize = bool(canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="autosite",
             family="affinity_grid_pockets",
@@ -608,18 +633,21 @@ class AutoSiteSolver:
             uses_custom_graph=True,
             uses_external_ml=False,
             r3_policy="unsupported",
-            uses_se3_canonicalization=True,
+            uses_se3_canonicalization=self._canonicalize,
+            raw_native_se3_drift=39.9733,
             hyperparameters={
                 "tool": "AutoSite 1.0.0 / AutoGrid 4.2.7 (ADFRsuite 1.0)",
                 "probes": ["C", "OA", "HD"],
                 "grid_spacing_A": 1.0,
                 "contact_cutoff_A": self._contact_cutoff_A,
                 "score_aggregation": "max_autosite_cluster_score_v_buriedness_sq_div_rg_within_4p5A",
+                "raw_native_se3_drift": {"1BTL": 39.9733},
                 "uses_force_field": True,
+                "force_field_note": "AutoGrid 4.2.7 semi-empirical AutoDock4 physics force-field affinity maps (Huey 2007 / Morris 2009); parameter-free cluster geometry score v*buriedness^2/Rg (zero supervised pocket ML).",
                 "emits_connectivity_matrix": False,
                 "r3_compatible": False,
             },
-            version="0.3.0",
+            version="0.4.0",
         )
 
     def solve(
@@ -639,13 +667,11 @@ class AutoSiteSolver:
             )
 
         prep_exe = (
-            self._prepare_receptor_bin
-            if self._prepare_receptor_bin is not None
-            else adfr_tool_path("prepare_receptor")
+            self._prepare_receptor_bin if self._prepare_receptor_bin is not None else adfr_tool_path("prepare_receptor")
         )
         as_exe = self._autosite_bin if self._autosite_bin is not None else adfr_tool_path("autosite")
 
-        canon = canonicalize_se3_structure(structure)
+        work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
         stem = structure.pdb_id.lower() or "apo"
         with tempfile.TemporaryDirectory(prefix="autosite_") as tmpdir:
             tmp = Path(tmpdir)
@@ -653,7 +679,11 @@ class AutoSiteSolver:
             pdbqt_path = tmp / f"{stem}.pdbqt"
             as_out = tmp / "as_out"
             as_out.mkdir(parents=True, exist_ok=True)
-            write_cleaned_pdb(canon, pdb_path)
+            write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                preserve_order=not self._canonicalize,
+            )
 
             effective_timeout = resolve_solver_timeout_sec(self._timeout_sec)
             p1 = subprocess.run(
@@ -689,7 +719,7 @@ class AutoSiteSolver:
             scores = parse_autosite_output_dir(
                 as_out,
                 stem,
-                canon,
+                work_struct,
                 contact_cutoff_A=self._contact_cutoff_A,
             )
 

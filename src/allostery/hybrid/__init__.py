@@ -1,83 +1,52 @@
 """Hybrid Allosteric & Binding-Site Solvers.
 
-Exports 7 active verified published-formula Hybrid solvers across all four hybrid subtypes
-(``H-CC``, ``H-CM``, ``H-CD``, ``H-MD``):
-
-- ``H-CC`` (Classical + Classical, zero ML):
-  - ``ESSAFPocketSolver`` (``essa_fpocket``): ProDy 2.4.1 ``ESSA.scanPockets`` + ``rankPockets``.
-  - ``APOPSolver`` (``apop``): Official ``Ambuj-UF/APOP`` verbatim wrapper.
-- ``H-CM`` (Classical + Traditional ML):
-  - ``AlloPredSolver`` (``allopred``): FPocket + ProDy ANM perturbation + SVM-light.
-- ``H-CD`` (Classical + Deep Learning):
-  - ``DeepPocketSolver`` (``deeppocket``): FPocket + 3D CNN ranker + 3D U-Net segmenter.
-- ``H-MD`` (Traditional ML + Deep Learning, incl. 3-way Classical + ML + DL):
-  - ``MEFAlloSiteSolver`` (``mef_allosite``): FPocket + sequence descriptors + 12 AutoGluon 0.6.2 models.
-  - ``DeepAlloSolver`` (``deepallo``): FPocket + MTL-ProtBERT-BFD + AutoGluon 1.1.1.
-  - ``IFSiteSolver`` (``ifsite``): ESM-IF1 + 40-model LightGBM ensemble.
+Derived dynamically from the single-source ``allostery.registry`` across all formal
+5-Paradigm hybrid subtypes (``H-CC``, ``H-CM``, ``H-CD``, ``H-MD``, ``H-CMD``, and
+future quantum hybrids ``H-*Q``).
 """
 
 from __future__ import annotations
 
-from allostery.hybrid.classical_hybrid import (
-    APOPSolver,
-    ESSAFPocketSolver,
-)
-from allostery.hybrid.learned_hybrid import (
-    AlloPredSolver,
-    DeepAlloSolver,
-    DeepPocketSolver,
-    IFSiteSolver,
-    MEFAlloSiteSolver,
-)
+from typing import Any
+
 from allostery.interface import AllostericSolver
-
-HYBRID_HCC_SOLVERS: tuple[str, ...] = (
-    "essa_fpocket",
-    "apop",
+from allostery.registry import (
+    get_solver_class_by_classname,
+    get_solvers,
+    list_solvers,
 )
 
-HYBRID_HCM_SOLVERS: tuple[str, ...] = ("allopred",)
+HYBRID_HCC_SOLVERS: tuple[str, ...] = list_solvers("hybrid", hybrid_subtype="H-CC")
+HYBRID_HCM_SOLVERS: tuple[str, ...] = list_solvers("hybrid", hybrid_subtype="H-CM")
+HYBRID_HCD_SOLVERS: tuple[str, ...] = list_solvers("hybrid", hybrid_subtype="H-CD")
+HYBRID_HMD_SOLVERS: tuple[str, ...] = list_solvers("hybrid", hybrid_subtype="H-MD")
+HYBRID_HCMD_SOLVERS: tuple[str, ...] = list_solvers("hybrid", hybrid_subtype="H-CMD")
+HYBRID_ACTIVE_SOLVERS: tuple[str, ...] = list_solvers("hybrid")
+HYBRID_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = get_solvers("hybrid")
 
-HYBRID_HCD_SOLVERS: tuple[str, ...] = ("deeppocket",)
+_SOLVER_CLASSES: dict[str, type[AllostericSolver]] = {cls.__name__: cls for cls in HYBRID_SOLVER_REGISTRY.values()}
+globals().update(_SOLVER_CLASSES)
 
-HYBRID_HMD_SOLVERS: tuple[str, ...] = (
-    "mef_allosite",
-    "deepallo",
-    "ifsite",
+__all__ = sorted(
+    [
+        "HYBRID_ACTIVE_SOLVERS",
+        "HYBRID_HCC_SOLVERS",
+        "HYBRID_HCD_SOLVERS",
+        "HYBRID_HCMD_SOLVERS",
+        "HYBRID_HCM_SOLVERS",
+        "HYBRID_HMD_SOLVERS",
+        "HYBRID_SOLVER_REGISTRY",
+        *_SOLVER_CLASSES,
+    ]
 )
 
-HYBRID_ACTIVE_SOLVERS: tuple[str, ...] = (
-    *HYBRID_HCC_SOLVERS,
-    *HYBRID_HCM_SOLVERS,
-    *HYBRID_HCD_SOLVERS,
-    *HYBRID_HMD_SOLVERS,
-)
 
-ALL_HYBRID_SOLVERS: tuple[str, ...] = HYBRID_ACTIVE_SOLVERS
-
-HYBRID_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
-    "essa_fpocket": ESSAFPocketSolver,
-    "apop": APOPSolver,
-    "allopred": AlloPredSolver,
-    "deeppocket": DeepPocketSolver,
-    "mef_allosite": MEFAlloSiteSolver,
-    "deepallo": DeepAlloSolver,
-    "ifsite": IFSiteSolver,
-}
-
-__all__ = [
-    "ALL_HYBRID_SOLVERS",
-    "HYBRID_ACTIVE_SOLVERS",
-    "HYBRID_HCC_SOLVERS",
-    "HYBRID_HCD_SOLVERS",
-    "HYBRID_HCM_SOLVERS",
-    "HYBRID_HMD_SOLVERS",
-    "HYBRID_SOLVER_REGISTRY",
-    "APOPSolver",
-    "AlloPredSolver",
-    "DeepAlloSolver",
-    "DeepPocketSolver",
-    "ESSAFPocketSolver",
-    "IFSiteSolver",
-    "MEFAlloSiteSolver",
-]
+def __getattr__(name: str) -> Any:
+    """Resolve dynamically registered hybrid solver classes by class name."""
+    try:
+        cls = get_solver_class_by_classname(name)
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    if cls in get_solvers("hybrid").values():
+        return cls
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

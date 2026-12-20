@@ -45,7 +45,7 @@ from allostery._shared import (
     resolve_solver_timeout_sec,
     resolve_tool,
     tools_root,
-    write_sequential_cleaned_pdb,
+    write_cleaned_pdb,
 )
 from allostery.interface import AllostericSolver, SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
@@ -168,11 +168,13 @@ def parse_essa_fpocket_payload(
 ) -> np.ndarray:
     """Convert ``ESSA.scanPockets`` + ``rankPockets`` JSON payload into per-residue scores.
 
-    Preserves the exact Kaynak et al. (2020) ``LHD`` screening filter and ``ESSA_max``
-    (tie-broken by ``LHD``) pocket ranking: every ``LHD``-passing pocket receives a
-    strictly positive finite score ``offset + ESSA_max + 1e-4 * LHD`` (with
-    ``offset = max(0.0, -min_passing_essa) + 1.0``), while non-passing pockets and
-    non-pocket background residues receive ``0.0``. Each residue inherits the maximum
+    Preserves exact official ProDy ``ESSA.rankPockets()`` rounding and ordering
+    (``prody/dynamics/essa.py:559-562``): ``ESSA_max`` rounded to 1 decimal place
+    (``round(essa_max, 1)``), tie-broken by ``LHD`` rounded to 2 decimal places
+    (``round(lhd_z, 2)``) via a strictly monotone bounded offset in ``(0, 0.05)``
+    that can never cross a ``0.1`` rounded ``ESSA_max`` tier, with exact ``rank``
+    order breaking identical ``(essa_r, lhd_r)`` ties. Non-passing pockets and
+    non-pocket background residues receive ``0.0``; each residue inherits the max
     score across all ``LHD``-passing pockets it lines.
     """
     scores = np.zeros(n_residues, dtype=np.float64)
@@ -181,26 +183,36 @@ def parse_essa_fpocket_payload(
         return scores
 
     lookup = build_pdb_residue_lookup(residue_map)
-    valid_entries: list[tuple[float, float, list[Any]]] = []
-    for item in ranked:
+    valid_entries: list[tuple[int, float, float, list[Any]]] = []
+    for idx, item in enumerate(ranked):
+        raw_rank = item.get("rank")
+        rank_key = int(raw_rank) if raw_rank is not None else idx + 1
         essa_max = float(item.get("essa_max", 0.0))
         lhd_z = float(item.get("lhd_zscore", 0.0))
         if not math.isfinite(essa_max):
             essa_max = 0.0
         if not math.isfinite(lhd_z):
             lhd_z = 0.0
+        essa_r = round(essa_max, 1)
+        lhd_r = round(lhd_z, 2)
         res_list = item.get("residues") or []
-        valid_entries.append((essa_max, lhd_z, res_list))
+        valid_entries.append((rank_key, essa_r, lhd_r, res_list))
 
     if not valid_entries:
         return scores
 
-    min_essa = min(e[0] for e in valid_entries)
-    offset = max(0.0, -min_essa) + 1.0
+    valid_entries.sort(key=lambda e: (-e[1], -e[2], e[0]))
+    n_entries = len(valid_entries)
+    min_essa_r = min(e[1] for e in valid_entries)
+    offset = max(0.0, -min_essa_r) + 1.0
 
-    for essa_max, lhd_z, res_list in valid_entries:
-        # Strict preservation of ESSA_max ranking with tiny LHD tie-breaker, shifted > 0
-        pocket_score = offset + essa_max + 1e-4 * lhd_z
+    for pos, (_rank_key, essa_r, lhd_r, res_list) in enumerate(valid_entries):
+        # Strictly monotone in (round(ESSA_max, 1), round(LHD, 2), rank):
+        # lhd_tie lies strictly inside (0.0, 0.05) < 0.1 tier step; rank_eps < 1e-8
+        # breaks only exact (essa_r, lhd_r) ties in official essa._idx_max order.
+        lhd_tie = 0.025 * (1.0 + math.tanh(lhd_r / 10.0))
+        rank_eps = 1e-9 * float(n_entries - pos) / float(max(1, n_entries))
+        pocket_score = offset + essa_r + lhd_tie + rank_eps
         if not math.isfinite(pocket_score) or pocket_score <= 0.0:
             pocket_score = 1e-6
         for entry in res_list:
@@ -232,14 +244,14 @@ class ESSAFPocketSolver(AllostericSolver):
         biophys_python: Path | None = None,
         fpocket_bin: Path | None = None,
         canonicalize_se3: bool = True,
-        canonicalize: bool | None = None,
         timeout_sec: float | None = None,
+        raw_native_se3_drift: float = 0.000199,
     ) -> None:
         self._cutoff = float(cutoff)
         self._n_modes = int(n_modes)
         self._biophys_python = biophys_python
         self._fpocket_bin = fpocket_bin
-        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
+        self._canonicalize = bool(canonicalize_se3)
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="essa_fpocket",
@@ -252,21 +264,24 @@ class ESSAFPocketSolver(AllostericSolver):
             uses_custom_graph=True,
             uses_external_ml=False,
             r3_policy="unsupported",
+            hardware_tier="classical_cpu_gpu",
             uses_se3_canonicalization=self._canonicalize,
+            raw_native_se3_drift=float(raw_native_se3_drift),
             hyperparameters={
-                "tool": "ProDy 2.4.1 ESSA.scanPockets + rankPockets + FPocket",
+                "tool": "ProDy 2.4.1 ESSA.scanPockets + rankPockets + FPocket 4.2.3",
                 "citation": "Kaynak, Bahar & Doruker (2020), CSBJ 18:1577-1586, DOI: 10.1016/j.csbj.2020.06.020",
                 "enm": "gnm",
                 "cutoff_A": self._cutoff,
                 "n_modes": self._n_modes,
                 "lhd_filter": "LHD>=0 if count(LHD>=0)>=N/4 else LHD>=quantile(0.85)",
-                "ranking_metric": "ESSA_max with LHD tie-break (shifted positive above 0.0 background)",
+                "ranking_metric": "round(ESSA_max, 1) with round(LHD, 2) tie-break matching ProDy ESSA.rankPockets()",
                 "uses_fpocket_ml_score": False,
                 "one_pocket_lhd_nan_guard": True,
                 "canonicalized_for_se3": self._canonicalize,
+                "raw_native_se3_drift_ref": "5MO4 (seed=42)",
                 "r3_compatible": False,
             },
-            version="0.1.0",
+            version="0.2.0",
         )
 
     def solve(
@@ -304,7 +319,12 @@ class ESSAFPocketSolver(AllostericSolver):
             pdb_path = tmp / "target.pdb"
             out_json = tmp / "essa_fpocket_out.json"
             worker_py = tmp / "run_essa_fpocket.py"
-            residue_map = write_sequential_cleaned_pdb(work_struct, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                sequential_resseq=True,
+                preserve_order=not self._canonicalize,
+            )
             worker_py.write_text(_ESSA_FPOCKET_WORKER_SCRIPT, encoding="utf-8")
 
             proc = subprocess.run(
@@ -494,14 +514,14 @@ class APOPSolver(AllostericSolver):
         biophys_python: Path | None = None,
         fpocket_bin: Path | None = None,
         canonicalize_se3: bool = True,
-        canonicalize: bool | None = None,
         timeout_sec: float | None = None,
+        raw_native_se3_drift: float = 1.006453,
     ) -> None:
         self._cutoff = float(cutoff)
         self._apop_repo = apop_repo
         self._biophys_python = biophys_python
         self._fpocket_bin = fpocket_bin
-        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
+        self._canonicalize = bool(canonicalize_se3)
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="apop",
@@ -514,12 +534,15 @@ class APOPSolver(AllostericSolver):
             uses_custom_graph=True,
             uses_external_ml=False,
             r3_policy="unsupported",
+            hardware_tier="classical_cpu_gpu",
             uses_se3_canonicalization=self._canonicalize,
+            raw_native_se3_drift=float(raw_native_se3_drift),
             hyperparameters={
-                "tool": "APOP (github.com/Ambuj-UF/APOP)",
+                "tool": "APOP (github.com/Ambuj-UF/APOP + FPocket 4.2.3)",
                 "citation": "Kumar, Kaynak, Dorman, Doruker & Jernigan (2023), Bioinformatics 39(5):btad275, DOI: 10.1093/bioinformatics/btad275",
                 "gnm_cutoff_A": self._cutoff,
                 "gamma_normal": 1.0,
+                "raw_native_se3_drift_ref": "5MO4 (seed=42)",
                 "gamma_pocket": 10.0,
                 "fpocket_feature_index": 7,
                 "fpocket_feature_name": "Mean local hydrophobic density (zero FPocket PLS/Drug score)",
@@ -580,7 +603,12 @@ class APOPSolver(AllostericSolver):
             pdb_path = tmp / pdb_name
             out_json = tmp / "apop_out.json"
             worker_py = tmp / "run_apop.py"
-            residue_map = write_sequential_cleaned_pdb(work_struct, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                sequential_resseq=True,
+                preserve_order=not self._canonicalize,
+            )
             worker_py.write_text(_APOP_WORKER_SCRIPT, encoding="utf-8")
 
             proc = subprocess.run(
@@ -623,5 +651,4 @@ __all__ = [
     "ESSAFPocketSolver",
     "parse_apop_payload",
     "parse_essa_fpocket_payload",
-    "write_sequential_cleaned_pdb",
 ]

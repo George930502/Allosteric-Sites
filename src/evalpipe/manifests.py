@@ -3,19 +3,51 @@
 from __future__ import annotations
 
 import hashlib
-import json
+import re
 from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 
+from evalpipe._validation import (
+    as_real_float_array as _as_real_float_array,
+)
+from evalpipe._validation import (
+    loads_json_no_duplicate_keys as _loads_json_no_duplicate_keys,
+)
 from evalpipe.hygiene import (
     AA3_TO_1,
     MODIFIED_AA_MAP,
     align_sequences_nw,
     parse_mmcif_atoms,
 )
-from evalpipe.models import TierManifest, format_residue_key
+from evalpipe.models import BenchmarkEntry, TierManifest, format_residue_key
+
+_DECLARED_SEQ_RANGE_RE = re.compile(
+    r"(?:"
+    r"\b(?:residues?|res\.?|aa|domain|head|motor|kinase|chain\s+[A-Za-z0-9]+|seq(?:_bounds?)?|truncated\s+to|only)\s*[:=(]?\s*(\d{1,5})\s*[-–]\s*(\d{2,5})\b"
+    r"|\b(\d{1,5})\s*[-–]\s*(\d{2,5})\s*(?:aa|residues?)\b"
+    r"|\(\s*(\d{1,5})\s*[-–]\s*(\d{2,5})\s*\)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def entry_seq_bounds(entry: BenchmarkEntry) -> tuple[int | None, int | None]:
+    """Resolve declarative sequence bounds from explicit manifest fields or scope annotations."""
+    if entry.min_seq is not None or entry.max_seq is not None:
+        return entry.min_seq, entry.max_seq
+    for text in (entry.scope_note, entry.notes):
+        if not text:
+            continue
+        for match in _DECLARED_SEQ_RANGE_RE.finditer(text):
+            groups = [g for g in match.groups() if g is not None]
+            if len(groups) != 2:
+                continue
+            lo, hi = int(groups[0]), int(groups[1])
+            if 0 < lo < hi and (hi - lo) >= 50 and not (1900 <= lo <= 2100 and 1900 <= hi <= 2100):
+                return lo, hi
+    return None, None
 
 
 def compute_sha256(path: str | Path) -> str:
@@ -28,14 +60,16 @@ def compute_sha256(path: str | Path) -> str:
 
 
 def _resolve_path(raw_path: str | Path, base_dir: Path | None = None) -> Path:
-    """Resolve a manifest or structure path against base_dir, CWD, or repository root."""
+    """Resolve a manifest or structure path.
+
+    When ``base_dir`` is explicitly provided, relative paths resolve strictly
+    relative to ``base_dir`` without falling back to CWD or repository root.
+    """
     p = Path(raw_path)
-    if p.is_absolute() and p.exists():
+    if p.is_absolute():
         return p
     if base_dir is not None:
-        cand = base_dir / p
-        if cand.exists():
-            return cand
+        return base_dir / p
     if p.exists():
         return p
     repo_root = Path(__file__).resolve().parent.parent.parent
@@ -52,25 +86,52 @@ def verify_manifest_hashes(
     """Verify SHA-256 digests recorded in manifest_hashes.json.
 
     Supports either a flat mapping ``{relative_path: sha256_hex}`` or a nested
-    ``{"files": {relative_path: sha256_hex}}`` JSON object.
+    ``{"files": {relative_path: sha256_hex}}`` JSON object. When ``base_dir``
+    is explicitly provided, manifest paths are resolved strictly inside
+    ``base_dir.resolve()`` (rejecting absolute paths, ``..`` traversals, and
+    non-regular-file/directory entries cleanly with ``False``).
     """
     hp = Path(hashes_path)
-    raw = json.loads(hp.read_text(encoding="utf-8"))
-    mapping: dict[str, str] = raw["files"] if isinstance(raw, dict) and "files" in raw else raw
-    root = Path(base_dir) if base_dir is not None else Path(__file__).resolve().parent.parent.parent
+    raw = _loads_json_no_duplicate_keys(hp.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        return {}
+    mapping = raw.get("files", raw)
+    if not isinstance(mapping, dict):
+        return {}
+    root_resolved = Path(base_dir).resolve() if base_dir is not None else Path(__file__).resolve().parent.parent.parent
+    hp_parent_resolved = hp.resolve().parent
 
     results: dict[str, bool] = {}
     for rel_path, expected_hash in mapping.items():
-        target = _resolve_path(rel_path, base_dir=root)
-        if not target.exists():
-            # Also try relative to hashes_path's parent directory
-            alt = hp.parent / rel_path
-            if alt.exists():
-                target = alt
-        if not target.exists():
+        if not isinstance(rel_path, str) or "\x00" in rel_path:
+            results[str(rel_path)] = False
+            continue
+        try:
+            raw_p = Path(rel_path)
+            if raw_p.is_absolute():
+                results[rel_path] = False
+                continue
+            target = (root_resolved / raw_p).resolve()
+            if base_dir is not None:
+                if not target.is_relative_to(root_resolved) or not target.is_file():
+                    results[rel_path] = False
+                else:
+                    results[rel_path] = compute_sha256(target) == expected_hash
+                continue
+
+            cand: Path | None = None
+            if target.is_relative_to(root_resolved) and target.is_file():
+                cand = target
+            else:
+                alt = (hp_parent_resolved / raw_p).resolve()
+                if alt.is_relative_to(hp_parent_resolved) and alt.is_file():
+                    cand = alt
+            if cand is None:
+                results[rel_path] = False
+            else:
+                results[rel_path] = compute_sha256(cand) == expected_hash
+        except (ValueError, OSError):
             results[rel_path] = False
-        else:
-            results[rel_path] = compute_sha256(target) == expected_hash
     return results
 
 
@@ -99,10 +160,16 @@ def kabsch_weighted(
     weights: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute optimal rigid-body rotation R and translation t mapping P -> Q."""
+    P = _as_real_float_array(P, "P", reject_bool=True)
+    Q = _as_real_float_array(Q, "Q", reject_bool=True)
+    if not (np.all(np.isfinite(P)) and np.all(np.isfinite(Q))):
+        raise ValueError("kabsch_weighted coordinates must contain only finite values (no NaN/Inf).")
     if weights is None:
         w = np.ones(len(P), dtype=np.float64)
     else:
-        w = np.asarray(weights, dtype=np.float64)
+        w = _as_real_float_array(weights, "weights", reject_bool=True)
+        if not np.all(np.isfinite(w)):
+            raise ValueError("kabsch_weighted weights must contain only finite values (no NaN/Inf).")
     w_sum = float(w.sum())
     if w_sum <= 1e-12:
         return np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64)
@@ -120,9 +187,6 @@ def kabsch_weighted(
     R = Vt.T @ S @ U.T
     t = c_q - R @ c_p
     return R, t
-
-
-_kabsch_weighted = kabsch_weighted
 
 
 def _order_preserving_tm_dp(score_mat: np.ndarray) -> tuple[float, list[tuple[int, int]]]:
@@ -180,10 +244,12 @@ def compute_tm_score(
     """
     if normalize not in ("min", "avg", "max"):
         raise ValueError(f"Invalid normalize='{normalize}'. Expected 'min', 'avg', or 'max'.")
-    A = np.asarray(coords_a, dtype=np.float64)
-    B = np.asarray(coords_b, dtype=np.float64)
+    A = _as_real_float_array(coords_a, "coords_a", reject_bool=True)
+    B = _as_real_float_array(coords_b, "coords_b", reject_bool=True)
     if A.ndim != 2 or B.ndim != 2 or A.shape[1] != 3 or B.shape[1] != 3:
         raise ValueError("coords_a and coords_b must have shape (L, 3)")
+    if not (np.all(np.isfinite(A)) and np.all(np.isfinite(B))):
+        raise ValueError("coords_a and coords_b must contain only finite coordinates (no NaN/Inf).")
     L_a, L_b = len(A), len(B)
     L_min = min(L_a, L_b)
     if L_min == 0:
@@ -210,18 +276,18 @@ def compute_tm_score(
         if len(pairs) >= 3:
             idx_a = np.array([p[0] for p in pairs], dtype=np.int64)
             idx_b = np.array([p[1] for p in pairs], dtype=np.int64)
-            init_transforms.append(_kabsch_weighted(A[idx_a], B[idx_b]))
+            init_transforms.append(kabsch_weighted(A[idx_a], B[idx_b]))
 
     # 2. Gapless shift initializations (finer step = max(1, |L_a - L_b| // 16))
     if L_min >= 3:
         if L_a <= L_b:
             step = max(1, (L_b - L_a) // 16) if L_b > L_a else 1
             for offset in range(0, L_b - L_a + 1, step):
-                init_transforms.append(_kabsch_weighted(A, B[offset : offset + L_a]))
+                init_transforms.append(kabsch_weighted(A, B[offset : offset + L_a]))
         else:
             step = max(1, (L_a - L_b) // 16) if L_a > L_b else 1
             for offset in range(0, L_a - L_b + 1, step):
-                init_transforms.append(_kabsch_weighted(A[offset : offset + L_b], B))
+                init_transforms.append(kabsch_weighted(A[offset : offset + L_b], B))
 
     # 3. Multi-length (12, 24, 48 aa) dense fragment Kabsch SVD initializations
     #    using SE(3)-invariant 6-point internal-distance signatures (all C(4,2) pairs).
@@ -267,7 +333,7 @@ def compute_tm_score(
             ia_idx, ib_idx = divmod(int(fi), n_sb)
             sa = int(starts_a[ia_idx])
             sb = int(starts_b[ib_idx])
-            init_transforms.append(_kabsch_weighted(A[sa : sa + frag_len], B[sb : sb + frag_len]))
+            init_transforms.append(kabsch_weighted(A[sa : sa + frag_len], B[sb : sb + frag_len]))
 
     if not init_transforms:
         init_transforms.append((np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64)))
@@ -315,7 +381,7 @@ def compute_tm_score(
                     idx_a = np.array([p[0] for p in search_pairs], dtype=np.int64)
                     idx_b = np.array([p[1] for p in search_pairs], dtype=np.int64)
                     w = search_mat[idx_a, idx_b] ** 2
-                    R, t = _kabsch_weighted(A[idx_a], B[idx_b], weights=w)
+                    R, t = kabsch_weighted(A[idx_a], B[idx_b], weights=w)
                     prev_tm = tm
                     continue
             if tm - prev_tm < 1e-4 or len(pairs) < 3:
@@ -324,7 +390,7 @@ def compute_tm_score(
             idx_a = np.array([p[0] for p in pairs], dtype=np.int64)
             idx_b = np.array([p[1] for p in pairs], dtype=np.int64)
             w = score_mat[idx_a, idx_b] ** 2
-            R, t = _kabsch_weighted(A[idx_a], B[idx_b], weights=w)
+            R, t = kabsch_weighted(A[idx_a], B[idx_b], weights=w)
 
     return float(min(1.0, max(0.0, best_tm)))
 
@@ -373,11 +439,7 @@ def extract_ca_and_sequence(
         chain_rank = {c: idx for idx, c in enumerate(chains)}
         order.sort(key=lambda k: (chain_rank.get(k[0], 999), k[1], k[2]))
 
-    coords = (
-        np.array([seen[k][2] for k in order], dtype=np.float64)
-        if order
-        else np.zeros((0, 3), dtype=np.float64)
-    )
+    coords = np.array([seen[k][2] for k in order], dtype=np.float64) if order else np.zeros((0, 3), dtype=np.float64)
     seq = "".join(seen[k][1] for k in order)
     keys = [format_residue_key(k[0], k[1], k[2]) for k in order]
     return coords, seq, keys
@@ -426,17 +488,11 @@ def audit_cross_tier_leakage(
                     coords_b, seq_b = extracted[(t_b, eb.target_id)]
                     n_pairs += 1
                     sid = compute_sequence_identity(seq_a, seq_b)
-                    tm_min = compute_tm_score(
-                        coords_a, coords_b, seq_a=seq_a, seq_b=seq_b, normalize="min"
-                    )
-                    tm_avg = compute_tm_score(
-                        coords_a, coords_b, seq_a=seq_a, seq_b=seq_b, normalize="avg"
-                    )
+                    tm_min = compute_tm_score(coords_a, coords_b, seq_a=seq_a, seq_b=seq_b, normalize="min")
+                    tm_avg = compute_tm_score(coords_a, coords_b, seq_a=seq_a, seq_b=seq_b, normalize="avg")
                     l_a, l_b = len(coords_a), len(coords_b)
                     len_ratio = float(min(l_a, l_b)) / float(max(1, max(l_a, l_b)))
-                    tm_violation = (tm_avg >= max_tm_score) or (
-                        tm_min >= max_tm_score and len_ratio >= 0.50
-                    )
+                    tm_violation = (tm_avg >= max_tm_score) or (tm_min >= max_tm_score and len_ratio >= 0.50)
                     tm_eff = tm_min if len_ratio >= 0.50 else tm_avg
 
                     if sid > max_sid:

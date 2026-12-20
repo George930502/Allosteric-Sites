@@ -1,0 +1,3871 @@
+{
+  "schema_version": "4.0.0",
+  "harness_version": "0.6.0",
+  "protocol_version": "3.5",
+  "dataset_version": "1.3",
+  "dataset_tier": "tier1_dev",
+  "manifest_sha256": "add3388f34844f185c9fa6379729e06625056acf7d54ece22c10d15841565b40",
+  "git_commit_sha": "7492b1b-dirty",
+  "timestamp_utc": "2026-12-20T10:03:14Z",
+  "eval_mode": "full",
+  "seed": 42,
+  "beta": 0.5,
+  "taxonomy_group": "hybrid",
+  "n_targets": 27,
+  "global_holm_family_size": 42,
+  "classical_leader": "pykvfinder",
+  "zero_leakage_l2_l3": [
+    {
+      "solver_name": "essa_fpocket",
+      "uses_external_ml": false,
+      "n_clean": 27,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "essa_fpocket",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 27,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.120699,
+        "mean_pr_auc_candidate": 0.102943,
+        "delta_pr_auc": -0.017755,
+        "mean_auroc_baseline": 0.631624,
+        "mean_auroc_candidate": 0.634041,
+        "delta_auroc": 0.002417,
+        "mean_max_ji_top5_baseline": 0.105319,
+        "mean_max_ji_top5_candidate": 0.149689,
+        "delta_max_ji_top5": 0.04437,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.888906,
+          "r_rb": -0.031339,
+          "bca_ci": [
+            -0.062046,
+            0.010192
+          ],
+          "ipw_mean_diff": -0.021768
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 0.877541,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 0.292514,
+          "p_two_sided": 0.585027,
+          "r_rb": 0.122507,
+          "bca_ci": [
+            -0.069509,
+            0.047929
+          ],
+          "ipw_mean_diff": -0.002678
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.05364342322977969,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": 0.0024170670470406255,
+            "ci_low": -0.05390683766793354,
+            "ci_high": 0.04224943836052437,
+            "se": 0.02884487098490158,
+            "z0": -0.05203601055026286,
+            "a": -0.04900888173837409,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.01775540698775557,
+            "ci_low": -0.05364342322977969,
+            "ci_high": 0.0058225136050369134,
+            "se": 0.01765027944017172,
+            "z0": -0.06396260838426929,
+            "a": -0.05415267991755914,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.00675,
+          "p_rope": 0.89775,
+          "p_baseline_greater": 0.0955,
+          "mean_mass_candidate_greater": 0.163463836573977,
+          "mean_mass_rope": 0.5468824658117369,
+          "mean_mass_baseline_greater": 0.2896536976142862,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 27.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "essa_fpocket",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 27,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.147185,
+        "mean_pr_auc_candidate": 0.102943,
+        "delta_pr_auc": -0.044241,
+        "mean_auroc_baseline": 0.703948,
+        "mean_auroc_candidate": 0.634041,
+        "delta_auroc": -0.069907,
+        "mean_max_ji_top5_baseline": 0.158453,
+        "mean_max_ji_top5_candidate": 0.149689,
+        "delta_max_ji_top5": -0.008764,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.238572,
+          "r_rb": -0.26455,
+          "bca_ci": [
+            -0.121409,
+            -0.008322
+          ],
+          "ipw_mean_diff": -0.056972
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.052081,
+          "r_rb": -0.428571,
+          "bca_ci": [
+            -0.128809,
+            -0.016401
+          ],
+          "ipw_mean_diff": -0.085262
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.10851491520336325,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.06990749105730498,
+            "ci_low": -0.12143478931115831,
+            "ci_high": -0.025958981999697695,
+            "se": 0.02916788803922962,
+            "z0": -0.02883021851774051,
+            "a": -0.019007423460352422,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.04424139428616373,
+            "ci_low": -0.10851491520336325,
+            "ci_high": -0.01385859608002661,
+            "se": 0.02539729879831616,
+            "z0": -0.11934756669227513,
+            "a": -0.0841706273078591,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0,
+          "p_rope": 0.87875,
+          "p_baseline_greater": 0.12125,
+          "mean_mass_candidate_greater": 0.09858121403788943,
+          "mean_mass_rope": 0.5690571121450233,
+          "mean_mass_baseline_greater": 0.3323616738170873,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 27.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "essa_fpocket",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 27,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.127059,
+        "mean_pr_auc_candidate": 0.102943,
+        "delta_pr_auc": -0.024115,
+        "mean_auroc_baseline": 0.680633,
+        "mean_auroc_candidate": 0.634041,
+        "delta_auroc": -0.046593,
+        "mean_max_ji_top5_baseline": 0.157106,
+        "mean_max_ji_top5_candidate": 0.149689,
+        "delta_max_ji_top5": -0.007417,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.090565,
+          "r_rb": -0.375661,
+          "bca_ci": [
+            -0.062478,
+            0.016933
+          ],
+          "ipw_mean_diff": -0.033401
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.141406,
+          "r_rb": -0.328042,
+          "bca_ci": [
+            -0.109175,
+            0.017188
+          ],
+          "ipw_mean_diff": -0.051733
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.05512336118844425,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.046592846306748065,
+            "ci_low": -0.10386832649196716,
+            "ci_high": 0.009197312696684721,
+            "se": 0.0339789666465328,
+            "z0": -0.005639943517902696,
+            "a": -0.0034414265451021856,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.02411532626674672,
+            "ci_low": -0.05512336118844425,
+            "ci_high": 0.012513577898094935,
+            "se": 0.020444199787529704,
+            "z0": 0.026949515729801556,
+            "a": 0.007728009556777103,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0105,
+          "p_rope": 0.68625,
+          "p_baseline_greater": 0.30325,
+          "mean_mass_candidate_greater": 0.13177382584416855,
+          "mean_mass_rope": 0.4859542614834589,
+          "mean_mass_baseline_greater": 0.3822719126723726,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 27.0
+        }
+      }
+    },
+    {
+      "solver_name": "apop",
+      "uses_external_ml": false,
+      "n_clean": 27,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "apop",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 27,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.120699,
+        "mean_pr_auc_candidate": 0.155257,
+        "delta_pr_auc": 0.034559,
+        "mean_auroc_baseline": 0.631624,
+        "mean_auroc_candidate": 0.663377,
+        "delta_auroc": 0.031753,
+        "mean_max_ji_top5_baseline": 0.105319,
+        "mean_max_ji_top5_candidate": 0.13339,
+        "delta_max_ji_top5": 0.028071,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 0.097283,
+          "p_holm_global": 0.68098,
+          "p_one_sided_greater": 0.016214,
+          "p_two_sided": 0.032428,
+          "r_rb": 0.489231,
+          "bca_ci": [
+            0.010011,
+            0.075629
+          ],
+          "ipw_mean_diff": 0.02997
+        },
+        "auroc_gate": {
+          "passed": true,
+          "p_holm": 0.090932,
+          "p_holm_global": 0.636525,
+          "p_one_sided_greater": 0.015155,
+          "p_two_sided": 0.030311,
+          "r_rb": 0.495385,
+          "bca_ci": [
+            0.001114,
+            0.072954
+          ],
+          "ipw_mean_diff": 0.026459
+        },
+        "prevalence_neutral_pass": true,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": true,
+          "prauc_lcl_95": 0.01413909873425427,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": 0.031753377993181585,
+            "ci_low": 0.0063665444185738,
+            "ci_high": 0.06411578488428313,
+            "se": 0.017344538990690717,
+            "z0": 0.020681157428374095,
+            "a": 0.02815902934430185,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": 0.034558565501708466,
+            "ci_low": 0.01413909873425427,
+            "ci_high": 0.06942436807095233,
+            "se": 0.015638612252603237,
+            "z0": 0.07149977955531345,
+            "a": 0.06477978632602341,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.06675,
+          "p_rope": 0.933,
+          "p_baseline_greater": 0.00025,
+          "mean_mass_candidate_greater": 0.30726868077379055,
+          "mean_mass_rope": 0.6404833620692802,
+          "mean_mass_baseline_greater": 0.05224795715692917,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 27.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "apop",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 27,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.147185,
+        "mean_pr_auc_candidate": 0.155257,
+        "delta_pr_auc": 0.008073,
+        "mean_auroc_baseline": 0.703948,
+        "mean_auroc_candidate": 0.663377,
+        "delta_auroc": -0.040571,
+        "mean_max_ji_top5_baseline": 0.158453,
+        "mean_max_ji_top5_candidate": 0.13339,
+        "delta_max_ji_top5": -0.025063,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 0.280966,
+          "p_two_sided": 0.561933,
+          "r_rb": 0.132275,
+          "bca_ci": [
+            -0.051493,
+            0.051719
+          ],
+          "ipw_mean_diff": -0.005234
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.19368,
+          "r_rb": -0.291005,
+          "bca_ci": [
+            -0.085897,
+            -0.002525
+          ],
+          "ipw_mean_diff": -0.056125
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.03941048234819716,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.04057118011116402,
+            "ci_low": -0.07756855854669564,
+            "ci_high": -0.00853802315056908,
+            "se": 0.020939581277169817,
+            "z0": -0.031964953076323334,
+            "a": -0.016320616484562286,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": 0.008072578203300314,
+            "ci_low": -0.03941048234819716,
+            "ci_high": 0.046296471066152006,
+            "se": 0.025253915847939772,
+            "z0": -0.04701659657781415,
+            "a": -0.02345595204951275,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.33075,
+          "p_rope": 0.5975,
+          "p_baseline_greater": 0.07175,
+          "mean_mass_candidate_greater": 0.3542542879741359,
+          "mean_mass_rope": 0.4227398878964624,
+          "mean_mass_baseline_greater": 0.22300582412940168,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 27.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "apop",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 27,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.127059,
+        "mean_pr_auc_candidate": 0.155257,
+        "delta_pr_auc": 0.028199,
+        "mean_auroc_baseline": 0.680633,
+        "mean_auroc_candidate": 0.663377,
+        "delta_auroc": -0.017257,
+        "mean_max_ji_top5_baseline": 0.157106,
+        "mean_max_ji_top5_candidate": 0.13339,
+        "delta_max_ji_top5": -0.023715,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 0.180392,
+          "p_two_sided": 0.360784,
+          "r_rb": 0.206349,
+          "bca_ci": [
+            -0.015785,
+            0.075654
+          ],
+          "ipw_mean_diff": 0.018336
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.767608,
+          "r_rb": -0.068783,
+          "bca_ci": [
+            -0.071656,
+            0.038393
+          ],
+          "ipw_mean_diff": -0.022596
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": true,
+          "prauc_lcl_95": -0.00791429856433482,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.01725653536060711,
+            "ci_low": -0.06474732521724139,
+            "ci_high": 0.031075249849062847,
+            "se": 0.029132389081847593,
+            "z0": 0.007519955698540524,
+            "a": 0.00025856251226170115,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": 0.028198646222717304,
+            "ci_low": -0.00791429856433482,
+            "ci_high": 0.0704617755501685,
+            "se": 0.02370724439632287,
+            "z0": 0.02945714178004629,
+            "a": 0.013380466367704706,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.6575,
+          "p_rope": 0.25275,
+          "p_baseline_greater": 0.08975,
+          "mean_mass_candidate_greater": 0.4319165631922149,
+          "mean_mass_rope": 0.3375476077999304,
+          "mean_mass_baseline_greater": 0.23053582900785463,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 27.0
+        }
+      }
+    },
+    {
+      "solver_name": "allopred",
+      "uses_external_ml": true,
+      "n_clean": 25,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "allopred",
+        "parity_status": "seed_mismatch_warning",
+        "parity_comparable": false,
+        "n_paired_targets": 25,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.126087,
+        "mean_pr_auc_candidate": 0.112227,
+        "delta_pr_auc": -0.01386,
+        "mean_auroc_baseline": 0.633005,
+        "mean_auroc_candidate": 0.641612,
+        "delta_auroc": 0.008608,
+        "mean_max_ji_top5_baseline": 0.113744,
+        "mean_max_ji_top5_candidate": 0.135938,
+        "delta_max_ji_top5": 0.022193,
+        "verdict": "SEED_REGIME_UNCOMPARABLE",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": null,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.886403,
+          "r_rb": -0.033333,
+          "bca_ci": [
+            -0.046968,
+            0.008386
+          ],
+          "ipw_mean_diff": -0.007531
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 0.355159,
+          "p_holm_global": null,
+          "p_one_sided_greater": 0.355159,
+          "p_two_sided": 0.710318,
+          "r_rb": 0.086667,
+          "bca_ci": [
+            -0.022608,
+            0.042672
+          ],
+          "ipw_mean_diff": 0.015237
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": true,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.03849847076890183,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": 0.008607590425417757,
+            "ci_low": -0.017166030676351696,
+            "ci_high": 0.03610083814877961,
+            "se": 0.016225856641133768,
+            "z0": 0.0,
+            "a": 0.008108850061379137,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.013860051162582977,
+            "ci_low": -0.03849847076890183,
+            "ci_high": 0.0053988295956803704,
+            "se": 0.013208097230366814,
+            "z0": -0.02381521960940948,
+            "a": -0.03638151012884281,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.007,
+          "p_rope": 0.8545,
+          "p_baseline_greater": 0.1385,
+          "mean_mass_candidate_greater": 0.15681026976181253,
+          "mean_mass_rope": 0.5308522016555951,
+          "mean_mass_baseline_greater": 0.31233752858259234,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 25.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "allopred",
+        "parity_status": "seed_mismatch_warning",
+        "parity_comparable": false,
+        "n_paired_targets": 25,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.152252,
+        "mean_pr_auc_candidate": 0.112227,
+        "delta_pr_auc": -0.040025,
+        "mean_auroc_baseline": 0.706275,
+        "mean_auroc_candidate": 0.641612,
+        "delta_auroc": -0.064663,
+        "mean_max_ji_top5_baseline": 0.165415,
+        "mean_max_ji_top5_candidate": 0.135938,
+        "delta_max_ji_top5": -0.029477,
+        "verdict": "SEED_REGIME_UNCOMPARABLE",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": null,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.101397,
+          "r_rb": -0.378462,
+          "bca_ci": [
+            -0.095456,
+            -0.002813
+          ],
+          "ipw_mean_diff": -0.043595
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": null,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.013555,
+          "r_rb": -0.556923,
+          "bca_ci": [
+            -0.111358,
+            -0.029075
+          ],
+          "ipw_mean_diff": -0.070303
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.08541458056536093,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.06466279495700779,
+            "ci_low": -0.10445878831284341,
+            "ci_high": -0.03514605173431392,
+            "se": 0.02091218397553228,
+            "z0": -0.053918622045273985,
+            "a": -0.03331254309787493,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.040024891057794186,
+            "ci_low": -0.08541458056536093,
+            "ci_high": -0.010391728874006865,
+            "se": 0.0222878472430066,
+            "z0": -0.07464144215664828,
+            "a": -0.04765324353062025,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.01675,
+          "p_rope": 0.38775,
+          "p_baseline_greater": 0.5955,
+          "mean_mass_candidate_greater": 0.1551733560019482,
+          "mean_mass_rope": 0.39894549359881426,
+          "mean_mass_baseline_greater": 0.44588115039923754,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 25.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "allopred",
+        "parity_status": "seed_mismatch_warning",
+        "parity_comparable": false,
+        "n_paired_targets": 25,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.120302,
+        "mean_pr_auc_candidate": 0.112227,
+        "delta_pr_auc": -0.008075,
+        "mean_auroc_baseline": 0.670009,
+        "mean_auroc_candidate": 0.641612,
+        "delta_auroc": -0.028397,
+        "mean_max_ji_top5_baseline": 0.144033,
+        "mean_max_ji_top5_candidate": 0.135938,
+        "delta_max_ji_top5": -0.008095,
+        "verdict": "SEED_REGIME_UNCOMPARABLE",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": null,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.832509,
+          "r_rb": -0.052308,
+          "bca_ci": [
+            -0.041361,
+            0.019697
+          ],
+          "ipw_mean_diff": -0.005291
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": null,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.457846,
+          "r_rb": -0.175385,
+          "bca_ci": [
+            -0.090054,
+            0.024008
+          ],
+          "ipw_mean_diff": -0.018941
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.03672939856616497,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.028396774792017753,
+            "ci_low": -0.08258895483321195,
+            "ci_high": 0.012915890778015577,
+            "se": 0.02816114749375543,
+            "z0": -0.05705673589563187,
+            "a": -0.02025249526362852,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.008075125465869923,
+            "ci_low": -0.03672939856616497,
+            "ci_high": 0.014523595095573872,
+            "se": 0.015505400278500163,
+            "z0": -0.032591936696663076,
+            "a": -0.0228667124663404,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.05775,
+          "p_rope": 0.77675,
+          "p_baseline_greater": 0.1655,
+          "mean_mass_candidate_greater": 0.2361473578452195,
+          "mean_mass_rope": 0.46571486249378063,
+          "mean_mass_baseline_greater": 0.2981377796609999,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 25.0
+        }
+      }
+    },
+    {
+      "solver_name": "deeppocket",
+      "uses_external_ml": true,
+      "n_clean": 16,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "deeppocket",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 16,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.143318,
+        "mean_pr_auc_candidate": 0.140268,
+        "delta_pr_auc": -0.00305,
+        "mean_auroc_baseline": 0.626706,
+        "mean_auroc_candidate": 0.651709,
+        "delta_auroc": 0.025003,
+        "mean_max_ji_top5_baseline": 0.132318,
+        "mean_max_ji_top5_candidate": 0.150961,
+        "delta_max_ji_top5": 0.018644,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.86026,
+          "r_rb": -0.058824,
+          "bca_ci": [
+            -0.032572,
+            0.031936
+          ],
+          "ipw_mean_diff": 0.004849
+        },
+        "auroc_gate": {
+          "passed": true,
+          "p_holm": 0.807495,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 0.201874,
+          "p_two_sided": 0.403748,
+          "r_rb": 0.25,
+          "bca_ci": [
+            -0.019049,
+            0.074727
+          ],
+          "ipw_mean_diff": 0.030872
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.03003384036558981,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": 0.025002841950866963,
+            "ci_low": -0.01150815457784717,
+            "ci_high": 0.06538631513431094,
+            "se": 0.023633073765788423,
+            "z0": 0.032591936696663076,
+            "a": 0.011748174830468965,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.003049975171578314,
+            "ci_low": -0.03003384036558981,
+            "ci_high": 0.027040486051014813,
+            "se": 0.017242654478687537,
+            "z0": 0.03510000177270885,
+            "a": 0.013253389904187209,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.05575,
+          "p_rope": 0.7905,
+          "p_baseline_greater": 0.15375,
+          "mean_mass_candidate_greater": 0.2087846253824177,
+          "mean_mass_rope": 0.5031656017847761,
+          "mean_mass_baseline_greater": 0.2880497728328062,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 16.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "deeppocket",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 16,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.144826,
+        "mean_pr_auc_candidate": 0.140268,
+        "delta_pr_auc": -0.004558,
+        "mean_auroc_baseline": 0.679021,
+        "mean_auroc_candidate": 0.651709,
+        "delta_auroc": -0.027312,
+        "mean_max_ji_top5_baseline": 0.186557,
+        "mean_max_ji_top5_candidate": 0.150961,
+        "delta_max_ji_top5": -0.035596,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.104584,
+          "r_rb": -0.470588,
+          "bca_ci": [
+            -0.025661,
+            0.04775
+          ],
+          "ipw_mean_diff": -0.005257
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.668549,
+          "r_rb": -0.132353,
+          "bca_ci": [
+            -0.086291,
+            0.013726
+          ],
+          "ipw_mean_diff": -0.028719
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": true,
+          "prauc_lcl_95": -0.023344172839037905,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.027312411472487332,
+            "ci_low": -0.07569615748408409,
+            "ci_high": 0.007403801983513551,
+            "se": 0.024624413523436278,
+            "z0": -0.053918622045273985,
+            "a": -0.04049379055306344,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.004558328095770245,
+            "ci_low": -0.023344172839037905,
+            "ci_high": 0.036233607277571744,
+            "se": 0.01581174832902742,
+            "z0": 0.08407097691115972,
+            "a": 0.10111889597272397,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.019,
+          "p_rope": 0.868,
+          "p_baseline_greater": 0.113,
+          "mean_mass_candidate_greater": 0.12080011402955831,
+          "mean_mass_rope": 0.580966623972014,
+          "mean_mass_baseline_greater": 0.2982332619984277,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 16.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "deeppocket",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 16,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.142539,
+        "mean_pr_auc_candidate": 0.140268,
+        "delta_pr_auc": -0.002271,
+        "mean_auroc_baseline": 0.692275,
+        "mean_auroc_candidate": 0.651709,
+        "delta_auroc": -0.040566,
+        "mean_max_ji_top5_baseline": 0.152118,
+        "mean_max_ji_top5_candidate": 0.150961,
+        "delta_max_ji_top5": -0.001157,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.403748,
+          "r_rb": -0.25,
+          "bca_ci": [
+            -0.051796,
+            0.05053
+          ],
+          "ipw_mean_diff": -0.009088
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.175354,
+          "r_rb": -0.397059,
+          "bca_ci": [
+            -0.12365,
+            0.043596
+          ],
+          "ipw_mean_diff": -0.038427
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.04060349165120419,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.04056584870498951,
+            "ci_low": -0.11049719026418128,
+            "ci_high": 0.026359690447319003,
+            "se": 0.04113761331520712,
+            "z0": -0.014413611640165209,
+            "a": -0.0030681827033859324,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.00227142297187827,
+            "ci_low": -0.04060349165120419,
+            "ci_high": 0.043414946448805905,
+            "se": 0.025831849020543238,
+            "z0": 0.04074397964534259,
+            "a": 0.009370360547887448,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.234,
+          "p_rope": 0.5515,
+          "p_baseline_greater": 0.2145,
+          "mean_mass_candidate_greater": 0.29046442685250606,
+          "mean_mass_rope": 0.41864562419747836,
+          "mean_mass_baseline_greater": 0.2908899489500155,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 16.0
+        }
+      }
+    },
+    {
+      "solver_name": "mef_allosite",
+      "uses_external_ml": true,
+      "n_clean": 23,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "mef_allosite",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 23,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.118788,
+        "mean_pr_auc_candidate": 0.129782,
+        "delta_pr_auc": 0.010994,
+        "mean_auroc_baseline": 0.627181,
+        "mean_auroc_candidate": 0.652964,
+        "delta_auroc": 0.025782,
+        "mean_max_ji_top5_baseline": 0.112766,
+        "mean_max_ji_top5_candidate": 0.132653,
+        "delta_max_ji_top5": 0.019888,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 0.458424,
+          "p_two_sided": 0.916847,
+          "r_rb": 0.028986,
+          "bca_ci": [
+            -0.01457,
+            0.055098
+          ],
+          "ipw_mean_diff": 0.009603
+        },
+        "auroc_gate": {
+          "passed": true,
+          "p_holm": 0.715358,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 0.143072,
+          "p_two_sided": 0.286143,
+          "r_rb": 0.26087,
+          "bca_ci": [
+            0.005137,
+            0.059607
+          ],
+          "ipw_mean_diff": 0.02052
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": true,
+          "prauc_lcl_95": -0.010128556144669012,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": 0.025782260097909192,
+            "ci_low": 0.008535394894558552,
+            "ci_high": 0.05650676928044808,
+            "se": 0.01354059012552677,
+            "z0": 0.12060993411930736,
+            "a": 0.059026864585688024,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": 0.010993793220682785,
+            "ci_low": -0.010128556144669012,
+            "ci_high": 0.04574163735718427,
+            "se": 0.01632248005760818,
+            "z0": 0.10169345168304682,
+            "a": 0.06279888529007956,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.03425,
+          "p_rope": 0.94975,
+          "p_baseline_greater": 0.016,
+          "mean_mass_candidate_greater": 0.21319731698702965,
+          "mean_mass_rope": 0.5961545820887765,
+          "mean_mass_baseline_greater": 0.19064810092419385,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 23.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "mef_allosite",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 23,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.130541,
+        "mean_pr_auc_candidate": 0.129782,
+        "delta_pr_auc": -0.000759,
+        "mean_auroc_baseline": 0.687525,
+        "mean_auroc_candidate": 0.652964,
+        "delta_auroc": -0.034561,
+        "mean_max_ji_top5_baseline": 0.153011,
+        "mean_max_ji_top5_candidate": 0.132653,
+        "delta_max_ji_top5": -0.020358,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.200155,
+          "r_rb": -0.311594,
+          "bca_ci": [
+            -0.030665,
+            0.041268
+          ],
+          "ipw_mean_diff": -0.010437
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.234471,
+          "r_rb": -0.289855,
+          "bca_ci": [
+            -0.07516,
+            0.00073
+          ],
+          "ipw_mean_diff": -0.056699
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": true,
+          "prauc_lcl_95": -0.025264358300783937,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.03456096528089402,
+            "ci_low": -0.06951340687038005,
+            "ci_high": -0.003825423522232224,
+            "se": 0.01999358965696309,
+            "z0": 0.016920548225211118,
+            "a": -0.015505458292827365,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.0007588840593292391,
+            "ci_low": -0.025264358300783937,
+            "ci_high": 0.035446503225882324,
+            "se": 0.017643491228910672,
+            "z0": 0.06710263022541045,
+            "a": 0.04229042623999549,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0215,
+          "p_rope": 0.9325,
+          "p_baseline_greater": 0.046,
+          "mean_mass_candidate_greater": 0.1650879069089492,
+          "mean_mass_rope": 0.5845680752870975,
+          "mean_mass_baseline_greater": 0.25034401780395327,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 23.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "mef_allosite",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 23,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.115744,
+        "mean_pr_auc_candidate": 0.129782,
+        "delta_pr_auc": 0.014038,
+        "mean_auroc_baseline": 0.659087,
+        "mean_auroc_candidate": 0.652964,
+        "delta_auroc": -0.006124,
+        "mean_max_ji_top5_baseline": 0.134062,
+        "mean_max_ji_top5_candidate": 0.132653,
+        "delta_max_ji_top5": -0.001409,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 0.411464,
+          "p_two_sided": 0.822927,
+          "r_rb": 0.057971,
+          "bca_ci": [
+            -0.017436,
+            0.050854
+          ],
+          "ipw_mean_diff": 0.00366
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 1.0,
+          "r_rb": 0.0,
+          "bca_ci": [
+            -0.061148,
+            0.050869
+          ],
+          "ipw_mean_diff": -0.011399
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": true,
+          "prauc_lcl_95": -0.013271488007130723,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.006123574194806829,
+            "ci_low": -0.05633434660905283,
+            "ci_high": 0.037976724407339596,
+            "se": 0.028549807829017504,
+            "z0": -0.010026681100274765,
+            "a": -0.00987190085476908,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": 0.014037850239717433,
+            "ci_low": -0.013271488007130723,
+            "ci_high": 0.043366357193012434,
+            "se": 0.017217059821819137,
+            "z0": 0.008773311508328052,
+            "a": 0.01499137240797022,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.11375,
+          "p_rope": 0.8755,
+          "p_baseline_greater": 0.01075,
+          "mean_mass_candidate_greater": 0.29543417083808504,
+          "mean_mass_rope": 0.55421252345389,
+          "mean_mass_baseline_greater": 0.150353305708025,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 23.0
+        }
+      }
+    },
+    {
+      "solver_name": "deepallo",
+      "uses_external_ml": true,
+      "n_clean": 13,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "deepallo",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 13,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.173895,
+        "mean_pr_auc_candidate": 0.107875,
+        "delta_pr_auc": -0.06602,
+        "mean_auroc_baseline": 0.717539,
+        "mean_auroc_candidate": 0.66339,
+        "delta_auroc": -0.054149,
+        "mean_max_ji_top5_baseline": 0.187248,
+        "mean_max_ji_top5_candidate": 0.105952,
+        "delta_max_ji_top5": -0.081295,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.057373,
+          "r_rb": -0.604396,
+          "bca_ci": [
+            -0.16286,
+            -0.001361
+          ],
+          "ipw_mean_diff": -0.061793
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.167725,
+          "r_rb": -0.450549,
+          "bca_ci": [
+            -0.128697,
+            -0.002896
+          ],
+          "ipw_mean_diff": -0.044945
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.14617996010661835,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.05414887689831492,
+            "ci_low": -0.11521200725645166,
+            "ci_high": -0.010806247280628236,
+            "se": 0.030815383538321917,
+            "z0": -0.04827133408339923,
+            "a": -0.04481348145301939,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.06602034299569404,
+            "ci_low": -0.14617996010661835,
+            "ci_high": -0.009996509540490077,
+            "se": 0.04042686441893879,
+            "z0": -0.0551738021383168,
+            "a": -0.04352085578153257,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.01925,
+          "p_rope": 0.238,
+          "p_baseline_greater": 0.74275,
+          "mean_mass_candidate_greater": 0.11467755265303196,
+          "mean_mass_rope": 0.34782419950438054,
+          "mean_mass_baseline_greater": 0.5374982478425876,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 13.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "deepallo",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 13,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.165543,
+        "mean_pr_auc_candidate": 0.107875,
+        "delta_pr_auc": -0.057668,
+        "mean_auroc_baseline": 0.748155,
+        "mean_auroc_candidate": 0.66339,
+        "delta_auroc": -0.084765,
+        "mean_max_ji_top5_baseline": 0.215094,
+        "mean_max_ji_top5_candidate": 0.105952,
+        "delta_max_ji_top5": -0.109142,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.243896,
+          "r_rb": -0.384615,
+          "bca_ci": [
+            -0.159689,
+            -0.00401
+          ],
+          "ipw_mean_diff": -0.070171
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.146484,
+          "r_rb": -0.472527,
+          "bca_ci": [
+            -0.188482,
+            -0.017623
+          ],
+          "ipw_mean_diff": -0.088705
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.14659497697470322,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.084764675127961,
+            "ci_low": -0.1735905031779416,
+            "ci_high": -0.02851059424147107,
+            "se": 0.04258679741706965,
+            "z0": -0.06459056131155601,
+            "a": -0.049600095616837224,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.05766825791155754,
+            "ci_low": -0.14659497697470322,
+            "ci_high": -0.011225107320610423,
+            "se": 0.0372764711824964,
+            "z0": -0.10673401079978624,
+            "a": -0.0731879134268048,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.029,
+          "p_rope": 0.21425,
+          "p_baseline_greater": 0.75675,
+          "mean_mass_candidate_greater": 0.14026664622328205,
+          "mean_mass_rope": 0.33728472236957907,
+          "mean_mass_baseline_greater": 0.5224486314071389,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 13.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "deepallo",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 13,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.140419,
+        "mean_pr_auc_candidate": 0.107875,
+        "delta_pr_auc": -0.032544,
+        "mean_auroc_baseline": 0.679309,
+        "mean_auroc_candidate": 0.66339,
+        "delta_auroc": -0.015919,
+        "mean_max_ji_top5_baseline": 0.169747,
+        "mean_max_ji_top5_candidate": 0.105952,
+        "delta_max_ji_top5": -0.063795,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.273438,
+          "r_rb": -0.362637,
+          "bca_ci": [
+            -0.085963,
+            0.038818
+          ],
+          "ipw_mean_diff": -0.051167
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.735352,
+          "r_rb": -0.120879,
+          "bca_ci": [
+            -0.091822,
+            0.052213
+          ],
+          "ipw_mean_diff": -0.024389
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.07870606614743039,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.015918554837225478,
+            "ci_low": -0.07929958374004809,
+            "ci_high": 0.04021727916389294,
+            "se": 0.03631257032683539,
+            "z0": 0.0006266571096722961,
+            "a": -0.012532993861975351,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.03254397860454399,
+            "ci_low": -0.07870606614743039,
+            "ci_high": 0.02508845628362246,
+            "se": 0.031155535214193217,
+            "z0": 0.020054370352950636,
+            "a": 0.030430261344719597,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.069,
+          "p_rope": 0.19225,
+          "p_baseline_greater": 0.73875,
+          "mean_mass_candidate_greater": 0.1797982579974415,
+          "mean_mass_rope": 0.3123039121856029,
+          "mean_mass_baseline_greater": 0.5078978298169556,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 13.0
+        }
+      }
+    },
+    {
+      "solver_name": "ifsite",
+      "uses_external_ml": true,
+      "n_clean": 14,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "ifsite",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 14,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.141816,
+        "mean_pr_auc_candidate": 0.101074,
+        "delta_pr_auc": -0.040742,
+        "mean_auroc_baseline": 0.707268,
+        "mean_auroc_candidate": 0.659072,
+        "delta_auroc": -0.048196,
+        "mean_max_ji_top5_baseline": 0.09784,
+        "mean_max_ji_top5_candidate": 0.089265,
+        "delta_max_ji_top5": -0.008575,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.583008,
+          "r_rb": -0.180952,
+          "bca_ci": [
+            -0.151429,
+            0.068274
+          ],
+          "ipw_mean_diff": -0.044186
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.807739,
+          "r_rb": -0.085714,
+          "bca_ci": [
+            -0.224101,
+            0.092264
+          ],
+          "ipw_mean_diff": -0.052824
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.13132594333674383,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.04819554442647212,
+            "ci_low": -0.18664570586065973,
+            "ci_high": 0.07432896203910537,
+            "se": 0.08002563097351717,
+            "z0": -0.03384594262165133,
+            "a": -0.01863425851198459,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.04074231252684184,
+            "ci_low": -0.13132594333674383,
+            "ci_high": 0.04865981663389174,
+            "se": 0.05464848862155904,
+            "z0": 0.0025066308995717666,
+            "a": 0.0019718118896282118,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.17375,
+          "p_rope": 0.15225,
+          "p_baseline_greater": 0.674,
+          "mean_mass_candidate_greater": 0.26074341836011106,
+          "mean_mass_rope": 0.27885817251472933,
+          "mean_mass_baseline_greater": 0.46039840912515967,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 14.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "ifsite",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 14,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.128722,
+        "mean_pr_auc_candidate": 0.101074,
+        "delta_pr_auc": -0.027648,
+        "mean_auroc_baseline": 0.736399,
+        "mean_auroc_candidate": 0.659072,
+        "delta_auroc": -0.077326,
+        "mean_max_ji_top5_baseline": 0.179827,
+        "mean_max_ji_top5_candidate": 0.089265,
+        "delta_max_ji_top5": -0.090561,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.267578,
+          "r_rb": -0.352381,
+          "bca_ci": [
+            -0.088928,
+            0.053984
+          ],
+          "ipw_mean_diff": -0.031616
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.295776,
+          "r_rb": -0.333333,
+          "bca_ci": [
+            -0.216515,
+            0.053115
+          ],
+          "ipw_mean_diff": -0.089696
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.07961699836000836,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.0773263019255349,
+            "ci_low": -0.19366518986214776,
+            "ci_high": 0.035521279815287014,
+            "se": 0.06885766891303492,
+            "z0": -0.032591936696663076,
+            "a": -0.0036673582152335483,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.027648237175295385,
+            "ci_low": -0.07961699836000836,
+            "ci_high": 0.041007394723929946,
+            "se": 0.03596666963213212,
+            "z0": 0.04262558517694437,
+            "a": 0.03621816453902053,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.10725,
+          "p_rope": 0.056,
+          "p_baseline_greater": 0.83675,
+          "mean_mass_candidate_greater": 0.22943744475723613,
+          "mean_mass_rope": 0.2328516583690488,
+          "mean_mass_baseline_greater": 0.5377108968737151,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 14.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "ifsite",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 14,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.128201,
+        "mean_pr_auc_candidate": 0.101074,
+        "delta_pr_auc": -0.027127,
+        "mean_auroc_baseline": 0.739007,
+        "mean_auroc_candidate": 0.659072,
+        "delta_auroc": -0.079934,
+        "mean_max_ji_top5_baseline": 0.15748,
+        "mean_max_ji_top5_candidate": 0.089265,
+        "delta_max_ji_top5": -0.068215,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.325806,
+          "r_rb": -0.314286,
+          "bca_ci": [
+            -0.096825,
+            0.070054
+          ],
+          "ipw_mean_diff": -0.039582
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.325806,
+          "r_rb": -0.314286,
+          "bca_ci": [
+            -0.228806,
+            0.035068
+          ],
+          "ipw_mean_diff": -0.090772
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.08650651536368612,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.0799342652885097,
+            "ci_low": -0.201472527282135,
+            "ci_high": 0.01672869353809827,
+            "se": 0.06662363253681897,
+            "z0": -0.03698119462281811,
+            "a": -0.017047491934101808,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.027127270454487085,
+            "ci_low": -0.08650651536368612,
+            "ci_high": 0.04914682711242952,
+            "se": 0.04105614672905537,
+            "z0": 0.03008407662018911,
+            "a": 0.04057098622937197,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.1,
+          "p_rope": 0.13325,
+          "p_baseline_greater": 0.76675,
+          "mean_mass_candidate_greater": 0.2120364211238092,
+          "mean_mass_rope": 0.280623767961447,
+          "mean_mass_baseline_greater": 0.5073398109147438,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 14.0
+        }
+      }
+    }
+  ],
+  "zero_leakage_strict_l0": [
+    {
+      "solver_name": "essa_fpocket",
+      "uses_external_ml": false,
+      "n_clean": 27,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "essa_fpocket",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 27,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.120699,
+        "mean_pr_auc_candidate": 0.102943,
+        "delta_pr_auc": -0.017755,
+        "mean_auroc_baseline": 0.631624,
+        "mean_auroc_candidate": 0.634041,
+        "delta_auroc": 0.002417,
+        "mean_max_ji_top5_baseline": 0.105319,
+        "mean_max_ji_top5_candidate": 0.149689,
+        "delta_max_ji_top5": 0.04437,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.888906,
+          "r_rb": -0.031339,
+          "bca_ci": [
+            -0.062046,
+            0.010192
+          ],
+          "ipw_mean_diff": -0.021768
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 0.292514,
+          "p_two_sided": 0.585027,
+          "r_rb": 0.122507,
+          "bca_ci": [
+            -0.069509,
+            0.047929
+          ],
+          "ipw_mean_diff": -0.002678
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.05364342322977969,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": 0.0024170670470406255,
+            "ci_low": -0.05390683766793354,
+            "ci_high": 0.04224943836052437,
+            "se": 0.02884487098490158,
+            "z0": -0.05203601055026286,
+            "a": -0.04900888173837409,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.01775540698775557,
+            "ci_low": -0.05364342322977969,
+            "ci_high": 0.0058225136050369134,
+            "se": 0.01765027944017172,
+            "z0": -0.06396260838426929,
+            "a": -0.05415267991755914,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.00675,
+          "p_rope": 0.89775,
+          "p_baseline_greater": 0.0955,
+          "mean_mass_candidate_greater": 0.163463836573977,
+          "mean_mass_rope": 0.5468824658117369,
+          "mean_mass_baseline_greater": 0.2896536976142862,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 27.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "essa_fpocket",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 27,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.147185,
+        "mean_pr_auc_candidate": 0.102943,
+        "delta_pr_auc": -0.044241,
+        "mean_auroc_baseline": 0.703948,
+        "mean_auroc_candidate": 0.634041,
+        "delta_auroc": -0.069907,
+        "mean_max_ji_top5_baseline": 0.158453,
+        "mean_max_ji_top5_candidate": 0.149689,
+        "delta_max_ji_top5": -0.008764,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.238572,
+          "r_rb": -0.26455,
+          "bca_ci": [
+            -0.121409,
+            -0.008322
+          ],
+          "ipw_mean_diff": -0.056972
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.052081,
+          "r_rb": -0.428571,
+          "bca_ci": [
+            -0.128809,
+            -0.016401
+          ],
+          "ipw_mean_diff": -0.085262
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.10851491520336325,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.06990749105730498,
+            "ci_low": -0.12143478931115831,
+            "ci_high": -0.025958981999697695,
+            "se": 0.02916788803922962,
+            "z0": -0.02883021851774051,
+            "a": -0.019007423460352422,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.04424139428616373,
+            "ci_low": -0.10851491520336325,
+            "ci_high": -0.01385859608002661,
+            "se": 0.02539729879831616,
+            "z0": -0.11934756669227513,
+            "a": -0.0841706273078591,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0,
+          "p_rope": 0.87875,
+          "p_baseline_greater": 0.12125,
+          "mean_mass_candidate_greater": 0.09858121403788943,
+          "mean_mass_rope": 0.5690571121450233,
+          "mean_mass_baseline_greater": 0.3323616738170873,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 27.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "essa_fpocket",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 27,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.127059,
+        "mean_pr_auc_candidate": 0.102943,
+        "delta_pr_auc": -0.024115,
+        "mean_auroc_baseline": 0.680633,
+        "mean_auroc_candidate": 0.634041,
+        "delta_auroc": -0.046593,
+        "mean_max_ji_top5_baseline": 0.157106,
+        "mean_max_ji_top5_candidate": 0.149689,
+        "delta_max_ji_top5": -0.007417,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.090565,
+          "r_rb": -0.375661,
+          "bca_ci": [
+            -0.062478,
+            0.016933
+          ],
+          "ipw_mean_diff": -0.033401
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.141406,
+          "r_rb": -0.328042,
+          "bca_ci": [
+            -0.109175,
+            0.017188
+          ],
+          "ipw_mean_diff": -0.051733
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.05512336118844425,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.046592846306748065,
+            "ci_low": -0.10386832649196716,
+            "ci_high": 0.009197312696684721,
+            "se": 0.0339789666465328,
+            "z0": -0.005639943517902696,
+            "a": -0.0034414265451021856,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.02411532626674672,
+            "ci_low": -0.05512336118844425,
+            "ci_high": 0.012513577898094935,
+            "se": 0.020444199787529704,
+            "z0": 0.026949515729801556,
+            "a": 0.007728009556777103,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0105,
+          "p_rope": 0.68625,
+          "p_baseline_greater": 0.30325,
+          "mean_mass_candidate_greater": 0.13177382584416855,
+          "mean_mass_rope": 0.4859542614834589,
+          "mean_mass_baseline_greater": 0.3822719126723726,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 27.0
+        }
+      }
+    },
+    {
+      "solver_name": "apop",
+      "uses_external_ml": false,
+      "n_clean": 27,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "apop",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 27,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.120699,
+        "mean_pr_auc_candidate": 0.155257,
+        "delta_pr_auc": 0.034559,
+        "mean_auroc_baseline": 0.631624,
+        "mean_auroc_candidate": 0.663377,
+        "delta_auroc": 0.031753,
+        "mean_max_ji_top5_baseline": 0.105319,
+        "mean_max_ji_top5_candidate": 0.13339,
+        "delta_max_ji_top5": 0.028071,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 0.097283,
+          "p_holm_global": 0.68098,
+          "p_one_sided_greater": 0.016214,
+          "p_two_sided": 0.032428,
+          "r_rb": 0.489231,
+          "bca_ci": [
+            0.010011,
+            0.075629
+          ],
+          "ipw_mean_diff": 0.02997
+        },
+        "auroc_gate": {
+          "passed": true,
+          "p_holm": 0.090932,
+          "p_holm_global": 0.636525,
+          "p_one_sided_greater": 0.015155,
+          "p_two_sided": 0.030311,
+          "r_rb": 0.495385,
+          "bca_ci": [
+            0.001114,
+            0.072954
+          ],
+          "ipw_mean_diff": 0.026459
+        },
+        "prevalence_neutral_pass": true,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": true,
+          "prauc_lcl_95": 0.01413909873425427,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": 0.031753377993181585,
+            "ci_low": 0.0063665444185738,
+            "ci_high": 0.06411578488428313,
+            "se": 0.017344538990690717,
+            "z0": 0.020681157428374095,
+            "a": 0.02815902934430185,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": 0.034558565501708466,
+            "ci_low": 0.01413909873425427,
+            "ci_high": 0.06942436807095233,
+            "se": 0.015638612252603237,
+            "z0": 0.07149977955531345,
+            "a": 0.06477978632602341,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.06675,
+          "p_rope": 0.933,
+          "p_baseline_greater": 0.00025,
+          "mean_mass_candidate_greater": 0.30726868077379055,
+          "mean_mass_rope": 0.6404833620692802,
+          "mean_mass_baseline_greater": 0.05224795715692917,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 27.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "apop",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 27,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.147185,
+        "mean_pr_auc_candidate": 0.155257,
+        "delta_pr_auc": 0.008073,
+        "mean_auroc_baseline": 0.703948,
+        "mean_auroc_candidate": 0.663377,
+        "delta_auroc": -0.040571,
+        "mean_max_ji_top5_baseline": 0.158453,
+        "mean_max_ji_top5_candidate": 0.13339,
+        "delta_max_ji_top5": -0.025063,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 0.280966,
+          "p_two_sided": 0.561933,
+          "r_rb": 0.132275,
+          "bca_ci": [
+            -0.051493,
+            0.051719
+          ],
+          "ipw_mean_diff": -0.005234
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.19368,
+          "r_rb": -0.291005,
+          "bca_ci": [
+            -0.085897,
+            -0.002525
+          ],
+          "ipw_mean_diff": -0.056125
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.03941048234819716,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.04057118011116402,
+            "ci_low": -0.07756855854669564,
+            "ci_high": -0.00853802315056908,
+            "se": 0.020939581277169817,
+            "z0": -0.031964953076323334,
+            "a": -0.016320616484562286,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": 0.008072578203300314,
+            "ci_low": -0.03941048234819716,
+            "ci_high": 0.046296471066152006,
+            "se": 0.025253915847939772,
+            "z0": -0.04701659657781415,
+            "a": -0.02345595204951275,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.33075,
+          "p_rope": 0.5975,
+          "p_baseline_greater": 0.07175,
+          "mean_mass_candidate_greater": 0.3542542879741359,
+          "mean_mass_rope": 0.4227398878964624,
+          "mean_mass_baseline_greater": 0.22300582412940168,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 27.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "apop",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 27,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.127059,
+        "mean_pr_auc_candidate": 0.155257,
+        "delta_pr_auc": 0.028199,
+        "mean_auroc_baseline": 0.680633,
+        "mean_auroc_candidate": 0.663377,
+        "delta_auroc": -0.017257,
+        "mean_max_ji_top5_baseline": 0.157106,
+        "mean_max_ji_top5_candidate": 0.13339,
+        "delta_max_ji_top5": -0.023715,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 0.180392,
+          "p_two_sided": 0.360784,
+          "r_rb": 0.206349,
+          "bca_ci": [
+            -0.015785,
+            0.075654
+          ],
+          "ipw_mean_diff": 0.018336
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.767608,
+          "r_rb": -0.068783,
+          "bca_ci": [
+            -0.071656,
+            0.038393
+          ],
+          "ipw_mean_diff": -0.022596
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": true,
+          "prauc_lcl_95": -0.00791429856433482,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.01725653536060711,
+            "ci_low": -0.06474732521724139,
+            "ci_high": 0.031075249849062847,
+            "se": 0.029132389081847593,
+            "z0": 0.007519955698540524,
+            "a": 0.00025856251226170115,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": 0.028198646222717304,
+            "ci_low": -0.00791429856433482,
+            "ci_high": 0.0704617755501685,
+            "se": 0.02370724439632287,
+            "z0": 0.02945714178004629,
+            "a": 0.013380466367704706,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.6575,
+          "p_rope": 0.25275,
+          "p_baseline_greater": 0.08975,
+          "mean_mass_candidate_greater": 0.4319165631922149,
+          "mean_mass_rope": 0.3375476077999304,
+          "mean_mass_baseline_greater": 0.23053582900785463,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 27.0
+        }
+      }
+    },
+    {
+      "solver_name": "allopred",
+      "uses_external_ml": true,
+      "n_clean": 18,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "allopred",
+        "parity_status": "seed_mismatch_warning",
+        "parity_comparable": false,
+        "n_paired_targets": 18,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.125709,
+        "mean_pr_auc_candidate": 0.104061,
+        "delta_pr_auc": -0.021648,
+        "mean_auroc_baseline": 0.648023,
+        "mean_auroc_candidate": 0.642159,
+        "delta_auroc": -0.005864,
+        "mean_max_ji_top5_baseline": 0.13301,
+        "mean_max_ji_top5_candidate": 0.132545,
+        "delta_max_ji_top5": -0.000465,
+        "verdict": "SEED_REGIME_UNCOMPARABLE",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": null,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.83131,
+          "r_rb": -0.058824,
+          "bca_ci": [
+            -0.062729,
+            0.006244
+          ],
+          "ipw_mean_diff": -0.009971
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": null,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.722563,
+          "r_rb": -0.098039,
+          "bca_ci": [
+            -0.044758,
+            0.028982
+          ],
+          "ipw_mean_diff": 0.00218
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": true,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.0565339895209028,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.005863795781418938,
+            "ci_low": -0.0369870153242045,
+            "ci_high": 0.02432819058476229,
+            "se": 0.018542750438507553,
+            "z0": 0.00689328234658812,
+            "a": -0.0046053702918787,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.021647768851292618,
+            "ci_low": -0.0565339895209028,
+            "ci_high": 0.002321397980644768,
+            "se": 0.017241598561096767,
+            "z0": -0.060195411728956635,
+            "a": -0.03875148745772044,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.002,
+          "p_rope": 0.774,
+          "p_baseline_greater": 0.224,
+          "mean_mass_candidate_greater": 0.07892326031929348,
+          "mean_mass_rope": 0.5572786782737947,
+          "mean_mass_baseline_greater": 0.3637980614069116,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 18.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "allopred",
+        "parity_status": "seed_mismatch_warning",
+        "parity_comparable": false,
+        "n_paired_targets": 18,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.136912,
+        "mean_pr_auc_candidate": 0.104061,
+        "delta_pr_auc": -0.03285,
+        "mean_auroc_baseline": 0.726321,
+        "mean_auroc_candidate": 0.642159,
+        "delta_auroc": -0.084162,
+        "mean_max_ji_top5_baseline": 0.170681,
+        "mean_max_ji_top5_candidate": 0.132545,
+        "delta_max_ji_top5": -0.038136,
+        "verdict": "SEED_REGIME_UNCOMPARABLE",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": null,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.118706,
+          "r_rb": -0.426901,
+          "bca_ci": [
+            -0.075136,
+            0.009641
+          ],
+          "ipw_mean_diff": -0.030708
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": null,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.00769,
+          "r_rb": -0.695906,
+          "bca_ci": [
+            -0.144076,
+            -0.042478
+          ],
+          "ipw_mean_diff": -0.09243
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.06794403943697543,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.08416160081073051,
+            "ci_low": -0.1287493015275334,
+            "ci_high": -0.04675687640546502,
+            "se": 0.024816174181761463,
+            "z0": 0.008773311508328052,
+            "a": -0.03473505846288273,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.032850096942878666,
+            "ci_low": -0.06794403943697543,
+            "ci_high": 0.004022564070845322,
+            "se": 0.021920366681450604,
+            "z0": -0.00689328234658798,
+            "a": 0.004931358167271356,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0455,
+          "p_rope": 0.228,
+          "p_baseline_greater": 0.7265,
+          "mean_mass_candidate_greater": 0.17262759711302067,
+          "mean_mass_rope": 0.3455401338396093,
+          "mean_mass_baseline_greater": 0.48183226904737003,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 18.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "allopred",
+        "parity_status": "seed_mismatch_warning",
+        "parity_comparable": false,
+        "n_paired_targets": 18,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.109832,
+        "mean_pr_auc_candidate": 0.104061,
+        "delta_pr_auc": -0.005771,
+        "mean_auroc_baseline": 0.683567,
+        "mean_auroc_candidate": 0.642159,
+        "delta_auroc": -0.041408,
+        "mean_max_ji_top5_baseline": 0.127356,
+        "mean_max_ji_top5_candidate": 0.132545,
+        "delta_max_ji_top5": 0.005189,
+        "verdict": "SEED_REGIME_UNCOMPARABLE",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": null,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.701881,
+          "r_rb": -0.111111,
+          "bca_ci": [
+            -0.042317,
+            0.030047
+          ],
+          "ipw_mean_diff": 0.002107
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": null,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.28373,
+          "r_rb": -0.298246,
+          "bca_ci": [
+            -0.117032,
+            0.023052
+          ],
+          "ipw_mean_diff": -0.028525
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.035463947057653905,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.041408071953549314,
+            "ci_low": -0.10702220770401258,
+            "ci_high": 0.011343866115606196,
+            "se": 0.0355757035300714,
+            "z0": -0.04889873121265653,
+            "a": -0.019426018313426295,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.005770855001607835,
+            "ci_low": -0.035463947057653905,
+            "ci_high": 0.023166625245588116,
+            "se": 0.017850213382015128,
+            "z0": -0.015667067624769982,
+            "a": -0.006085249285717998,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.13225,
+          "p_rope": 0.666,
+          "p_baseline_greater": 0.20175,
+          "mean_mass_candidate_greater": 0.26319041645777386,
+          "mean_mass_rope": 0.4370969158172337,
+          "mean_mass_baseline_greater": 0.29971266772499244,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 18.0
+        }
+      }
+    },
+    {
+      "solver_name": "deeppocket",
+      "uses_external_ml": true,
+      "n_clean": 4,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "deeppocket",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 4,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": true,
+        "global_holm_mathematically_infeasible": true,
+        "underpowered_subset_warning": true,
+        "mean_pr_auc_baseline": 0.128971,
+        "mean_pr_auc_candidate": 0.108428,
+        "delta_pr_auc": -0.020543,
+        "mean_auroc_baseline": 0.552963,
+        "mean_auroc_candidate": 0.584776,
+        "delta_auroc": 0.031813,
+        "mean_max_ji_top5_baseline": 0.152778,
+        "mean_max_ji_top5_candidate": 0.136364,
+        "delta_max_ji_top5": -0.016414,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.625,
+          "r_rb": -0.4,
+          "bca_ci": [
+            -0.089572,
+            0.004786
+          ],
+          "ipw_mean_diff": -0.014953
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.875,
+          "r_rb": -0.2,
+          "bca_ci": [
+            -0.037122,
+            0.163238
+          ],
+          "ipw_mean_diff": 0.013132
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.06812253750813635,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": 0.03181314789771954,
+            "ci_low": -0.03548490400912735,
+            "ci_high": 0.15843010343295894,
+            "se": 0.055835708246662126,
+            "z0": -0.0802983128920549,
+            "a": 0.09512147423574092,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.020543128670249985,
+            "ci_low": -0.06812253750813635,
+            "ci_high": 0.0039858010127280154,
+            "se": 0.020649388803276988,
+            "z0": -0.15794517538614797,
+            "a": -0.09012986789495964,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0,
+          "p_rope": 0.70125,
+          "p_baseline_greater": 0.29875,
+          "mean_mass_candidate_greater": 0.0,
+          "mean_mass_rope": 0.6387478377075617,
+          "mean_mass_baseline_greater": 0.3612521622924381,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 4.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "deeppocket",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 4,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": true,
+        "global_holm_mathematically_infeasible": true,
+        "underpowered_subset_warning": true,
+        "mean_pr_auc_baseline": 0.0575,
+        "mean_pr_auc_candidate": 0.108428,
+        "delta_pr_auc": 0.050927,
+        "mean_auroc_baseline": 0.607855,
+        "mean_auroc_candidate": 0.584776,
+        "delta_auroc": -0.02308,
+        "mean_max_ji_top5_baseline": 0.130208,
+        "mean_max_ji_top5_candidate": 0.136364,
+        "delta_max_ji_top5": 0.006155,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.875,
+          "r_rb": -0.2,
+          "bca_ci": [
+            -0.004356,
+            0.15944
+          ],
+          "ipw_mean_diff": 0.032126
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.375,
+          "r_rb": -0.6,
+          "bca_ci": [
+            -0.067396,
+            0.017973
+          ],
+          "ipw_mean_diff": -0.040837
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": true,
+          "prauc_lcl_95": -0.0037952424050837694,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.0230795271835708,
+            "ci_low": -0.060490078979037396,
+            "ci_high": 0.009018579632554286,
+            "se": 0.0208620088695399,
+            "z0": -0.12692469617131924,
+            "a": 0.019314433827031248,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": 0.050927464723256106,
+            "ci_low": -0.0037952424050837694,
+            "ci_high": 0.1586928067227862,
+            "se": 0.04785952185064099,
+            "z0": -0.04074397964534259,
+            "a": 0.09611134121024949,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.29875,
+          "p_rope": 0.70125,
+          "p_baseline_greater": 0.0,
+          "mean_mass_candidate_greater": 0.3612521622924381,
+          "mean_mass_rope": 0.6387478377075617,
+          "mean_mass_baseline_greater": 0.0,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 4.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "deeppocket",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 4,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": true,
+        "global_holm_mathematically_infeasible": true,
+        "underpowered_subset_warning": true,
+        "mean_pr_auc_baseline": 0.074894,
+        "mean_pr_auc_candidate": 0.108428,
+        "delta_pr_auc": 0.033534,
+        "mean_auroc_baseline": 0.7083,
+        "mean_auroc_candidate": 0.584776,
+        "delta_auroc": -0.123524,
+        "mean_max_ji_top5_baseline": 0.049576,
+        "mean_max_ji_top5_candidate": 0.136364,
+        "delta_max_ji_top5": 0.086788,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.875,
+          "r_rb": -0.2,
+          "bca_ci": [
+            -0.011194,
+            0.119546
+          ],
+          "ipw_mean_diff": 0.019691
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.375,
+          "r_rb": -0.6,
+          "bca_ci": [
+            -0.346951,
+            0.004947
+          ],
+          "ipw_mean_diff": -0.087361
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": true,
+          "prauc_lcl_95": -0.010272347458361957,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.12352429145498878,
+            "ci_low": -0.33341550762832944,
+            "ci_high": -0.00622500687629246,
+            "se": 0.0930332551759162,
+            "z0": 0.010653371679961323,
+            "a": -0.0861944803233617,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": 0.033533762054970384,
+            "ci_low": -0.010272347458361957,
+            "ci_high": 0.11862421258964706,
+            "se": 0.03769063246181719,
+            "z0": -0.07652679141629237,
+            "a": 0.09552761983321335,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.29875,
+          "p_rope": 0.70125,
+          "p_baseline_greater": 0.0,
+          "mean_mass_candidate_greater": 0.3612521622924381,
+          "mean_mass_rope": 0.6387478377075617,
+          "mean_mass_baseline_greater": 0.0,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 4.0
+        }
+      }
+    },
+    {
+      "solver_name": "mef_allosite",
+      "uses_external_ml": true,
+      "n_clean": 16,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "mef_allosite",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 16,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.139733,
+        "mean_pr_auc_candidate": 0.123433,
+        "delta_pr_auc": -0.0163,
+        "mean_auroc_baseline": 0.64041,
+        "mean_auroc_candidate": 0.659355,
+        "delta_auroc": 0.018945,
+        "mean_max_ji_top5_baseline": 0.151396,
+        "mean_max_ji_top5_candidate": 0.156803,
+        "delta_max_ji_top5": 0.005407,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.528168,
+          "r_rb": -0.191176,
+          "bca_ci": [
+            -0.043484,
+            -0.000226
+          ],
+          "ipw_mean_diff": -0.011593
+        },
+        "auroc_gate": {
+          "passed": true,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 0.298294,
+          "p_two_sided": 0.596588,
+          "r_rb": 0.161765,
+          "bca_ci": [
+            -0.00288,
+            0.072996
+          ],
+          "ipw_mean_diff": 0.017538
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.03830456586359019,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": 0.018945228434196888,
+            "ci_low": -0.000977137064139799,
+            "ci_high": 0.05908716431262873,
+            "se": 0.01642266745736362,
+            "z0": 0.05831213704846431,
+            "a": 0.09513053430066563,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.016299645749273343,
+            "ci_low": -0.03830456586359019,
+            "ci_high": -0.0019027529294348166,
+            "se": 0.010600178403767492,
+            "z0": -0.06647457391662948,
+            "a": -0.05530658047518824,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0,
+          "p_rope": 0.91975,
+          "p_baseline_greater": 0.08025,
+          "mean_mass_candidate_greater": 0.0,
+          "mean_mass_rope": 0.7043834800990944,
+          "mean_mass_baseline_greater": 0.2956165199009056,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 16.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "mef_allosite",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 16,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.132151,
+        "mean_pr_auc_candidate": 0.123433,
+        "delta_pr_auc": -0.008717,
+        "mean_auroc_baseline": 0.674273,
+        "mean_auroc_candidate": 0.659355,
+        "delta_auroc": -0.014918,
+        "mean_max_ji_top5_baseline": 0.17195,
+        "mean_max_ji_top5_candidate": 0.156803,
+        "delta_max_ji_top5": -0.015147,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.297852,
+          "r_rb": -0.308824,
+          "bca_ci": [
+            -0.044415,
+            0.04674
+          ],
+          "ipw_mean_diff": -0.01468
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.899933,
+          "r_rb": -0.044118,
+          "bca_ci": [
+            -0.065675,
+            0.026212
+          ],
+          "ipw_mean_diff": -0.032197
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.039101670983742884,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.0149179747408687,
+            "ci_low": -0.05628544122386866,
+            "ci_high": 0.020328375542453137,
+            "se": 0.023179627390685714,
+            "z0": 0.014413611640165348,
+            "a": -0.026206948272109898,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.00871732724234878,
+            "ci_low": -0.039101670983742884,
+            "ci_high": 0.03526117027201262,
+            "se": 0.022027081124044483,
+            "z0": 0.03698119462281825,
+            "a": 0.04820319650935656,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0255,
+          "p_rope": 0.797,
+          "p_baseline_greater": 0.1775,
+          "mean_mass_candidate_greater": 0.1344514718722519,
+          "mean_mass_rope": 0.5420589862196882,
+          "mean_mass_baseline_greater": 0.3234895419080598,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 16.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "mef_allosite",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 16,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": false,
+        "underpowered_subset_warning": false,
+        "mean_pr_auc_baseline": 0.108347,
+        "mean_pr_auc_candidate": 0.123433,
+        "delta_pr_auc": 0.015086,
+        "mean_auroc_baseline": 0.660153,
+        "mean_auroc_candidate": 0.659355,
+        "delta_auroc": -0.000798,
+        "mean_max_ji_top5_baseline": 0.116454,
+        "mean_max_ji_top5_candidate": 0.156803,
+        "delta_max_ji_top5": 0.040349,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 0.352859,
+          "p_two_sided": 0.705719,
+          "r_rb": 0.117647,
+          "bca_ci": [
+            -0.022752,
+            0.060593
+          ],
+          "ipw_mean_diff": 0.007294
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.86026,
+          "r_rb": 0.058824,
+          "bca_ci": [
+            -0.084053,
+            0.06598
+          ],
+          "ipw_mean_diff": -0.001439
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": true,
+          "prauc_lcl_95": -0.018223403242132737,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.0007976419562204587,
+            "ci_low": -0.06738501897789323,
+            "ci_high": 0.05795052474169454,
+            "se": 0.0381002130962721,
+            "z0": -0.031964953076323334,
+            "a": -0.013746505191123016,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": 0.01508583218974515,
+            "ci_low": -0.018223403242132737,
+            "ci_high": 0.05157788115961628,
+            "se": 0.021188324672664176,
+            "z0": 0.011906765637661286,
+            "a": 0.00928280022700703,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.13225000000000003,
+          "p_rope": 0.8562500000000001,
+          "p_baseline_greater": 0.011500000000000002,
+          "mean_mass_candidate_greater": 0.2939292385449635,
+          "mean_mass_rope": 0.583459745596889,
+          "mean_mass_baseline_greater": 0.12261101585814752,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 16.0
+        }
+      }
+    },
+    {
+      "solver_name": "deepallo",
+      "uses_external_ml": true,
+      "n_clean": 8,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "deepallo",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 8,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": true,
+        "underpowered_subset_warning": true,
+        "mean_pr_auc_baseline": 0.167134,
+        "mean_pr_auc_candidate": 0.065264,
+        "delta_pr_auc": -0.10187,
+        "mean_auroc_baseline": 0.742418,
+        "mean_auroc_candidate": 0.655385,
+        "delta_auroc": -0.087033,
+        "mean_max_ji_top5_baseline": 0.170019,
+        "mean_max_ji_top5_candidate": 0.039276,
+        "delta_max_ji_top5": -0.130743,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.015625,
+          "r_rb": -0.944444,
+          "bca_ci": [
+            -0.246818,
+            -0.028098
+          ],
+          "ipw_mean_diff": -0.070003
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.078125,
+          "r_rb": -0.722222,
+          "bca_ci": [
+            -0.189168,
+            -0.021507
+          ],
+          "ipw_mean_diff": -0.075152
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.21837676315283408,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.08703344210902578,
+            "ci_low": -0.1745211591119629,
+            "ci_high": -0.030764114489707624,
+            "se": 0.04165567551362963,
+            "z0": -0.07652679141629237,
+            "a": -0.049158250157276345,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.10186993467944305,
+            "ci_low": -0.21837676315283408,
+            "ci_high": -0.04026926814691986,
+            "se": 0.04852475784209649,
+            "z0": -0.0828132919318812,
+            "a": -0.08098313810998728,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0,
+          "p_rope": 0.16275,
+          "p_baseline_greater": 0.83725,
+          "mean_mass_candidate_greater": 0.0,
+          "mean_mass_rope": 0.32242291623999636,
+          "mean_mass_baseline_greater": 0.6775770837600037,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 8.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "deepallo",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 8,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": true,
+        "underpowered_subset_warning": true,
+        "mean_pr_auc_baseline": 0.112201,
+        "mean_pr_auc_candidate": 0.065264,
+        "delta_pr_auc": -0.046937,
+        "mean_auroc_baseline": 0.724909,
+        "mean_auroc_candidate": 0.655385,
+        "delta_auroc": -0.069525,
+        "mean_max_ji_top5_baseline": 0.207777,
+        "mean_max_ji_top5_candidate": 0.039276,
+        "delta_max_ji_top5": -0.168501,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.148438,
+          "r_rb": -0.611111,
+          "bca_ci": [
+            -0.106528,
+            -0.009797
+          ],
+          "ipw_mean_diff": -0.03779
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.3125,
+          "r_rb": -0.444444,
+          "bca_ci": [
+            -0.14977,
+            -0.002078
+          ],
+          "ipw_mean_diff": -0.096377
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.09692764893884455,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.06952476470899138,
+            "ci_low": -0.13599238357063864,
+            "ci_high": -0.009385054884524109,
+            "se": 0.03886714479487531,
+            "z0": -0.0012533144654325557,
+            "a": -0.015219982030997725,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.04693671047528094,
+            "ci_low": -0.09692764893884455,
+            "ci_high": -0.01445198992093592,
+            "se": 0.023953399422580714,
+            "z0": -0.0363541161267396,
+            "a": -0.059028931585286104,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0,
+          "p_rope": 0.43225,
+          "p_baseline_greater": 0.56775,
+          "mean_mass_candidate_greater": 0.0,
+          "mean_mass_rope": 0.47077657931108235,
+          "mean_mass_baseline_greater": 0.5292234206889177,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 8.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "deepallo",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 8,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": false,
+        "global_holm_mathematically_infeasible": true,
+        "underpowered_subset_warning": true,
+        "mean_pr_auc_baseline": 0.088692,
+        "mean_pr_auc_candidate": 0.065264,
+        "delta_pr_auc": -0.023427,
+        "mean_auroc_baseline": 0.670014,
+        "mean_auroc_candidate": 0.655385,
+        "delta_auroc": -0.014629,
+        "mean_max_ji_top5_baseline": 0.110959,
+        "mean_max_ji_top5_candidate": 0.039276,
+        "delta_max_ji_top5": -0.071683,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.460938,
+          "r_rb": -0.333333,
+          "bca_ci": [
+            -0.077992,
+            0.013131
+          ],
+          "ipw_mean_diff": -0.021735
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.945312,
+          "r_rb": -0.055556,
+          "bca_ci": [
+            -0.119289,
+            0.064229
+          ],
+          "ipw_mean_diff": -0.027819
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.06826429921345278,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.0146291963693784,
+            "ci_low": -0.09805615224492803,
+            "ci_high": 0.05511854454113567,
+            "se": 0.045651142405755366,
+            "z0": -0.012533469508069276,
+            "a": -0.020857022614298597,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.02342728833117611,
+            "ci_low": -0.06826429921345278,
+            "ci_high": 0.007509284415909574,
+            "se": 0.022449363172103057,
+            "z0": -0.049526147590374686,
+            "a": -0.04498599308546871,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.01775,
+          "p_rope": 0.70225,
+          "p_baseline_greater": 0.28,
+          "mean_mass_candidate_greater": 0.1142286448950109,
+          "mean_mass_rope": 0.5305382475545339,
+          "mean_mass_baseline_greater": 0.35523310755045506,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 8.0
+        }
+      }
+    },
+    {
+      "solver_name": "ifsite",
+      "uses_external_ml": true,
+      "n_clean": 3,
+      "vs_fpocket_volume": {
+        "baseline_name": "fpocket_volume",
+        "candidate_name": "ifsite",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 3,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": true,
+        "global_holm_mathematically_infeasible": true,
+        "underpowered_subset_warning": true,
+        "mean_pr_auc_baseline": 0.278363,
+        "mean_pr_auc_candidate": 0.0445,
+        "delta_pr_auc": -0.233863,
+        "mean_auroc_baseline": 0.805978,
+        "mean_auroc_candidate": 0.562766,
+        "delta_auroc": -0.243213,
+        "mean_max_ji_top5_baseline": 0.287037,
+        "mean_max_ji_top5_candidate": 0.017094,
+        "delta_max_ji_top5": -0.269943,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.5,
+          "r_rb": -0.666667,
+          "bca_ci": [
+            -0.425269,
+            -0.089349
+          ],
+          "ipw_mean_diff": -0.173329
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.5,
+          "r_rb": -0.666667,
+          "bca_ci": [
+            -0.451389,
+            -0.043069
+          ],
+          "ipw_mean_diff": -0.145149
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.42526851980153174,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.2432127475815458,
+            "ci_low": -0.45138888888888884,
+            "ci_high": -0.04306885180644826,
+            "se": 0.159689923822681,
+            "z0": -0.2404260311423079,
+            "a": 0.06765690575844718,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.23386285176533375,
+            "ci_low": -0.42526851980153174,
+            "ci_high": -0.08934913055262483,
+            "se": 0.10555755712966575,
+            "z0": -0.2288313492635247,
+            "a": 0.03841289290269246,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0,
+          "p_rope": 0.1305,
+          "p_baseline_greater": 0.8695,
+          "mean_mass_candidate_greater": 0.0,
+          "mean_mass_rope": 0.23081463364970464,
+          "mean_mass_baseline_greater": 0.7691853663502954,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 3.0
+        }
+      },
+      "vs_classical_leader": {
+        "baseline_name": "pykvfinder",
+        "candidate_name": "ifsite",
+        "parity_status": "ml_vs_physics_warning",
+        "parity_comparable": true,
+        "n_paired_targets": 3,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": true,
+        "global_holm_mathematically_infeasible": true,
+        "underpowered_subset_warning": true,
+        "mean_pr_auc_baseline": 0.160367,
+        "mean_pr_auc_candidate": 0.0445,
+        "delta_pr_auc": -0.115866,
+        "mean_auroc_baseline": 0.775678,
+        "mean_auroc_candidate": 0.562766,
+        "delta_auroc": -0.212912,
+        "mean_max_ji_top5_baseline": 0.252042,
+        "mean_max_ji_top5_candidate": 0.017094,
+        "delta_max_ji_top5": -0.234948,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.5,
+          "r_rb": -0.666667,
+          "bca_ci": [
+            -0.231141,
+            -0.03663
+          ],
+          "ipw_mean_diff": -0.085258
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.5,
+          "r_rb": -0.666667,
+          "bca_ci": [
+            -0.383133,
+            -0.052893
+          ],
+          "ipw_mean_diff": -0.135453
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.23114139820402294,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.21291182097870817,
+            "ci_low": -0.38313313313313313,
+            "ci_high": -0.05289313569357671,
+            "se": 0.1262418476871265,
+            "z0": -0.2404260311423079,
+            "a": 0.06704992764318314,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.11586648334277715,
+            "ci_low": -0.23114139820402294,
+            "ci_high": -0.036629556558920084,
+            "se": 0.056999012259922884,
+            "z0": -0.1833798310657338,
+            "a": 0.010597694159032932,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0,
+          "p_rope": 0.1305,
+          "p_baseline_greater": 0.8695,
+          "mean_mass_candidate_greater": 0.0,
+          "mean_mass_rope": 0.23081463364970464,
+          "mean_mass_baseline_greater": 0.7691853663502954,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 3.0
+        }
+      },
+      "vs_p2rank": {
+        "baseline_name": "p2rank",
+        "candidate_name": "ifsite",
+        "parity_status": "same_track_B",
+        "parity_comparable": true,
+        "n_paired_targets": 3,
+        "n_family_tests": 6,
+        "global_holm_family_size": 42,
+        "holm_mathematically_infeasible": true,
+        "global_holm_mathematically_infeasible": true,
+        "underpowered_subset_warning": true,
+        "mean_pr_auc_baseline": 0.104006,
+        "mean_pr_auc_candidate": 0.0445,
+        "delta_pr_auc": -0.059506,
+        "mean_auroc_baseline": 0.653663,
+        "mean_auroc_candidate": 0.562766,
+        "delta_auroc": -0.090897,
+        "mean_max_ji_top5_baseline": 0.066101,
+        "mean_max_ji_top5_candidate": 0.017094,
+        "delta_max_ji_top5": -0.049007,
+        "verdict": "NOT_SUPERIOR",
+        "pr_auc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.5,
+          "r_rb": -0.666667,
+          "bca_ci": [
+            -0.174866,
+            0.000134
+          ],
+          "ipw_mean_diff": -0.043616
+        },
+        "auroc_gate": {
+          "passed": false,
+          "p_holm": 1.0,
+          "p_holm_global": 1.0,
+          "p_one_sided_greater": 1.0,
+          "p_two_sided": 0.75,
+          "r_rb": -0.333333,
+          "bca_ci": [
+            -0.390953,
+            0.092167
+          ],
+          "ipw_mean_diff": -0.028613
+        },
+        "prevalence_neutral_pass": false,
+        "tost_rope_equivalence": {
+          "equivalent": false,
+          "auroc_equivalent": false,
+          "prauc_equivalent": false,
+          "prauc_noninferior_95": false,
+          "prauc_lcl_95": -0.17486603761563077,
+          "rope_auroc": 0.04,
+          "rope_prauc": 0.03,
+          "auroc_ci90": {
+            "point": -0.09089706461536673,
+            "ci_low": -0.3909534534534534,
+            "ci_high": 0.026095189876887748,
+            "se": 0.13054714370699197,
+            "z0": -0.3378184570934212,
+            "a": -0.03128128399333453,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          },
+          "prauc_ci90": {
+            "point": -0.059505840962102485,
+            "ci_low": -0.17486603761563077,
+            "ci_high": -0.0037850560704596977,
+            "se": 0.04724999934440873,
+            "z0": -0.3239181532811331,
+            "a": -0.0669866626864016,
+            "alpha": 0.1,
+            "n_resamples": 4000
+          }
+        },
+        "bayesian_signed_rank": {
+          "p_candidate_greater": 0.0,
+          "p_rope": 0.5695,
+          "p_baseline_greater": 0.4305,
+          "mean_mass_candidate_greater": 0.0,
+          "mean_mass_rope": 0.5473384149843934,
+          "mean_mass_baseline_greater": 0.45266158501560666,
+          "rope_low": -0.03,
+          "rope_high": 0.03,
+          "prior_strength": 0.5,
+          "n": 3.0
+        }
+      }
+    }
+  ]
+}

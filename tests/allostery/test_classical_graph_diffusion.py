@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import math
+import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
+from scipy.linalg import expm
 
 from allostery._shared import (
     REPO_ROOT,
@@ -16,22 +20,29 @@ from allostery._shared import (
     degrade_structure_to_r3,
     write_cleaned_pdb,
 )
-from allostery.classical._shared import (
+from allostery.classical import (
+    CLASSICAL_ABLATION_SOLVER_REGISTRY,
+    CLASSICAL_SOLVER_REGISTRY,
+    graph_diffusion,
+)
+from allostery.classical._physics_math import (
     compute_laplacian_pinv,
     conditional_quantile_score,
     isotonic_distance_detrend_matrix,
     isotonic_distance_detrend_scores,
 )
 from allostery.classical.graph_diffusion import (
+    _BAGPYPE_WORKER_SCRIPT,
     BondToBondBagPypeSolver,
     BondToBondTrackADetrendedSolver,
     BondToBondTrackASolver,
     GNMMarkovDetrendedSolver,
     GNMMarkovSolver,
+    QDGPSaarinenSolver,
     RINBetweennessSolver,
-    STTKirchhoffComplianceSolver,
     STTKirchhoffDetrendedSolver,
     STTKirchhoffSolver,
+    _compute_bond_to_bond_track_a,
 )
 from allostery.interface import AllostericSolver, SolverOutput
 from evalpipe.hygiene import GraphBundle
@@ -78,7 +89,7 @@ def test_compute_laplacian_pinv_disconnected_and_permutation_invariant() -> None
     W[1, 2] = W[2, 1] = 1.5
     W[0, 2] = W[2, 0] = 1.0
     W[3, 4] = W[4, 3] = 3.0
-    keys = [f"A:{i+1}" for i in range(5)]
+    keys = [f"A:{i + 1}" for i in range(5)]
 
     L = np.diag(W.sum(axis=1)) - W
     Lp = compute_laplacian_pinv(W, keys=keys)
@@ -115,9 +126,7 @@ def test_isotonic_distance_detrend_removes_pure_proximity(make_synthetic_protein
     assert np.allclose(C_det, C_det.T, atol=1e-12)
 
 
-def test_write_cleaned_pdb_normalizes_selenomethionine_se_to_sd(
-    tmp_path: Path, make_synthetic_protein: Any
-) -> None:
+def test_write_cleaned_pdb_normalizes_selenomethionine_se_to_sd(tmp_path: Path, make_synthetic_protein: Any) -> None:
     struct, _, _ = make_synthetic_protein(n_res=6)
     struct.residues[2] = struct.residues[2].model_copy(update={"comp": "MET"})
     ca = struct.ca_coords[2]
@@ -130,9 +139,7 @@ def test_write_cleaned_pdb_normalizes_selenomethionine_se_to_sd(
     assert not any(" SE  MET " in ln for ln in met_lines)
 
 
-def test_canonicalize_se3_structure_zero_drift(
-    tmp_path: Path, make_synthetic_protein: Any, se3_permute: Any
-) -> None:
+def test_canonicalize_se3_structure_zero_drift(tmp_path: Path, make_synthetic_protein: Any, se3_permute: Any) -> None:
     struct, graph, _ = make_synthetic_protein(n_res=20)
     x_struct, _, inv_perm = se3_permute(struct, graph, seed=314)
     c1 = canonicalize_se3_structure(struct)
@@ -176,18 +183,18 @@ def test_degrade_structure_to_r3(make_synthetic_protein: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Pure-Python Track A Graph Diffusion + BagPype R3 fallback solver tests
+# Pure-Python Track A Graph Diffusion + BagPype Track B solver tests
 # ---------------------------------------------------------------------------
 
 GRAPH_DIFFUSION_SOLVERS: list[Any] = [
     STTKirchhoffSolver(),
     STTKirchhoffDetrendedSolver(),
-    STTKirchhoffComplianceSolver(),
     GNMMarkovSolver(),
     GNMMarkovDetrendedSolver(),
     BondToBondTrackASolver(),
     BondToBondTrackADetrendedSolver(),
     RINBetweennessSolver(),
+    QDGPSaarinenSolver(),
 ]
 
 
@@ -197,6 +204,7 @@ def test_graph_diffusion_contract_and_se3_permutation_invariance(
 ) -> None:
     assert isinstance(solver, AllostericSolver)
     assert solver.metadata.paradigm == "classical_physics"
+    assert solver.metadata.taxonomy_group == "classical"
     assert solver.metadata.uses_external_ml is False
 
     struct, graph, ortho_keys = make_synthetic_protein(n_res=24)
@@ -205,6 +213,7 @@ def test_graph_diffusion_contract_and_se3_permutation_invariance(
     scores1 = np.asarray(validated1.residue_scores, dtype=np.float64)
 
     # Symmetry check whenever connectivity matrix is emitted
+    C1: np.ndarray | None = None
     if validated1.connectivity_matrix is not None:
         C1 = np.asarray(validated1.connectivity_matrix, dtype=np.float64)
         assert C1.shape == (len(struct.residues), len(struct.residues))
@@ -219,6 +228,18 @@ def test_graph_diffusion_contract_and_se3_permutation_invariance(
 
     max_drift = float(np.max(np.abs(scores2 - scores1)))
     assert max_drift <= 1e-6, f"{solver.metadata.solver_name} SE(3)+perm drift={max_drift}"
+
+    if C1 is not None and validated2.connectivity_matrix is not None:
+        C2 = np.asarray(validated2.connectivity_matrix, dtype=np.float64)
+        C2_aligned = C2[np.ix_(inv_perm, inv_perm)]
+        max_c_drift = float(np.max(np.abs(C2_aligned - C1)))
+        assert max_c_drift <= 1e-6, f"{solver.metadata.solver_name} connectivity_matrix SE(3)+perm drift={max_c_drift}"
+
+
+def test_retired_compliance_solver_absent_from_registries() -> None:
+    assert "stt_kirchhoff_compliance" not in CLASSICAL_SOLVER_REGISTRY
+    assert "stt_kirchhoff_compliance" not in CLASSICAL_ABLATION_SOLVER_REGISTRY
+    assert "STTKirchhoffComplianceSolver" not in dir(graph_diffusion)
 
 
 def test_stt_kirchhoff_exact_path_resistance_and_polarity(make_synthetic_protein: Any) -> None:
@@ -291,21 +312,161 @@ def test_rin_betweenness_identifies_bridge_node(make_synthetic_protein: Any) -> 
         heavy_atom_edge_count=0,
         edge_class_counts={},
     )
-    out = RINBetweennessSolver().solve(struct, g_barbell, [])
+    solver = RINBetweennessSolver()
+    citation = str(solver.metadata.hyperparameters["citation_note"])
+    assert "Amitai 2004" in citation and "Sethi 2009" in citation and "Rivalta 2012" in citation
+    assert "distinct from del Sol 2006" in citation
+    out = solver.solve(struct, g_barbell, [])
     assert int(np.argmax(out.residue_scores)) == 3
 
 
-def test_bagpype_r3_fallback_runs_without_subprocess(make_synthetic_protein: Any) -> None:
+def test_bond_to_bond_track_a_excludes_source_edges(make_synthetic_protein: Any) -> None:
+    """Source edges incident to orthosteric residues must be excluded from propensity scoring."""
+    struct, graph, _ = make_synthetic_protein(n_res=6)
+    W = np.zeros((6, 6), dtype=np.float64)
+    for i in range(5):
+        W[i, i + 1] = W[i + 1, i] = 1.0
+    # Add non-covalent shortcut edges (0, 2) [source] and (1, 4) [non-source across cycle]
+    W[0, 2] = W[2, 0] = 0.8
+    W[1, 4] = W[4, 1] = 0.8
+    nc_mask = np.zeros((6, 6), dtype=bool)
+    nc_mask[0, 2] = nc_mask[2, 0] = True
+    nc_mask[1, 4] = nc_mask[4, 1] = True
+    g_test = GraphBundle(
+        resolution_tier=graph.resolution_tier,
+        n_residues=6,
+        beta=1.0,
+        backbone_mask=(W > 0) & (~nc_mask),
+        noncovalent_mask=nc_mask,
+        eps_matrix=-W,
+        weight_matrix=W,
+        heavy_atom_edge_count=2,
+        edge_class_counts={},
+    )
+    # Seed is residue 0 only; its incident non-covalent edge (0, 2) is a source edge.
+    # The ONLY non-source weak edge is (1, 4), which carries nonzero current across the
+    # cycle 0-1-4-3-2, so raw_pi must place 0.0 on residues 0 & 2 (zero M_{s,s} leak onto
+    # the 1-hop non-orthosteric neighbor 2!) and 1.0 on residues 1 & 4.
+    raw_pi, _ = _compute_bond_to_bond_track_a(struct, g_test, [struct.residues[0].key], use_qr=False, detrend=False)
+    assert raw_pi[0] == pytest.approx(0.0, abs=1e-12)
+    assert raw_pi[2] == pytest.approx(0.0, abs=1e-12)
+    assert raw_pi[1] == pytest.approx(1.0, abs=1e-12)
+    assert raw_pi[4] == pytest.approx(1.0, abs=1e-12)
+
+
+def test_qdgp_saarinen_exact_ctqw_non_mutation_and_r3_native(
+    make_synthetic_protein: Any,
+) -> None:
+    """Verify QDGPSaarinenSolver matches exact dense expm(-i*t*(A + alpha*diag(1_S))),
+    never mutates graph.weight_matrix in place, and runs natively on Tier R3."""
+    struct, graph, ortho_keys = make_synthetic_protein(n_res=10)
+    W_before = graph.weight_matrix.copy()
+    solver = QDGPSaarinenSolver(t=0.45, alpha=5.0)
+    assert solver.metadata.taxonomy_group == "classical"
+    assert solver.metadata.track == "A"
+    assert solver.metadata.r3_policy == "native_ca"
+    assert solver.metadata.uses_se3_canonicalization is False
+    assert solver.metadata.raw_native_se3_drift == pytest.approx(0.0)
+    assert solver.metadata.hyperparameters["is_quantum_inspired"] is True
+    assert "qdgp_saarinen" in CLASSICAL_SOLVER_REGISTRY
+
+    out = SolverOutput.model_validate(solver.solve(struct, graph, ortho_keys, seed=42))
+    # Must NOT mutate input adjacency matrix in place (fixes upstream markgolds/qdgp H += D bug)
+    assert np.array_equal(graph.weight_matrix, W_before)
+
+    # Analytical dense reference: A_S = A_sym + alpha * diag(1_S)
+    W_sym = 0.5 * (W_before + W_before.T)
+    np.fill_diagonal(W_sym, 0.0)
+    ortho_idx = [struct.key_to_idx[k] for k in ortho_keys]
+    H_ref = W_sym.copy()
+    for s in ortho_idx:
+        H_ref[s, s] += 5.0
+    U_ref = expm(-1j * 0.45 * H_ref)
+    P_ref = np.abs(U_ref) ** 2
+    scores_ref = np.sum(P_ref[:, ortho_idx], axis=1)
+    C_ref = 0.5 * (P_ref + P_ref.T)
+    np.fill_diagonal(C_ref, 0.0)
+
+    assert np.allclose(out.residue_scores, scores_ref, atol=1e-10)
+    assert out.connectivity_matrix is not None
+    assert np.allclose(np.asarray(out.connectivity_matrix), C_ref, atol=1e-10)
+
+    # Empty-seed fallback returns finite non-negative scores without raising
+    out_empty = SolverOutput.model_validate(solver.solve(struct, graph, [], seed=42))
+    assert len(out_empty.residue_scores) == len(struct.residues)
+    assert np.all(np.isfinite(out_empty.residue_scores))
+
+    # Tier R3 native execution
+    r3_struct, r3_graph = degrade_structure_to_r3(struct, beta=0.5)
+    out_r3 = SolverOutput.model_validate(solver.solve(r3_struct, r3_graph, ortho_keys, seed=42))
+    assert len(out_r3.residue_scores) == len(r3_struct.residues)
+    assert float(np.std(out_r3.residue_scores)) > 0.0
+
+
+def test_bagpype_r3_unsupported_raises_runtime_error(make_synthetic_protein: Any) -> None:
     struct, _, ortho_keys = make_synthetic_protein(n_res=16)
     r3_struct, r3_graph = degrade_structure_to_r3(struct, beta=0.5)
     solver = BondToBondBagPypeSolver()
-    assert solver.metadata.hyperparameters.get("r3_native") is False
-    out = solver.solve(r3_struct, r3_graph, ortho_keys)
-    assert out.metadata.hyperparameters.get("r3_fallback_triggered") is True
-    assert len(out.residue_scores) == len(r3_struct.residues)
-    # Must match Track A bond-to-bond on the same R3 graph
-    ref = BondToBondTrackASolver().solve(r3_struct, r3_graph, ortho_keys)
-    assert np.allclose(out.residue_scores, ref.residue_scores, atol=1e-12)
+    assert solver.metadata.r3_policy == "unsupported"
+    assert solver.metadata.uses_se3_canonicalization is True
+    assert solver.metadata.raw_native_se3_drift == pytest.approx(0.69)
+    assert solver.metadata.hyperparameters["r3_compatible"] is False
+    assert solver.metadata.hyperparameters["exclude_source_edges"] is True
+    with pytest.raises(RuntimeError, match="R3"):
+        solver.solve(r3_struct, r3_graph, ortho_keys)
+
+
+def test_bagpype_insertion_code_parsing_and_preserve_order(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_synthetic_protein: Any,
+) -> None:
+    """Verify _BAGPYPE_WORKER_SCRIPT parses insertion codes ('100A') without int() crash
+    and canonicalize_se3=False preserves input residue order in written PDB."""
+    # Verify exact regex embedded in worker script handles insertion codes and negative resseq
+    assert "_RNUM_ICODE_RE" in _BAGPYPE_WORKER_SCRIPT
+    assert "src_edge_mask" in _BAGPYPE_WORKER_SCRIPT
+    rnum_re = re.compile(r"^(-?\d+)([A-Za-z]?)$")
+    for raw, exp in [("100A", (100, "A")), ("-5", (-5, "")), ("42B", (42, "B"))]:
+        m = rnum_re.match(raw)
+        assert m is not None
+        assert (int(m.group(1)), m.group(2)) == exp
+
+    struct, graph, _ = make_synthetic_protein(n_res=6)
+    # Give residue 2 an insertion code ('100A') and reverse structure order to test preserve_order
+    struct.residues[2] = struct.residues[2].model_copy(
+        update={"auth_seq_id": 100, "ins_code": "A", "key": f"{struct.residues[2].chain}:100A"}
+    )
+    struct.key_to_idx = {r.key: i for i, r in enumerate(struct.residues)}
+    ortho_keys = [struct.residues[0].key]
+
+    fake_py = tmp_path / "python"
+    fake_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    monkeypatch.setattr(graph_diffusion, "biophys_python_path", lambda: fake_py)
+
+    observed_preserve: list[bool] = []
+    orig_write = graph_diffusion.write_cleaned_pdb
+
+    def spy_write(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        observed_preserve.append(bool(kwargs.get("preserve_order", False)))
+        return orig_write(*args, **kwargs)
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        out_json = Path(cmd[4])
+        out_json.write_text(
+            json.dumps({"residue_pi": {"A|100|A": 0.75}, "n_atom_edges": 10, "n_weak_edges": 3}),
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(graph_diffusion, "write_cleaned_pdb", spy_write)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    out = SolverOutput.model_validate(BondToBondBagPypeSolver(canonicalize_se3=False).solve(struct, graph, ortho_keys))
+    assert observed_preserve == [True]
+    assert len(out.residue_scores) == 6
+    assert np.isfinite(out.residue_scores[2])
+    assert out.residue_scores[2] >= max(out.residue_scores) - 1e-12
 
 
 # ---------------------------------------------------------------------------

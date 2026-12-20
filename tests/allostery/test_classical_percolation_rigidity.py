@@ -16,16 +16,19 @@ from allostery._shared import (
     biophys_python_path,
     degrade_structure_to_r3,
     resolve_tool,
-    write_cleaned_pdb,
+)
+from allostery.classical import (
+    CLASSICAL_ABLATION_SOLVER_REGISTRY,
+    CLASSICAL_SOLVER_REGISTRY,
+    percolation_rigidity,
 )
 from allostery.classical.percolation_rigidity import (
     FrustratometerSolver,
     OhmDetrendedSolver,
     OhmSolver,
-    ProFlexRigiditySolver,
+    _parse_ohm_matrix,
     parse_frustratometer_5adens_file,
     parse_frustratometer_configurational_file,
-    parse_proflex_flex_pdb,
 )
 from allostery.interface import AllostericSolver, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle, build_structural_graph, load_and_clean_structure
@@ -41,48 +44,51 @@ def test_percolation_rigidity_protocol_and_metadata_compliance() -> None:
         OhmSolver(),
         OhmDetrendedSolver(),
         FrustratometerSolver(),
-        ProFlexRigiditySolver(),
     ]
     for solver in solvers:
         assert isinstance(solver, AllostericSolver)
         meta = solver.metadata
         assert meta.paradigm == "classical_physics"
+        assert meta.taxonomy_group == "classical"
         assert meta.track == "B"
         assert meta.uses_custom_graph is True
         assert meta.uses_external_ml is False
+        assert meta.r3_policy == "unsupported"
+        assert meta.uses_se3_canonicalization is True
+        assert meta.raw_native_se3_drift is not None
+        assert meta.hyperparameters["r3_compatible"] is False
 
     assert OhmSolver().metadata.uses_orthosteric_seed is True
     assert OhmSolver().metadata.hyperparameters["alpha"] == 4.5
+    assert OhmSolver().metadata.raw_native_se3_drift == pytest.approx(1.25)
+    assert "upstream_layer_c_note" in OhmSolver().metadata.hyperparameters
     assert OhmDetrendedSolver().metadata.uses_orthosteric_seed is True
+    assert OhmDetrendedSolver().metadata.raw_native_se3_drift == pytest.approx(1.1213)
     assert FrustratometerSolver().metadata.uses_orthosteric_seed is False
     assert FrustratometerSolver().metadata.hyperparameters["uses_force_field"] is True
+    assert FrustratometerSolver().metadata.raw_native_se3_drift == pytest.approx(11.0)
     assert "5adens" in FrustratometerSolver().metadata.hyperparameters["scoring"]
-    assert ProFlexRigiditySolver().metadata.solver_name == "proflex_rigidity"
-    assert ProFlexRigiditySolver().metadata.hyperparameters["r3_compatible"] is False
+
+    # Retired rigidity solver must not exist in registries or module exports
+    assert "proflex_rigidity" not in CLASSICAL_SOLVER_REGISTRY
+    assert "proflex_rigidity" not in CLASSICAL_ABLATION_SOLVER_REGISTRY
+    assert "ProFlexRigiditySolver" not in dir(percolation_rigidity)
 
 
 def test_percolation_rigidity_r3_incompatibility_raises_clean_runtime_error(
     make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
 ) -> None:
     struct, graph = make_synthetic_structure(n_residues=10, tier=ResolutionTier.R3, chain_id="AAA")
-    for solver in (FrustratometerSolver(), ProFlexRigiditySolver()):
+    for solver in (OhmSolver(), OhmDetrendedSolver(), FrustratometerSolver()):
         with pytest.raises(RuntimeError, match="R3"):
             solver.solve(struct, graph, ["AAA:10"], seed=42)
 
-
-def test_ohm_r3_native_fallback_and_invariance(
-    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
-    se3_permute: Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarray]],
-) -> None:
-    struct, graph = make_synthetic_structure(n_residues=14, tier=ResolutionTier.R3, chain_id="AAA")
-    xform_struct, xform_graph, inv_perm = se3_permute(struct, graph, seed=99)
-
-    for solver in (OhmSolver(rounds=300), OhmDetrendedSolver(rounds=300)):
-        out1 = SolverOutput.model_validate(solver.solve(struct, graph, ["AAA:10", "AAA:11"], seed=42))
-        out2 = SolverOutput.model_validate(solver.solve(xform_struct, xform_graph, ["AAA:10", "AAA:11"], seed=42))
-        s1 = np.asarray(out1.residue_scores, dtype=np.float64)
-        s2 = np.asarray(out2.residue_scores, dtype=np.float64)[inv_perm]
-        assert np.max(np.abs(s1 - s2)) <= 1e-6
+    # Also guard C-alpha-only structures even if resolution_tier is marked R1
+    r1_struct, _ = make_synthetic_structure(n_residues=10, tier=ResolutionTier.R1, chain_id="AAA")
+    ca_only_struct, ca_only_graph = degrade_structure_to_r3(r1_struct)
+    for solver in (OhmSolver(), OhmDetrendedSolver(), FrustratometerSolver()):
+        with pytest.raises(RuntimeError, match="R3"):
+            solver.solve(ca_only_struct, ca_only_graph, ["AAA:10"], seed=42)
 
 
 def test_ohm_solver_mocked_subprocess(
@@ -133,6 +139,102 @@ def test_ohm_solver_mocked_subprocess(
     assert np.allclose(np.diag(mat), 0.0)
 
 
+@pytest.mark.parametrize("with_header", [True, False])
+def test_ohm_parse_matrix_preserves_2d_indexing_and_header_when_partial_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+    with_header: bool,
+) -> None:
+    """_parse_ohm_matrix preserves (M, M) indexing and M M header when len(ohm_to_orig) != M."""
+    ref_mat = np.arange(1, 26, dtype=np.float64).reshape(5, 5)
+    body_lines = [" ".join(f"{v:.1f}" for v in row) for row in ref_mat]
+    mat_p = tmp_path / f"mat_{with_header}.corr"
+    mat_p.write_text(
+        ("\n".join(["5 5", *body_lines]) if with_header else "\n".join(body_lines)) + "\n",
+        encoding="utf-8",
+    )
+
+    # Passing n_expected=4 for a 5x5 matrix must NOT crash on '5 5' header or scramble rows via ravel()
+    parsed = _parse_ohm_matrix(mat_p, n_expected=4)
+    assert parsed.shape == (5, 5)
+    assert np.allclose(parsed, ref_mat, atol=1e-12)
+    assert parsed[1].tolist() == pytest.approx([6.0, 7.0, 8.0, 9.0, 10.0])
+
+    # Raw 2x2 integer matrices without header must NOT be misidentified as a header
+    raw_2x2 = tmp_path / "raw_2x2.corr"
+    raw_2x2.write_text("2 2\n3 4\n", encoding="utf-8")
+    parsed_2x2 = _parse_ohm_matrix(raw_2x2, n_expected=2)
+    assert parsed_2x2.shape == (2, 2)
+    assert np.allclose(parsed_2x2, [[2.0, 2.0], [3.0, 4.0]], atol=1e-12)
+
+    # Headerless 2x2 int "1 2\n3 4" must NOT strip row 0 as a (1, 2) header
+    raw_12_34 = tmp_path / "raw_12_34.corr"
+    raw_12_34.write_text("1 2\n3 4\n", encoding="utf-8")
+    parsed_12_34 = _parse_ohm_matrix(raw_12_34, n_expected=2)
+    assert parsed_12_34.shape == (2, 2)
+    assert np.allclose(parsed_12_34, [[1.0, 2.0], [3.0, 4.0]], atol=1e-12)
+
+    # Wrapped headered 2x2 "2 2\n0.0 0.7 0.7 0.0" must reshape cleanly to (2, 2)
+    wrapped_2x2 = tmp_path / "wrapped_2x2.corr"
+    wrapped_2x2.write_text("2 2\n0.0 0.7 0.7 0.0\n", encoding="utf-8")
+    parsed_wrapped = _parse_ohm_matrix(wrapped_2x2, n_expected=2)
+    assert parsed_wrapped.shape == (2, 2)
+    assert np.allclose(parsed_wrapped, [[0.0, 0.7], [0.7, 0.0]], atol=1e-12)
+
+    # Standard headered 2x2 matrix must also parse cleanly
+    hdr_2x2 = tmp_path / "hdr_2x2.corr"
+    hdr_2x2.write_text("2 2\n0.0 0.7\n0.7 0.0\n", encoding="utf-8")
+    parsed_hdr_2x2 = _parse_ohm_matrix(hdr_2x2, n_expected=2)
+    assert parsed_hdr_2x2.shape == (2, 2)
+    assert np.allclose(parsed_hdr_2x2, [[0.0, 0.7], [0.7, 0.0]], atol=1e-12)
+
+    # End-to-end OhmSolver remapping when Ohm indexes 5 residues (1..5) and residue 3 is unmapped
+    struct, graph = make_synthetic_structure(n_residues=4, chain_id="AAA")
+    sym_5x5 = np.zeros((5, 5), dtype=np.float64)
+    sym_5x5[0, 4] = sym_5x5[4, 0] = 0.85  # Ohm indices 1 <-> 5 -> orig 0 <-> 3
+    sym_5x5[1, 3] = sym_5x5[3, 1] = 0.42  # Ohm indices 2 <-> 4 -> orig 1 <-> 2
+    sym_5x5[0, 2] = sym_5x5[2, 0] = 0.99  # Unmapped Ohm index 3 -> must NOT leak into orig matrix
+
+    def fake_run(cmd: list[str], cwd: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        work = Path(cwd)
+        if "-oi" in cmd:
+            ind_p = work / cmd[cmd.index("-oi") + 1]
+            mat_out = work / cmd[cmd.index("-oc") + 1]
+            # Ohm 1-based indices 1,2,4,5 map to orig resseq 10,11,12,13; index 3 is an unmapped residue 999
+            ind_p.write_text(
+                "1 1/A 10/ALA\n2 1/A 11/ALA\n3 1/A 999/ALA\n4 1/A 12/ALA\n5 1/A 13/ALA\n",
+                encoding="utf-8",
+            )
+            mat_out.write_text("5 5\n" + "\n".join("0 0 0 0 0" for _ in range(5)) + "\n", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if len(cmd) > 1 and cmd[1] == "aci":
+            (work / cmd[4]).write_text("0.1 0.2 0.9 0.4 0.8\n", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if len(cmd) > 1 and cmd[1] == "all":
+            corr_p = work / cmd[3]
+            lines = [" ".join(f"{v:.4f}" for v in row) for row in sym_5x5]
+            if with_header:
+                lines = ["5 5", *lines]
+            corr_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    solver = OhmSolver(ohm_contacts_bin=tmp_path / "ohm-contacts", ohm_diffuse_bin=tmp_path / "ohm")
+    out = SolverOutput.model_validate(solver.solve(struct, graph, ["AAA:10"], seed=42))
+    assert out.residue_scores == pytest.approx([0.1, 0.2, 0.4, 0.8])
+    assert out.connectivity_matrix is not None
+    c_mat = np.asarray(out.connectivity_matrix, dtype=np.float64)
+    assert c_mat.shape == (4, 4)
+    assert c_mat[0, 3] == pytest.approx(0.85)
+    assert c_mat[3, 0] == pytest.approx(0.85)
+    assert c_mat[1, 2] == pytest.approx(0.42)
+    assert c_mat[2, 1] == pytest.approx(0.42)
+    assert c_mat[0, 1] == pytest.approx(0.0)
+    assert c_mat[0, 2] == pytest.approx(0.0)
+
+
 def test_frustratometer_5adens_non_alphabetical_multichain_remap(tmp_path: Path) -> None:
     """Regression test for upstream pytorch_frustratometer write_5adens omitting chain_id_map.
 
@@ -153,10 +255,7 @@ def test_frustratometer_5adens_non_alphabetical_multichain_remap(tmp_path: Path)
     )
 
     # 1. F, G, H, I (upstream emits A, B, C, D)
-    rmap_fghi = [
-        {"pdb_chain": ch, "resseq": 10, "icode": "", "idx": i}
-        for i, ch in enumerate(["F", "G", "H", "I"])
-    ]
+    rmap_fghi = [{"pdb_chain": ch, "resseq": 10, "icode": "", "idx": i} for i, ch in enumerate(["F", "G", "H", "I"])]
     p_fghi = tmp_path / "fghi_5adens"
     p_fghi.write_text(
         header
@@ -183,10 +282,7 @@ def test_frustratometer_5adens_non_alphabetical_multichain_remap(tmp_path: Path)
     assert scores_bj.tolist() == pytest.approx([3.0, 8.0])
 
     # 3. A, C, B, D in non-alphabetical PDB appearance order (zero B<->C swap!)
-    rmap_acbd = [
-        {"pdb_chain": ch, "resseq": 10, "icode": "", "idx": i}
-        for i, ch in enumerate(["A", "C", "B", "D"])
-    ]
+    rmap_acbd = [{"pdb_chain": ch, "resseq": 10, "icode": "", "idx": i} for i, ch in enumerate(["A", "C", "B", "D"])]
     p_acbd = tmp_path / "acbd_5adens"
     p_acbd.write_text(
         header
@@ -200,10 +296,7 @@ def test_frustratometer_5adens_non_alphabetical_multichain_remap(tmp_path: Path)
     assert scores_acbd.tolist() == pytest.approx([1.0, 6.0, 4.0, 8.0])
 
     # 4. Z, C, M in non-alphabetical order (np.unique -> C, M, Z => C->A, M->B, Z->C)
-    rmap_zcm = [
-        {"pdb_chain": ch, "resseq": 10, "icode": "", "idx": i}
-        for i, ch in enumerate(["Z", "C", "M"])
-    ]
+    rmap_zcm = [{"pdb_chain": ch, "resseq": 10, "icode": "", "idx": i} for i, ch in enumerate(["Z", "C", "M"])]
     p_zcm = tmp_path / "zcm_5adens"
     p_zcm.write_text(
         header
@@ -279,60 +372,6 @@ def test_frustratometer_parsers_handle_missing_files_gracefully(tmp_path: Path) 
     assert np.all(f_scores == 0.0) and f_mat.shape == (4, 4)
 
 
-def test_proflex_parser_unit(
-    tmp_path: Path,
-    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
-) -> None:
-    struct, _ = make_synthetic_structure(n_residues=6, chain_id="A")
-    rmap = write_cleaned_pdb(struct, tmp_path / "syn2.pdb")
-    n = len(struct.residues)
-    # b = (f + 1) * 49.5 -> b=99.0 => +1.0, b=0.0 => -1.0, b=49.5 => 0.0
-    flex_pdb = tmp_path / "syn2_H_flex_0001.pdb"
-    flex_pdb.write_text(
-        "ATOM      1  CA  ALA A  10       0.000   0.000   0.000  1.00 99.00\n"
-        "ATOM      2  H   ALA A  10       0.000   0.000   1.000  1.00  0.00\n"
-        "ATOM      3  CA  LEU A  11       1.000   0.000   0.000  1.00 49.50\n"
-        "ATOM      4  CA  VAL A  12       2.000   0.000   0.000  1.00  0.00\n",
-        encoding="utf-8",
-    )
-    scores_pf = parse_proflex_flex_pdb(flex_pdb, rmap, n)
-    assert pytest.approx(scores_pf[0], abs=1e-6) == 1.0
-    assert pytest.approx(scores_pf[1], abs=1e-6) == 0.0
-    assert pytest.approx(scores_pf[2], abs=1e-6) == -1.0
-
-
-def test_proflex_solver_mocked_subprocess(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
-) -> None:
-    struct, graph = make_synthetic_structure(n_residues=6, chain_id="A")
-    ortho = [struct.residues[0].key]
-    fake_bin = tmp_path / "fake_tool"
-    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-
-    def _fake_pf_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        cwd = Path(kwargs["cwd"])
-        if "-NOFLIP" in cmd:
-            return subprocess.CompletedProcess(
-                cmd,
-                0,
-                "ATOM      1  CA  ALA A  10       0.000   0.000   0.000  1.00  0.00           C\n",
-                "",
-            )
-        (cwd / "syn1_H_flex_0001.pdb").write_text(
-            "ATOM      1  CA  ALA A  10       0.000   0.000   0.000  1.00 74.25\n",
-            encoding="utf-8",
-        )
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    monkeypatch.setattr(subprocess, "run", _fake_pf_run)
-    out_pf = ProFlexRigiditySolver(proflex_bin=fake_bin, reduce_bin=fake_bin, proflex_home=tmp_path).solve(
-        struct, graph, ortho
-    )
-    assert pytest.approx(out_pf.residue_scores[0], abs=1e-6) == 0.5
-
-
 # ---------------------------------------------------------------------------
 # Real-tool integration tests
 # ---------------------------------------------------------------------------
@@ -347,26 +386,15 @@ def _ohm_frust_tools_available() -> bool:
         return False
 
 
-def _proflex_available() -> bool:
-    try:
-        return resolve_tool("proflex").exists()
-    except FileNotFoundError:
-        return False
-
-
 @pytest.mark.requires_structures
 @pytest.mark.skipif(not _ohm_frust_tools_available(), reason="Local .tools/ Ohm/Frustratometer not installed")
 def test_real_ohm_and_frustratometer_on_tier1_sample_with_invariance_and_r3() -> None:
+    from evalpipe.invariance import run_se3_permutation_invariance_check
     from evalpipe.models import BenchmarkEntry
-    from evalpipe.runner import _run_se3_permutation_invariance_check
 
     manifest = json.loads((REPO_ROOT / "data" / "benchmarks" / "tier1_dev.json").read_text(encoding="utf-8"))
     entry_dict = min(
-        (
-            e
-            for e in manifest["entries"]
-            if len(e["apo_chains"]) == 1 and (e.get("apo_resolution_A") or 99.0) <= 3.0
-        ),
+        (e for e in manifest["entries"] if len(e["apo_chains"]) == 1 and (e.get("apo_resolution_A") or 99.0) <= 3.0),
         key=lambda e: e["n_residues_apo"],
     )
     entry = BenchmarkEntry.model_validate(entry_dict)
@@ -383,38 +411,10 @@ def test_real_ohm_and_frustratometer_on_tier1_sample_with_invariance_and_r3() ->
         scores = np.asarray(out.residue_scores, dtype=np.float64)
         assert len(scores) == len(struct.residues)
         assert float(np.std(scores)) > 0.0
-        inv = _run_se3_permutation_invariance_check(solver, struct, graph, entry, scores, seed=42)
+        inv = run_se3_permutation_invariance_check(solver, struct, graph, entry, scores, seed=42)
         assert inv["passed"] is True, f"{solver.metadata.solver_name} failed invariance: {inv}"
 
     s_r3, g_r3 = degrade_structure_to_r3(struct)
-    for r3_ok in (OhmSolver(rounds=300), OhmDetrendedSolver(rounds=300)):
-        out_r3 = SolverOutput.model_validate(r3_ok.solve(s_r3, g_r3, entry.orthosteric_residues, seed=42))
-        inv_r3 = _run_se3_permutation_invariance_check(
-            r3_ok, s_r3, g_r3, entry, np.asarray(out_r3.residue_scores, dtype=np.float64), seed=42
-        )
-        assert inv_r3["passed"] is True, f"{r3_ok.metadata.solver_name} failed R3 invariance: {inv_r3}"
-
-    with pytest.raises(RuntimeError):
-        FrustratometerSolver().solve(s_r3, g_r3, entry.orthosteric_residues, seed=42)
-
-
-@pytest.mark.requires_structures
-def test_real_proflex_se3_permutation_invariance(
-    reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
-    se3_permute: Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarray]],
-) -> None:
-    if not _proflex_available():
-        pytest.skip("External ProFlex toolchain not installed in .tools/")
-    struct, graph, ortho = reference_structure_r1
-
-    solver = ProFlexRigiditySolver()
-    out_orig = solver.solve(struct, graph, ortho, seed=42)
-    assert len(out_orig.residue_scores) == len(struct.residues)
-    assert float(np.std(out_orig.residue_scores)) > 0.0
-
-    struct_p, graph_p, inv_perm = se3_permute(struct, graph, seed=2026)
-    out_perm = solver.solve(struct_p, graph_p, ortho, seed=42)
-    realigned = np.asarray(out_perm.residue_scores, dtype=np.float64)[inv_perm]
-    orig_arr = np.asarray(out_orig.residue_scores, dtype=np.float64)
-    max_drift = float(np.max(np.abs(orig_arr - realigned)))
-    assert max_drift <= 1e-6, f"proflex_rigidity SE(3)+perm drift={max_drift:.3e} > 1e-6"
+    for r3_fail in (OhmSolver(rounds=300), OhmDetrendedSolver(rounds=300), FrustratometerSolver()):
+        with pytest.raises(RuntimeError):
+            r3_fail.solve(s_r3, g_r3, entry.orthosteric_residues, seed=42)

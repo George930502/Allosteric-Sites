@@ -10,9 +10,9 @@ Track A:
 
 Track B-Physics:
 - ``ENMPRSANMSolver`` / ``ENMPRSANMDetrendedSolver`` (ProDy 3D ANM, r_c=15 A, R3 Native)
-- ``ESSAProDySolver`` (``prody.ESSA``, r_c=10 A, m=10, explicit R3 fallback to ``ESSATrackASolver``)
+- ``ESSAProDySolver`` (``prody.ESSA``, r_c=10 A, m=10, Tier R1/R2 heavy-atom only, ``r3_policy="unsupported"``)
 - ``SBSMMASolver`` (Guarnera & Berezovsky 2016 harmonic Cα clamping, 25 A Hinsen 2000 Hessian,
-  11 A local potential, signed ``+delta_h``, R3 Native)
+  11 A local potential, per-site oligomer clamping, signed ``+delta_h``, R3 Native)
 - ``GNMTransferEntropySolver`` (Hacisuleyman & Erman 2017 / Fasshauer 2026 Analytical GNM Transfer Entropy)
 """
 
@@ -35,21 +35,23 @@ from allostery._shared import (
     PRODY_COMPAT_SHIM,
     biophys_python_path,
     canonical_permutation,
+    is_ca_only_structure,
     resolve_orthosteric_indices,
     resolve_solver_timeout_sec,
 )
-from allostery.classical._shared import (
+from allostery.classical._physics_math import (
     aggregate_seed_scores,
     build_anm_hessian,
     clean_symmetric_weights,
+    complete_degenerate_cutoff,
     compute_laplacian_pinv,
+    group_degenerate_modes,
     isotonic_distance_detrend_matrix,
     isotonic_distance_detrend_scores,
     lowest_nonzero_modes,
 )
 from allostery.interface import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
-from evalpipe.models import ResolutionTier
 
 # ---------------------------------------------------------------------------
 # 1. Track A: Isotropic GNM Perturbation Response Scanning (PRS)
@@ -132,9 +134,7 @@ class ENMPRSTrackASolver:
         del seed
         t0 = time.perf_counter()
         keys = [r.key for r in structure.residues]
-        scores, C = _compute_enm_prs_track_a(
-            structure, graph, orthosteric_keys, detrend=False
-        )
+        scores, C = _compute_enm_prs_track_a(structure, graph, orthosteric_keys, detrend=False)
         return SolverOutput(
             target_id=structure.pdb_id,
             residue_keys=keys,
@@ -180,9 +180,7 @@ class ENMPRSTrackADetrendedSolver:
         del seed
         t0 = time.perf_counter()
         keys = [r.key for r in structure.residues]
-        scores, C = _compute_enm_prs_track_a(
-            structure, graph, orthosteric_keys, detrend=True
-        )
+        scores, C = _compute_enm_prs_track_a(structure, graph, orthosteric_keys, detrend=True)
         return SolverOutput(
             target_id=structure.pdb_id,
             residue_keys=keys,
@@ -201,9 +199,15 @@ class ENMPRSTrackADetrendedSolver:
 class ESSATrackASolver:
     """Kaynak et al. (2020) first-order Rayleigh-Schrodinger strain surrogate on canonical graph (Track A)."""
 
-    def __init__(self, n_modes: int = 10, zero_tol: float = 1e-8) -> None:
+    def __init__(
+        self,
+        n_modes: int = 10,
+        zero_tol: float = 1e-8,
+        degeneracy_tol: float = 1e-5,
+    ) -> None:
         self.n_modes = int(n_modes)
         self.zero_tol = float(zero_tol)
+        self.degeneracy_tol = float(degeneracy_tol)
         self.metadata = SolverMetadata(
             solver_name="essa_track_a",
             family="elastic_network",
@@ -218,6 +222,8 @@ class ESSATrackASolver:
             raw_native_se3_drift=0.0,
             hyperparameters={
                 "n_modes": self.n_modes,
+                "degeneracy_tol": self.degeneracy_tol,
+                "complete_degenerate_multiplets": True,
                 "surrogate": "first_order_rayleigh_schrodinger_strain",
             },
             version="0.2.0",
@@ -256,10 +262,15 @@ class ESSATrackASolver:
         tol = max(self.zero_tol, self.zero_tol * max_eig)
         nz_idx = np.where(eigvals > tol)[0]
 
-        if nz_idx.size == 0:
+        if nz_idx.size == 0 or self.n_modes <= 0:
             scores = np.zeros(n, dtype=np.float64)
         else:
-            sel = nz_idx[: min(self.n_modes, nz_idx.size)]
+            k_end = complete_degenerate_cutoff(
+                eigvals[nz_idx],
+                self.n_modes,
+                degeneracy_tol=self.degeneracy_tol,
+            )
+            sel = nz_idx[:k_end]
             # First-order relative frequency shift under local edge stiffening at residue i:
             # Delta lambda_k(i) / lambda_k = sum_j W_ij (u_{k,i} - u_{k,j})^2 / lambda_k
             # Vectorized identity: sum_j W_ij (u_i - u_j)^2 = d_i u_i^2 - 2 u_i (W u)_i + (W u^2)_i
@@ -362,8 +373,7 @@ def _compute_enm_prs_anm(
         )
         if proc.returncode != 0 or not out_npz.exists():
             raise RuntimeError(
-                f"ProDy ANM PRS subprocess failed (rc={proc.returncode}): "
-                f"{proc.stderr.strip() or proc.stdout.strip()}"
+                f"ProDy ANM PRS subprocess failed (rc={proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
             )
 
         data = np.load(out_npz)
@@ -499,7 +509,7 @@ class ENMPRSANMDetrendedSolver:
 
 
 # ---------------------------------------------------------------------------
-# 4. Track B-Physics: Official ProDy ESSA (r_c=10 A, m=10, R3 Fallback)
+# 4. Track B-Physics: Official ProDy ESSA (r_c=10 A, m=10, Tier R1/R2 only)
 # ---------------------------------------------------------------------------
 
 _PRODY_ESSA_SCRIPT = (
@@ -539,8 +549,25 @@ np.save(out_npy, zscores)
 )
 
 
+def _heavy_atoms_structure_hash(structure: CleanedStructure) -> str:
+    """Compute a deterministic SHA-256 digest over all residues and heavy-atom metadata/coordinates."""
+    hasher = hashlib.sha256()
+    coord_chunks: list[np.ndarray] = []
+    for idx, (res, atoms) in enumerate(zip(structure.residues, structure.heavy_atoms_by_idx, strict=True)):
+        hasher.update(f"{idx}|{res.key}|{res.comp}|{len(atoms)};".encode())
+        for aname, elem, xyz in atoms:
+            aname_str = str(aname)
+            elem_str = str(elem or aname_str[:1]).upper()
+            hasher.update(f"{aname_str}:{elem_str},".encode())
+            coord_chunks.append(np.asarray(xyz, dtype=np.float64).reshape(3))
+    if coord_chunks:
+        coords_arr = np.ascontiguousarray(np.vstack(coord_chunks), dtype=np.float64)
+        hasher.update(coords_arr.tobytes())
+    return hasher.hexdigest()
+
+
 class ESSAProDySolver:
-    """Official ``prody.ESSA`` (r_c=10 A, m=10) unconditioned solver (Track B, R3 fallback to Track A)."""
+    """Official ``prody.ESSA`` (r_c=10 A, m=10) unconditioned solver (Track B, Tier R1/R2 only)."""
 
     def __init__(
         self,
@@ -561,17 +588,16 @@ class ESSAProDySolver:
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=False,
-            r3_policy="native_ca",
+            r3_policy="unsupported",
             uses_se3_canonicalization=False,
             raw_native_se3_drift=0.0,
             hyperparameters={
                 "backend": "prody.ESSA",
                 "cutoff_A": self.cutoff,
                 "n_modes": self.n_modes,
-                "r3_native": False,
-                "r3_fallback": "essa_track_a",
+                "r3_compatible": False,
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -582,7 +608,20 @@ class ESSAProDySolver:
         *,
         seed: int = 42,
     ) -> SolverOutput:
+        del graph, orthosteric_keys, seed
         t0 = time.perf_counter()
+        # Tier R3 (Cα-only) or structures without side-chain heavy atoms cannot run ProDy ESSA
+        # Schur-complement crowding (sliceAtoms requires non-CA heavy atoms).
+        has_non_ca_heavy = any(
+            any(str(aname).strip().upper() != "CA" for aname, _el, _xyz in atoms)
+            for atoms in structure.heavy_atoms_by_idx
+        )
+        if is_ca_only_structure(structure) or not has_non_ca_heavy:
+            raise RuntimeError(
+                "ESSAProDySolver requires heavy-atom side-chain coordinates (Tier R1/R2); "
+                "Tier R3 C-alpha-only structures are unsupported."
+            )
+
         keys = [r.key for r in structure.residues]
         n = len(keys)
         if n <= 1:
@@ -595,39 +634,13 @@ class ESSAProDySolver:
                 runtime_sec=max(0.0, time.perf_counter() - t0),
             )
 
-        # Tier R3 (Cα-only) or structures without side-chain heavy atoms cannot run ProDy ESSA
-        # Schur-complement crowding (sliceAtoms raises ValueError) -> explicit fallback to ESSATrackASolver
-        has_non_ca_heavy = any(
-            any(str(aname).strip().upper() != "CA" for aname, _el, _xyz in atoms)
-            for atoms in structure.heavy_atoms_by_idx
-        )
-        if structure.resolution_tier == ResolutionTier.R3 or not has_non_ca_heavy:
-            fallback_out = ESSATrackASolver(n_modes=self.n_modes).solve(
-                structure, graph, orthosteric_keys, seed=seed
-            )
-            r3_meta = self.metadata.model_copy(
-                update={
-                    "hyperparameters": {
-                        **self.metadata.hyperparameters,
-                        "r3_fallback_triggered": True,
-                    }
-                }
-            )
-            return SolverOutput(
-                target_id=structure.pdb_id,
-                residue_keys=fallback_out.residue_keys,
-                residue_scores=fallback_out.residue_scores,
-                connectivity_matrix=None,
-                metadata=r3_meta,
-                runtime_sec=max(0.0, time.perf_counter() - t0),
-            )
-
-        # In-memory cache keyed on exact structure identity (coordinates, keys, tier, heavy-atom counts)
-        # so identical-structure N1/N2 graph-rewiring null replicates reuse exact deterministic z-scores
-        # while SE(3) transforms, permutations, and R1->R3 degradations always recompute fresh.
-        ca_hash = hashlib.sha256(
-            np.ascontiguousarray(structure.ca_coords, dtype=np.float64).tobytes()
-        ).hexdigest()
+        # In-memory cache keyed on exact all-heavy-atom structure identity (Cα coords,
+        # full heavy-atom names/elements/coordinates, keys, tier, heavy-atom counts) so
+        # identical-structure N1/N2 graph-rewiring null replicates reuse exact deterministic
+        # z-scores while SE(3) transforms, permutations, sidechain repacks, and R1->R3
+        # degradations always recompute fresh.
+        ca_hash = hashlib.sha256(np.ascontiguousarray(structure.ca_coords, dtype=np.float64).tobytes()).hexdigest()
+        heavy_hash = _heavy_atoms_structure_hash(structure)
         atom_counts = tuple(len(atoms) for atoms in structure.heavy_atoms_by_idx)
         cache_key = (
             structure.pdb_id,
@@ -636,6 +649,7 @@ class ESSAProDySolver:
             self.n_modes,
             tuple(keys),
             ca_hash,
+            heavy_hash,
             atom_counts,
         )
         cached_scores = self._cache.get(cache_key)
@@ -714,15 +728,12 @@ class ESSAProDySolver:
             )
             if proc.returncode != 0 or not out_npy.exists():
                 raise RuntimeError(
-                    f"ProDy ESSA subprocess failed (rc={proc.returncode}): "
-                    f"{proc.stderr.strip() or proc.stdout.strip()}"
+                    f"ProDy ESSA subprocess failed (rc={proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
                 )
 
             z_c = np.asarray(np.load(out_npy), dtype=np.float64).ravel()
             if z_c.size != n:
-                raise RuntimeError(
-                    f"ProDy ESSA returned {z_c.size} scores for {n} residues."
-                )
+                raise RuntimeError(f"ProDy ESSA returned {z_c.size} scores for {n} residues.")
 
         scores_list = [float(x) for x in z_c[inv_order]]
         self._cache[cache_key] = scores_list
@@ -764,12 +775,123 @@ def _sbsmma_local_potentials(
     return pot
 
 
+def _build_sbsmma_bound_springs(
+    k0: np.ndarray,
+    dmat_c: np.ndarray,
+    chains_c: Sequence[str],
+    ortho_c: Sequence[int],
+    *,
+    alpha: float,
+    site_cluster_cutoff_A: float,
+    singleton_fallback_cutoff_A: float = 8.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build idempotently clamped SBSMMA spring matrix ``(k_bound, stiffened_mask)`` (Eq. 8).
+
+    Partitions orthosteric residues within each chain first before single-linkage site
+    clustering (``<= site_cluster_cutoff_A``) so separate subunit pockets are never
+    cross-clamped across chains. Accumulates stiffened edges in a boolean mask
+    ``stiffened[i, j] = True`` and applies ``k_bound = k0 + np.where(stiffened, alpha * k0, 0.0)``
+    so no spring can ever be double-stiffened beyond ``(1 + alpha) * k0``. If a chain has
+    no intra-site orthosteric pairs with ``k0 > 0`` (e.g., a singleton orthosteric residue),
+    falls back strictly to same-chain local neighbors within ``<= singleton_fallback_cutoff_A``
+    (never a global 25 A sphere and never crossing chains).
+    """
+    n = k0.shape[0]
+    stiffened = np.zeros((n, n), dtype=bool)
+    if not ortho_c:
+        return k0.copy(), stiffened
+
+    chain_arr = np.asarray(chains_c, dtype=object)
+    ortho_by_chain: dict[str, list[int]] = {}
+    for idx in sorted(set(int(i) for i in ortho_c)):
+        ortho_by_chain.setdefault(str(chain_arr[idx]), []).append(idx)
+
+    multi_chain = len(ortho_by_chain) > 1
+    local_cutoff = max(0.0, float(singleton_fallback_cutoff_A))
+
+    for ch in sorted(ortho_by_chain):
+        ch_ortho = np.asarray(ortho_by_chain[ch], dtype=np.int64)
+        if not multi_chain or ch_ortho.size <= 1:
+            site_groups = [ch_ortho]
+        else:
+            sub_d = dmat_c[np.ix_(ch_ortho, ch_ortho)]
+            n_sites, site_labels = connected_components(
+                csr_matrix((sub_d > 0.0) & (sub_d <= float(site_cluster_cutoff_A))),
+                directed=False,
+            )
+            site_groups = [ch_ortho[site_labels == s_id] for s_id in range(int(n_sites))]
+
+        chain_stiffened_any = False
+        for site_arr in site_groups:
+            if site_arr.size < 2:
+                continue
+            sub_pos = k0[np.ix_(site_arr, site_arr)] > 0.0
+            if np.any(sub_pos):
+                stiffened[np.ix_(site_arr, site_arr)] |= sub_pos
+                chain_stiffened_any = True
+
+        if not chain_stiffened_any:
+            # Fallback ONLY when a chain has zero intra-site orthosteric springs
+            # (e.g., a 1-residue orthosteric seed on that chain): stiffen strictly
+            # same-chain local neighbors (<= local_cutoff), never crossing chains or
+            # stiffening a global 25 A sphere.
+            same_chain_mask = chain_arr == ch
+            for o in ch_ortho:
+                o_int = int(o)
+                local_nbrs = (
+                    same_chain_mask & (k0[o_int] > 0.0) & (dmat_c[o_int] > 0.0) & (dmat_c[o_int] <= local_cutoff)
+                )
+                if not np.any(local_nbrs):
+                    cand = np.where(same_chain_mask & (k0[o_int] > 0.0))[0]
+                    if cand.size > 0:
+                        nearest = min(
+                            (int(j) for j in cand),
+                            key=lambda j: (round(float(dmat_c[o_int, j]), 6), j),
+                        )
+                        local_nbrs[nearest] = True
+                stiffened[o_int, local_nbrs] = True
+                stiffened[local_nbrs, o_int] = True
+
+    stiffened |= stiffened.T
+    np.fill_diagonal(stiffened, False)
+    k_bound = k0 + np.where(stiffened, float(alpha) * k0, 0.0)
+    k_bound = 0.5 * (k_bound + k_bound.T)
+    np.fill_diagonal(k_bound, 0.0)
+    return k_bound, stiffened
+
+
+def _average_degenerate_potentials(
+    pot: np.ndarray,
+    eigvals: np.ndarray,
+    *,
+    degeneracy_tol: float,
+) -> np.ndarray:
+    """Average local mode potentials uniformly across each degenerate eigenspace.
+
+    By orthogonal-subspace trace invariance (Schur's lemma), replacing basis-dependent
+    mode potentials ``{eps_{m, i}}_{m in E_g}`` with their subspace mean
+    ``mean_{m in E_g}(eps_{m, i})`` makes ``sum_m log(eps_{m, i} + eps)`` strictly
+    ``O(d_g)``-invariant under arbitrary eigenbasis rotations of ``C_n``/``D_n`` irreps
+    while remaining bit-for-bit identical on non-degenerate modes (``d_g = 1``).
+    """
+    out = pot.copy()
+    for start, end in group_degenerate_modes(eigvals, degeneracy_tol=degeneracy_tol):
+        if end - start > 1:
+            out[:, start:end] = np.mean(out[:, start:end], axis=1, keepdims=True)
+    return out
+
+
 class SBSMMASolver:
     """Guarnera & Berezovsky (2016) closed-form SBSMMA harmonic Cα clamping solver (Track B, R3 Native).
 
-    Matches Guarnera & Berezovsky (2016) Eq. (7), (9), (11), (16) and official ``AlloLab.ipynb``:
+    Matches Guarnera & Berezovsky (2016) Eq. (7)-(9), (11), (16) and Hinsen (2000) /
+    ``MMTK_deformation.c:75``:
     - 25.0 A global Hessian cutoff with Hinsen (2000) force constants
-      (``430000 * d_nm - 119500`` for ``d < 4 A``, ``128 / d_nm^6`` for ``4 <= d <= 25 A``).
+      (``860000 * d_nm - 239000`` for ``d < 4 A``, ``128 / d_nm^6`` for ``4 <= d <= 25 A``).
+    - Per-site orthosteric clamping (Eq. 8): multi-chain oligomers are partitioned within
+      each chain first and then into individual spatial binding sites via single-linkage
+      clustering (``<= 10.0 A``), with idempotent boolean-mask stiffening so separate
+      subunit active sites are never cross-clamped and no spring is ever double-stiffened.
     - 11.0 A local neighborhood cutoff for per-residue allosteric potential ``eps_{m, i}``.
     - Signed allosteric modulation ``delta_h_i = delta_g_i - <delta_g>`` where positive
       ``delta_h_i > 0`` measures configurational work exerted on distal allosteric sites.
@@ -783,6 +905,8 @@ class SBSMMASolver:
         alpha: float = 100.0,
         n_modes: int = 10,
         kT: float = 0.6,
+        site_cluster_cutoff_A: float = 10.0,
+        degeneracy_tol: float = 1e-4,
     ) -> None:
         self.d0_A = float(d0_A)
         self.hessian_cutoff_A = float(hessian_cutoff_A)
@@ -790,6 +914,8 @@ class SBSMMASolver:
         self.alpha = float(alpha)
         self.n_modes = int(n_modes)
         self.kT = float(kT)
+        self.site_cluster_cutoff_A = float(site_cluster_cutoff_A)
+        self.degeneracy_tol = float(degeneracy_tol)
         self.metadata = SolverMetadata(
             solver_name="sbsmma",
             family="elastic_network",
@@ -806,14 +932,21 @@ class SBSMMASolver:
                 "d0_A": self.d0_A,
                 "hessian_cutoff_A": self.hessian_cutoff_A,
                 "local_pot_cutoff_A": self.local_pot_cutoff_A,
-                "force_field": "hinsen_2000",
+                "site_cluster_cutoff_A": self.site_cluster_cutoff_A,
+                "force_field": "hinsen_2000_exact_mmtk",
+                "short_range_formula": "860000*d_nm - 239000",
                 "alpha": self.alpha,
                 "n_modes": self.n_modes,
                 "kT": self.kT,
+                "degeneracy_tol": self.degeneracy_tol,
+                "degenerate_multiplet_averaging": True,
+                "per_site_oligomer_clamping": True,
+                "singleton_fallback_cutoff_A": 8.0,
+                "idempotent_stiffening_mask": True,
                 "signed_delta_h": True,
                 "r3_native": True,
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -842,7 +975,7 @@ class SBSMMASolver:
         coords_c = np.asarray(structure.ca_coords, dtype=np.float64)[order]
         dmat_c = np.asarray(structure.ca_dmat, dtype=np.float64)[np.ix_(order, order)]
 
-        # Hinsen (2000) / AlloLab.ipynb global Cα Hessian force constants (d <= 25.0 A)
+        # Hinsen (2000) / MMTK_deformation.c:75 global Cα Hessian force constants (d <= 25.0 A)
         hess_mask = (dmat_c > 0.0) & (dmat_c <= self.hessian_cutoff_A)
         safe_d = np.where(hess_mask, np.maximum(dmat_c, 1.0), 1.0)
         d_nm = safe_d / 10.0
@@ -851,7 +984,7 @@ class SBSMMASolver:
             hess_mask,
             np.where(
                 d_nm < d0_nm,
-                np.maximum(1.0, 430000.0 * d_nm - 119500.0),
+                np.maximum(1.0, 860000.0 * d_nm - 239000.0),
                 128.0 / (d_nm**6),
             ),
             0.0,
@@ -861,38 +994,65 @@ class SBSMMASolver:
 
         n_comp, _ = connected_components(csr_matrix(k0 > 0.0), directed=False)
 
-        # Clamped (orthosteric ligand-bound) spring matrix: add alpha * k0 on orthosteric pairs
+        # Clamped (orthosteric ligand-bound) spring matrix: add alpha * k0 per individual site (Eq. 8).
+        # Partition within each chain first and apply stiffening idempotently via a boolean mask
+        # so distinct subunit sites are never cross-clamped and no spring is ever double-stiffened.
         ortho_orig = resolve_orthosteric_indices(structure, orthosteric_keys)
         ortho_c = sorted(int(inv_order[i]) for i in ortho_orig)
-        k_bound = k0.copy()
-        if ortho_c:
-            ortho_arr = np.asarray(ortho_c, dtype=np.int64)
-            sub_k = k0[np.ix_(ortho_arr, ortho_arr)]
-            if np.any(sub_k > 0.0):
-                # Clamp intra-site orthosteric springs (AlloLab HarmRestraintSite)
-                k_bound[np.ix_(ortho_arr, ortho_arr)] += self.alpha * sub_k
-            else:
-                # Fallback for single-residue or sparse orthosteric seed: stiffen incident springs
-                for o in ortho_c:
-                    k_bound[o, :] += self.alpha * k0[o, :]
-                    k_bound[:, o] += self.alpha * k0[:, o]
-            np.fill_diagonal(k_bound, 0.0)
+        chains_c = [structure.residues[int(idx)].chain for idx in order]
+        singleton_cutoff = min(
+            8.0,
+            self.site_cluster_cutoff_A,
+            self.local_pot_cutoff_A,
+            self.hessian_cutoff_A,
+        )
+        k_bound, _ = _build_sbsmma_bound_springs(
+            k0,
+            dmat_c,
+            chains_c,
+            ortho_c,
+            alpha=self.alpha,
+            site_cluster_cutoff_A=self.site_cluster_cutoff_A,
+            singleton_fallback_cutoff_A=singleton_cutoff,
+        )
 
         H_free = build_anm_hessian(coords_c, dmat_c, k0)
         H_bound = build_anm_hessian(coords_c, dmat_c, k_bound)
 
-        ev_f, vec_f = lowest_nonzero_modes(H_free, self.n_modes, int(n_comp))
-        ev_b, vec_b = lowest_nonzero_modes(H_bound, self.n_modes, int(n_comp))
+        ev_f, vec_f = lowest_nonzero_modes(
+            H_free,
+            self.n_modes,
+            int(n_comp),
+            complete_degenerate=True,
+            degeneracy_tol=self.degeneracy_tol,
+        )
+        ev_b, vec_b = lowest_nonzero_modes(
+            H_bound,
+            self.n_modes,
+            int(n_comp),
+            complete_degenerate=True,
+            degeneracy_tol=self.degeneracy_tol,
+        )
         m_common = min(ev_f.size, ev_b.size)
 
         if m_common == 0:
             scores = np.zeros(n, dtype=np.float64)
         else:
-            # Local neighborhood cutoff d_c = 11.0 A (Eq. 9) for allosteric potential eps_{m, i}
+            # Local neighborhood cutoff d_c = 11.0 A (Eq. 9) for allosteric potential eps_{m, i}.
+            # Average potentials over complete degenerate multiplets BEFORE slicing to m_common
+            # and summing log(...) so both symmetric and asymmetric clamping remain O(d)-invariant.
             local_mask = (dmat_c > 0.0) & (dmat_c <= self.local_pot_cutoff_A)
             nbr_i, nbr_j = np.where(np.triu(local_mask, k=1))
-            pot_f = _sbsmma_local_potentials(vec_f[:, :m_common], nbr_i, nbr_j, n)
-            pot_b = _sbsmma_local_potentials(vec_b[:, :m_common], nbr_i, nbr_j, n)
+            pot_f = _average_degenerate_potentials(
+                _sbsmma_local_potentials(vec_f, nbr_i, nbr_j, n),
+                ev_f,
+                degeneracy_tol=self.degeneracy_tol,
+            )[:, :m_common]
+            pot_b = _average_degenerate_potentials(
+                _sbsmma_local_potentials(vec_b, nbr_i, nbr_j, n),
+                ev_b,
+                degeneracy_tol=self.degeneracy_tol,
+            )[:, :m_common]
 
             eps = 1e-12
             # Guarnera & Berezovsky (2016) Eq. (16): delta_g_i = 0.5 * kT * sum_m log(pot_bound / pot_free)
@@ -1031,10 +1191,7 @@ def compute_gnm_transfer_entropy(
                 c1 = float(C_auto[r, k_idx - 1])
                 c2 = float(C_auto[r, k_idx])
                 if abs(c2 - c1) > 1e-15:
-                    tau_e[r] = float(
-                        t_grid[k_idx - 1]
-                        + (thr - c1) * (t_grid[k_idx] - t_grid[k_idx - 1]) / (c2 - c1)
-                    )
+                    tau_e[r] = float(t_grid[k_idx - 1] + (thr - c1) * (t_grid[k_idx] - t_grid[k_idx - 1]) / (c2 - c1))
                 else:
                     tau_e[r] = float(t_grid[k_idx])
     tau = float(np.median(tau_e))
@@ -1075,9 +1232,7 @@ def compute_gnm_transfer_entropy(
     valid = (a > 1e-30) & (bcd > 1e-30) & (f > 1e-30) & (g > 1e-30)
     tr_mut = np.zeros((n, n), dtype=np.float64)
     if np.any(valid):
-        tr_mut[valid] = 0.5 * (
-            np.log(a[valid]) - np.log(bcd[valid]) - np.log(f[valid]) + np.log(g[valid])
-        )
+        tr_mut[valid] = 0.5 * (np.log(a[valid]) - np.log(bcd[valid]) - np.log(f[valid]) + np.log(g[valid]))
     np.fill_diagonal(tr_mut, 0.0)
     tr_mut = np.where(np.isfinite(tr_mut) & (tr_mut > 0.0), tr_mut, 0.0)
 
@@ -1152,7 +1307,7 @@ class GNMTransferEntropySolver:
             )
 
         order, inv_order = canonical_permutation(keys)
-        if structure.resolution_tier == ResolutionTier.R3:
+        if is_ca_only_structure(structure):
             coords_sc = np.asarray(structure.ca_coords, dtype=np.float64)[order]
         else:
             coords_sc = extract_sidechain_centroids_gnm_te(structure)[order]

@@ -5,21 +5,25 @@ Implements three pure Traditional ML baselines (``track="B"``, ``paradigm="ml_dl
 pocket or surface descriptors, with lazy ``.tools/`` resolution so this module imports
 cleanly in offline CI:
 
-- ``FPocketPocketScoreSolver`` (``fpocket``, Le Guilloux et al. 2009):
-  FPocket 4.x supervised Partial Least Squares (PLS) regression score
-  (``HEADER 0 - Pocket Score``).
-- ``FPocketDrugScoreSolver`` (``fpocket_drug_score``, Schmidtke & Barril 2010):
-  FPocket 4.x 5-descriptor logistic/GLM druggability score
-  (``HEADER 1 - Drug Score``).
+- ``FPocketPocketScoreSolver`` (``fpocket``, Le Guilloux et al. 2009 / ``fpocket 4.2.3``):
+  ``fpocket 4.2.3`` upstream-verbatim ``HEADER 0 - Pocket Score`` (5-feature linear
+  regression in ``pscoring.c:241-247`` trained on 83 vs. 1,042 pockets, overwriting the
+  original Le Guilloux 2009 PLS formula at ``pscoring.c:94-100``).
+- ``FPocketDrugScoreSolver`` (``fpocket_drug_score``, Schmidtke & Barril 2010 / ``fpocket 4.2.3``):
+  ``fpocket 4.2.3`` upstream-verbatim ``HEADER 1 - Drug Score`` (3-descriptor single-layer
+  logistic regression in ``pscoring.c:325-329`` trained on 21 druggable vs. 292 non-druggable
+  pockets; original Schmidtke & Barril 2010 2-layer GLM commented out at ``pscoring.c:271-287``).
 - ``P2RankSolver`` (``p2rank``, Krivak & Hoksza 2018):
-  P2Rank 2.5.1 default zero-MSA Random Forest ligandability predictor
-  (per-residue ``probability`` from ``*_residues.csv``).
+  P2Rank 2.5.1 default zero-MSA 200-tree Random Forest ligandability predictor
+  (per-residue ``probability`` from ``*_residues.csv``; Layer C note: ``default`` RF
+  includes ``bfactor``, zeroed to ``B=0.00`` by ``evalpipe`` parity).
 """
 
 from __future__ import annotations
 
 import csv
 import math
+import os
 import re
 import subprocess
 import tempfile
@@ -30,7 +34,7 @@ from typing import Any
 
 import numpy as np
 
-from allostery._learned_shared import (
+from allostery._ml_runtime import (
     get_leakage_clean_targets,
     get_model_checkpoint_sha256,
     ml_cache_env,
@@ -58,14 +62,15 @@ def parse_fpocket_pocket_scores(
     residue_map: Sequence[dict[str, Any]],
     n_residues: int,
 ) -> tuple[np.ndarray, int]:
-    """Parse ``HEADER 0 - Pocket Score`` (Le Guilloux 2009 PLS) from fpocket 4.x output.
+    """Parse ``HEADER 0 - Pocket Score`` from ``fpocket 4.2.3`` output.
 
-    Negative-PLS sentinel convention: FPocket 4.x ``HEADER 0`` linear PLS pocket scores
-    can be negative. When any detected pocket has ``p_score <= 0.0``, non-pocket
-    background residues are assigned ``min(pocket_scores) - 1.0`` (strictly below every
-    detected cavity, preserving the full monotone pocket ranking without clipping negative
-    pockets into the background); when all detected pockets are strictly positive,
-    non-pocket background remains ``0.0``.
+    Negative-score sentinel convention: ``fpocket 4.2.3`` ``HEADER 0`` linear pocket
+    scores (``pscoring.c:241-247``) can be negative. When any detected pocket has
+    ``p_score <= 0.0``, non-pocket background residues are assigned
+    ``min(pocket_scores) - 1.0`` (strictly below every detected cavity, preserving
+    the full monotone pocket ranking without clipping negative pockets into the
+    background); when all detected pockets are strictly positive, non-pocket
+    background remains ``0.0``.
     """
     pockets_dir = out_dir / "pockets"
     if not pockets_dir.exists():
@@ -149,16 +154,10 @@ def parse_p2rank_residues_csv(
             raise ValueError(f"P2Rank residues CSV has no header: {csv_path}")
         norm_fields = [f.strip() for f in reader.fieldnames]
         if "probability" not in norm_fields:
-            raise ValueError(
-                f"P2Rank residues CSV missing 'probability' column (found {norm_fields})"
-            )
+            raise ValueError(f"P2Rank residues CSV missing 'probability' column (found {norm_fields})")
 
         for raw_row in reader:
-            row = {
-                k.strip(): (v.strip() if v is not None else "")
-                for k, v in raw_row.items()
-                if k is not None
-            }
+            row = {k.strip(): (v.strip() if v is not None else "") for k, v in raw_row.items() if k is not None}
             chain = row.get("chain", "")
             label = row.get("residue_label", "")
             prob_str = row.get("probability", "")
@@ -184,7 +183,7 @@ def parse_p2rank_residues_csv(
 
 
 def _resolve_p2rank_java_home(java_home: Path | None = None) -> Path:
-    """Resolve the OpenJDK ``JAVA_HOME`` directory for P2Rank."""
+    """Resolve the OpenJDK ``JAVA_HOME`` directory for P2Rank (macOS or native Linux)."""
     if java_home is not None:
         return java_home
     jvm_cand = ml_tool_path("envs/ml_java/lib/jvm")
@@ -193,14 +192,21 @@ def _resolve_p2rank_java_home(java_home: Path | None = None) -> Path:
     env_cand = ml_tool_path("envs/ml_java")
     if (env_cand / "bin" / "java").exists():
         return env_cand
-    return jvm_cand
+    env_jh = os.environ.get("JAVA_HOME", "").strip()
+    if env_jh:
+        jh_path = Path(env_jh).expanduser()
+        if (jh_path / "bin" / "java").exists():
+            return jh_path
+    return env_cand
 
 
 class FPocketPocketScoreSolver:
-    """Traditional ML: FPocket 4.x supervised PLS Pocket Score (Le Guilloux et al. 2009).
+    """Traditional ML: ``fpocket 4.2.3`` supervised Pocket Score (``HEADER 0``).
 
-    ``HEADER 0 - Pocket Score`` is a supervised Partial Least Squares (PLS)
-    regression trained on holo ligand-binding pockets.
+    Upstream-verbatim ``fpocket 4.2.3`` ``pscoring.c:241-247`` overwrites the
+    original Le Guilloux et al. (2009) PLS formula (``:94-100``) with a 5-feature
+    linear regression (``nas_norm``, ``as_density``, ``convex_hull_volume``,
+    ``surf_pol_vdw14``, ``surf_apol_vdw14``) fit on 83 vs. 1,042 pockets.
     """
 
     def __init__(
@@ -209,11 +215,10 @@ class FPocketPocketScoreSolver:
         fpocket_bin: Path | None = None,
         timeout_sec: float | None = None,
         canonicalize_se3: bool = True,
-        canonicalize: bool | None = None,
     ) -> None:
         self._fpocket_bin = fpocket_bin
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
-        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
+        self._canonicalize = bool(canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="fpocket",
             family="pocket_descriptors",
@@ -223,22 +228,23 @@ class FPocketPocketScoreSolver:
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
-            training_source="LeGuilloux2009_PLS_LigandPockets",
+            training_source="FPocket423_5FeatureLinear_LigandPockets",
             leakage_clean_targets=get_leakage_clean_targets("fpocket"),
             r3_policy="unsupported",
             uses_se3_canonicalization=self._canonicalize,
             raw_native_se3_drift=0.1212,
             hyperparameters={
-                "tool": "fpocket",
-                "score_field": "HEADER 0 - Pocket Score (Le Guilloux et al. 2009 supervised PLS)",
+                "tool": "fpocket 4.2.3",
+                "score_field": "HEADER 0 - Pocket Score (fpocket 4.2.3 pscoring.c:241-247 5-feature linear regression overwriting Le Guilloux 2009 PLS)",
                 "score_aggregation": "max_pocket_score",
-                "leakage_audit_note": "UNDISCLOSED_SPLIT: uses transparent temporal post-2010 deposition proxy (11/25 v1.2 tier1_dev targets whose apo & holo PDBs were deposited > 2010-12-31).",
+                "upstream_layer_c_note": "fpocket 4.2.3 pscoring.c:241-247 overwrites Le Guilloux (2009) PLS with a 5-feature linear fit (83 vs 1,042 pockets); kept upstream-verbatim.",
+                "leakage_audit_note": "UNDISCLOSED_SPLIT: uses transparent temporal post-2010 deposition proxy (12/27 v1.3 tier1_dev targets whose apo & holo PDBs were deposited > 2010-12-31).",
                 "canonicalized_for_se3": self._canonicalize,
                 "raw_native_se3_drift": {"1BTL": 0.1212, "3CHY": 0.0486},
                 "checkpoint_sha256": get_model_checkpoint_sha256("fpocket"),
                 "r3_compatible": False,
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -262,7 +268,11 @@ class FPocketPocketScoreSolver:
 
         with tempfile.TemporaryDirectory(prefix="fpocket_pls_") as tmpdir:
             pdb_path = Path(tmpdir) / f"{structure.pdb_id.lower() or 'apo'}.pdb"
-            residue_map = write_cleaned_pdb(work_struct, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                preserve_order=not self._canonicalize,
+            )
             out_dir = run_fpocket(
                 pdb_path,
                 fpocket_bin=self._fpocket_bin,
@@ -283,7 +293,13 @@ class FPocketPocketScoreSolver:
 
 
 class FPocketDrugScoreSolver:
-    """Traditional ML: FPocket 4.x learned druggability GLM/logistic score (Schmidtke & Barril 2010)."""
+    """Traditional ML: ``fpocket 4.2.3`` 3-descriptor logistic druggability score (``HEADER 1``).
+
+    Upstream-verbatim ``fpocket 4.2.3`` ``pscoring.c:325-329`` comments out the
+    Schmidtke & Barril (2010) 2-layer GLM (``:271-287``) and evaluates a 3-descriptor
+    single-layer logistic regression (``mean_loc_hyd_dens_norm``, ``as_max_dst``,
+    ``surf_pol_vdw22``) fit on 21 druggable vs. 292 non-druggable pockets.
+    """
 
     def __init__(
         self,
@@ -291,11 +307,10 @@ class FPocketDrugScoreSolver:
         fpocket_bin: Path | None = None,
         timeout_sec: float | None = None,
         canonicalize_se3: bool = True,
-        canonicalize: bool | None = None,
     ) -> None:
         self._fpocket_bin = fpocket_bin
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
-        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
+        self._canonicalize = bool(canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="fpocket_drug_score",
             family="pocket_descriptors",
@@ -305,22 +320,23 @@ class FPocketDrugScoreSolver:
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
-            training_source="Crystal_Holo_DCD_NRDD_GLM",
+            training_source="Crystal_Holo_DCD_NRDD_3DescriptorLogistic",
             leakage_clean_targets=get_leakage_clean_targets("fpocket_drug_score"),
             r3_policy="unsupported",
             uses_se3_canonicalization=self._canonicalize,
             raw_native_se3_drift=0.1294,
             hyperparameters={
-                "tool": "fpocket",
-                "score_field": "HEADER 1 - Drug Score (Schmidtke & Barril 2010 GLM/logistic druggability)",
+                "tool": "fpocket 4.2.3",
+                "score_field": "HEADER 1 - Drug Score (fpocket 4.2.3 pscoring.c:325-329 3-descriptor logistic regression)",
                 "score_aggregation": "max_druggability_score",
-                "leakage_audit_note": "UNDISCLOSED_SPLIT: uses transparent temporal post-2010 deposition proxy (11/25 v1.2 tier1_dev targets whose apo & holo PDBs were deposited > 2010-12-31).",
+                "upstream_layer_c_note": "fpocket 4.2.3 pscoring.c:271-287 comments out Schmidtke & Barril (2010) 2-layer GLM and replaces it (:325-329) with a 3-descriptor logistic fit (21 vs 292 pockets); kept upstream-verbatim.",
+                "leakage_audit_note": "UNDISCLOSED_SPLIT: uses transparent temporal post-2010 deposition proxy (12/27 v1.3 tier1_dev targets whose apo & holo PDBs were deposited > 2010-12-31).",
                 "canonicalized_for_se3": self._canonicalize,
                 "raw_native_se3_drift": {"1BTL": 0.1294, "3CHY": 0.0236},
                 "checkpoint_sha256": get_model_checkpoint_sha256("fpocket_drug_score"),
                 "r3_compatible": False,
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -344,7 +360,11 @@ class FPocketDrugScoreSolver:
 
         with tempfile.TemporaryDirectory(prefix="fpocket_drug_") as tmpdir:
             pdb_path = Path(tmpdir) / f"{structure.pdb_id.lower() or 'apo'}.pdb"
-            residue_map = write_cleaned_pdb(work_struct, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                preserve_order=not self._canonicalize,
+            )
             out_dir = run_fpocket(
                 pdb_path,
                 fpocket_bin=self._fpocket_bin,
@@ -365,7 +385,13 @@ class FPocketDrugScoreSolver:
 
 
 class P2RankSolver:
-    """Traditional ML: P2Rank 2.5.1 default zero-MSA Random Forest ligandability predictor (Krivak & Hoksza 2018)."""
+    """Traditional ML: P2Rank 2.5.1 default zero-MSA Random Forest ligandability predictor (Krivak & Hoksza 2018).
+
+    Layer C parity note: canonical ``-c default`` 200-tree RF includes ``bfactor`` as 1 of
+    35 features (``features.txt:33``), which ``evalpipe`` zeroes globally (``B=0.00``) to
+    prevent crystallographic/R2/R3 B-factor leakage (1BTL shift ``max|diff|=0.2769``,
+    Spearman ``rho=0.8068`` vs. crystal B). Kept upstream-verbatim with transparent disclosure.
+    """
 
     def __init__(
         self,
@@ -374,12 +400,11 @@ class P2RankSolver:
         java_home: Path | None = None,
         timeout_sec: float | None = None,
         canonicalize_se3: bool = True,
-        canonicalize: bool | None = None,
     ) -> None:
         self._prank_bin = prank_bin
         self._java_home = java_home
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
-        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
+        self._canonicalize = bool(canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="p2rank",
             family="pocket_descriptors",
@@ -398,12 +423,14 @@ class P2RankSolver:
                 "tool": "p2rank_2.5.1",
                 "model": "default_zero_msa",
                 "score_column": "probability",
+                "upstream_layer_c_note": "P2Rank 2.5.1 -c default 200-tree RF uses bfactor (features.txt:33), zeroed (B=0.00) by evalpipe parity (1BTL max|diff|=0.2769 vs crystal B, rho=0.8068); kept upstream-verbatim.",
+                "leakage_audit_note": "Crystal_Holo_CHEN11 (241 PDBs): 25/27 v1.3 tier1_dev L2/L3-clean (excludes 1SUG=1AAX/P18031 and 1NB4=1GX6/P26663) and 18/27 Strict-L0 clean (excludes 7 additional L1_HOMOLOG targets including 9XYJ=1ON3 CATH 3.90.226.10).",
                 "canonicalized_for_se3": self._canonicalize,
                 "raw_native_se3_drift": {"1BTL": 0.4106, "3CHY": 0.2405},
                 "checkpoint_sha256": get_model_checkpoint_sha256("p2rank"),
                 "r3_compatible": False,
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -424,11 +451,7 @@ class P2RankSolver:
 
         n = len(structure.residues)
         work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
-        prank_exe = (
-            self._prank_bin
-            if self._prank_bin is not None
-            else ml_tool_path("p2rank/p2rank_2.5.1/prank")
-        )
+        prank_exe = self._prank_bin if self._prank_bin is not None else ml_tool_path("p2rank/p2rank_2.5.1/prank")
         if not prank_exe.exists():
             raise FileNotFoundError(f"P2Rank executable not found: {prank_exe}")
 
@@ -441,7 +464,11 @@ class P2RankSolver:
             tmp_path = Path(tmpdir)
             pdb_path = tmp_path / f"{structure.pdb_id.lower() or 'apo'}.pdb"
             out_dir = tmp_path / "p2rank_out"
-            residue_map = write_cleaned_pdb(work_struct, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                preserve_order=not self._canonicalize,
+            )
 
             proc = subprocess.run(
                 [

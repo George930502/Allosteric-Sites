@@ -1,176 +1,66 @@
-"""Pure Classical Physics allosteric solvers and canonical registry.
+"""Pure Classical Physics allosteric solvers derived from ``allostery.registry``.
 
-Exports 25 active pure-classical baselines (19 standard solvers + 6 distance-detrended
-companions; 11 Track A fixed-graph solvers + 14 Track B-Physics custom-representation
-solvers) organized into 4 semantic physics modules:
-- ``graph_diffusion``: Kirchhoff, Markov, Bond-to-Bond, and RIN graph-theoretic solvers.
+Organizes pure-classical baselines across 4 semantic physics modules:
+- ``graph_diffusion``: Kirchhoff, Markov, Bond-to-Bond, weighted RIN betweenness, and
+  Saarinen et al. (2024) classical quantum-inspired seeded CTQW (``qdgp_saarinen``).
 - ``elastic_networks``: GNM/ANM PRS, ESSA, SBSMMA, and Analytical GNM Transfer Entropy
   (Info-GNM-RST).
-- ``percolation_rigidity``: Ohm percolation, AWSEM Frustratometer, and ProFlex pebble-game rigidity.
+- ``percolation_rigidity``: Ohm percolation and AWSEM Frustratometer.
 - ``cavity_geometry``: FPocket Volume (pure zero-ML Voronoi convex hull), GHECOM, pyKVFinder,
   and AutoSite cavity/affinity-grid solvers.
 """
 
 from __future__ import annotations
 
-from allostery.classical.cavity_geometry import (
-    AutoSiteSolver,
-    FPocketVolumeSolver,
-    GHECOMSolver,
-    PyKVFinderSolver,
-)
-from allostery.classical.elastic_networks import (
-    ENMPRSANMDetrendedSolver,
-    ENMPRSANMSolver,
-    ENMPRSTrackADetrendedSolver,
-    ENMPRSTrackASolver,
-    ESSAProDySolver,
-    ESSATrackASolver,
-    GNMTransferEntropySolver,
-    SBSMMASolver,
-)
-from allostery.classical.graph_diffusion import (
-    BondToBondBagPypeSolver,
-    BondToBondTrackADetrendedSolver,
-    BondToBondTrackASolver,
-    GNMMarkovDetrendedSolver,
-    GNMMarkovSolver,
-    RINBetweennessSolver,
-    STTKirchhoffComplianceSolver,
-    STTKirchhoffDetrendedSolver,
-    STTKirchhoffSolver,
-)
-from allostery.classical.percolation_rigidity import (
-    FrustratometerSolver,
-    OhmDetrendedSolver,
-    OhmSolver,
-    ProFlexRigiditySolver,
-)
+from typing import Any
+
 from allostery.interface import AllostericSolver
+from allostery.registry import (
+    ABLATION_COMPANION_PAIRS,
+    get_solver_class_by_classname,
+    get_solvers,
+    list_solvers,
+)
 
-CLASSICAL_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
-    # Track A (7 standard + 4 detrended)
-    "stt_kirchhoff": STTKirchhoffSolver,
-    "stt_kirchhoff_detrended": STTKirchhoffDetrendedSolver,
-    "stt_kirchhoff_compliance": STTKirchhoffComplianceSolver,
-    "gnm_markov": GNMMarkovSolver,
-    "gnm_markov_detrended": GNMMarkovDetrendedSolver,
-    "bond_to_bond_track_a": BondToBondTrackASolver,
-    "bond_to_bond_track_a_detrended": BondToBondTrackADetrendedSolver,
-    "enm_prs_track_a": ENMPRSTrackASolver,
-    "enm_prs_track_a_detrended": ENMPRSTrackADetrendedSolver,
-    "essa_track_a": ESSATrackASolver,
-    "rin_betweenness": RINBetweennessSolver,
-    # Track B-Physics (12 standard + 2 detrended; pure published-formula classical only)
-    "bond_to_bond_bagpype": BondToBondBagPypeSolver,
-    "enm_prs_anm": ENMPRSANMSolver,
-    "enm_prs_anm_detrended": ENMPRSANMDetrendedSolver,
-    "essa_prody": ESSAProDySolver,
-    "sbsmma": SBSMMASolver,
-    "ohm": OhmSolver,
-    "ohm_detrended": OhmDetrendedSolver,
-    "frustratometer_awsem": FrustratometerSolver,
-    "fpocket_volume": FPocketVolumeSolver,
-    "ghecom": GHECOMSolver,
-    "pykvfinder": PyKVFinderSolver,
-    "autosite": AutoSiteSolver,
-    "proflex_rigidity": ProFlexRigiditySolver,
-    "gnm_transfer_entropy": GNMTransferEntropySolver,
+CLASSICAL_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = get_solvers("classical")
+CLASSICAL_ABLATION_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
+    name: cls
+    for name, cls in get_solvers("classical", include_ablations=True).items()
+    if name not in CLASSICAL_SOLVER_REGISTRY
 }
-
-CLASSICAL_TRACK_A_SOLVERS: tuple[str, ...] = (
-    "stt_kirchhoff",
-    "stt_kirchhoff_detrended",
-    "stt_kirchhoff_compliance",
-    "gnm_markov",
-    "gnm_markov_detrended",
-    "bond_to_bond_track_a",
-    "bond_to_bond_track_a_detrended",
-    "enm_prs_track_a",
-    "enm_prs_track_a_detrended",
-    "essa_track_a",
-    "rin_betweenness",
+CLASSICAL_TRACK_A_SOLVERS: tuple[str, ...] = list_solvers("classical", track="A")
+CLASSICAL_TRACK_B_SOLVERS: tuple[str, ...] = list_solvers("classical", track="B")
+CLASSICAL_STANDARD_SOLVERS: tuple[str, ...] = list_solvers("classical")
+CLASSICAL_DETRENDED_PAIRS: tuple[tuple[str, str], ...] = tuple(
+    (base, det)
+    for base, det in ABLATION_COMPANION_PAIRS
+    if base in CLASSICAL_SOLVER_REGISTRY or det in CLASSICAL_ABLATION_SOLVER_REGISTRY
 )
 
-CLASSICAL_TRACK_B_SOLVERS: tuple[str, ...] = (
-    "bond_to_bond_bagpype",
-    "enm_prs_anm",
-    "enm_prs_anm_detrended",
-    "essa_prody",
-    "sbsmma",
-    "ohm",
-    "ohm_detrended",
-    "frustratometer_awsem",
-    "fpocket_volume",
-    "ghecom",
-    "pykvfinder",
-    "autosite",
-    "proflex_rigidity",
-    "gnm_transfer_entropy",
+_SOLVER_CLASSES: dict[str, type[AllostericSolver]] = {
+    cls.__name__: cls for cls in (*CLASSICAL_SOLVER_REGISTRY.values(), *CLASSICAL_ABLATION_SOLVER_REGISTRY.values())
+}
+globals().update(_SOLVER_CLASSES)
+
+__all__ = sorted(
+    [
+        "CLASSICAL_ABLATION_SOLVER_REGISTRY",
+        "CLASSICAL_DETRENDED_PAIRS",
+        "CLASSICAL_SOLVER_REGISTRY",
+        "CLASSICAL_STANDARD_SOLVERS",
+        "CLASSICAL_TRACK_A_SOLVERS",
+        "CLASSICAL_TRACK_B_SOLVERS",
+        *_SOLVER_CLASSES,
+    ]
 )
 
-CLASSICAL_STANDARD_SOLVERS: tuple[str, ...] = (
-    # Track A standard (7)
-    "stt_kirchhoff",
-    "stt_kirchhoff_compliance",
-    "gnm_markov",
-    "bond_to_bond_track_a",
-    "enm_prs_track_a",
-    "essa_track_a",
-    "rin_betweenness",
-    # Track B-Physics standard (12)
-    "bond_to_bond_bagpype",
-    "enm_prs_anm",
-    "essa_prody",
-    "sbsmma",
-    "ohm",
-    "frustratometer_awsem",
-    "fpocket_volume",
-    "ghecom",
-    "pykvfinder",
-    "autosite",
-    "proflex_rigidity",
-    "gnm_transfer_entropy",
-)
 
-CLASSICAL_DETRENDED_PAIRS: tuple[tuple[str, str], ...] = (
-    ("stt_kirchhoff", "stt_kirchhoff_detrended"),
-    ("gnm_markov", "gnm_markov_detrended"),
-    ("bond_to_bond_track_a", "bond_to_bond_track_a_detrended"),
-    ("enm_prs_track_a", "enm_prs_track_a_detrended"),
-    ("enm_prs_anm", "enm_prs_anm_detrended"),
-    ("ohm", "ohm_detrended"),
-)
-
-__all__ = [
-    "CLASSICAL_DETRENDED_PAIRS",
-    "CLASSICAL_SOLVER_REGISTRY",
-    "CLASSICAL_STANDARD_SOLVERS",
-    "CLASSICAL_TRACK_A_SOLVERS",
-    "CLASSICAL_TRACK_B_SOLVERS",
-    "AutoSiteSolver",
-    "BondToBondBagPypeSolver",
-    "BondToBondTrackADetrendedSolver",
-    "BondToBondTrackASolver",
-    "ENMPRSANMDetrendedSolver",
-    "ENMPRSANMSolver",
-    "ENMPRSTrackADetrendedSolver",
-    "ENMPRSTrackASolver",
-    "ESSAProDySolver",
-    "ESSATrackASolver",
-    "FPocketVolumeSolver",
-    "FrustratometerSolver",
-    "GHECOMSolver",
-    "GNMMarkovDetrendedSolver",
-    "GNMMarkovSolver",
-    "GNMTransferEntropySolver",
-    "OhmDetrendedSolver",
-    "OhmSolver",
-    "ProFlexRigiditySolver",
-    "PyKVFinderSolver",
-    "RINBetweennessSolver",
-    "SBSMMASolver",
-    "STTKirchhoffComplianceSolver",
-    "STTKirchhoffDetrendedSolver",
-    "STTKirchhoffSolver",
-]
+def __getattr__(name: str) -> Any:
+    """Resolve dynamically registered classical solver classes by class name."""
+    try:
+        cls = get_solver_class_by_classname(name)
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    if cls in get_solvers("classical", include_ablations=True).values():
+        return cls
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

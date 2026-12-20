@@ -1,6 +1,7 @@
 {
-  "data/benchmarks/tier1_dev.json": "72a218183cef192e684a582fd614271b61991bcd00f2d393e0952a1e43a3cb4c",
-  "data/benchmarks/tier2_holdout.json": "5098f31175070ef08aa3a3adc59e6401557dee02df4acd6e06725d5fb0a1841a",
+  "data/benchmarks/tier1_dev.json": "add3388f34844f185c9fa6379729e06625056acf7d54ece22c10d15841565b40",
+  "data/benchmarks/tier2_holdout.json": "55bfc5cbf730409f6cd2d69ae7c91be3502d0dd8b127f1829d3bcfb0078220ce",
   "data/benchmarks/tier3_challenge.json": "2618bf1708e636e20d9e1de304677ee74d559e90d50b90ddd94927caeda6543d",
-  "data/benchmarks/aux_rigid_negatives.json": "735dfc7975b3309a9c56b3ad9f3c5cf0ee29620e9d73a061b458ff2ed8d63306"
+  "data/benchmarks/aux_rigid_negatives.json": "44579175aa2d9480d544bfe4987a15515eea5364575d8f0b757e6faf4a2a14e5",
+  "data/benchmarks/aux_kinase_allostery.json": "82192441397d6f9bdc4d3ff1257f97cb60ac589947a9aca82d1f6f3b34467387"
 }

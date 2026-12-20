@@ -1,8 +1,8 @@
 """Cross-paradigm structural, runtime, PDB, ProDy, FPocket, and Docker utilities.
 
 Centralizes paradigm-agnostic utilities shared across ``allostery.classical``,
-``allostery.ml``, ``allostery.dl``, ``allostery.hybrid``, and future Stage-2
-paradigms (e.g. ``allostery.quantum``) without creating cross-paradigm coupling.
+``allostery.ml``, ``allostery.dl``, ``allostery.hybrid``, and ``allostery.quantum``
+without creating cross-paradigm coupling.
 
 Every external executable and isolated environment is resolved lazily so this
 module imports cleanly in offline CI with only base dependencies.
@@ -115,9 +115,7 @@ def resolve_solver_timeout_sec(explicit_timeout: float | None = None) -> float:
     if explicit_timeout is not None:
         val = float(explicit_timeout)
         if not math.isfinite(val) or val <= 0.0:
-            raise ValueError(
-                f"explicit_timeout must be a positive finite float, got {explicit_timeout!r}"
-            )
+            raise ValueError(f"explicit_timeout must be a positive finite float, got {explicit_timeout!r}")
         return val
     raw_env = os.environ.get("EVALPIPE_SOLVER_TIMEOUT_SEC")
     if raw_env is not None and raw_env.strip():
@@ -135,6 +133,11 @@ def biophys_python_path() -> Path:
     return tools_root() / "envs" / "biophys" / "bin" / "python"
 
 
+def quantum_python_path() -> Path:
+    """Return the path to the isolated ``.tools/envs/quantum/bin/python`` interpreter."""
+    return tools_root() / "envs" / "quantum" / "bin" / "python"
+
+
 def resolve_tool(name: str) -> Path:
     """Resolve an external binary from ``.tools/bin``, ``.tools/envs/biophys/bin``, or PATH."""
     t_root = tools_root()
@@ -149,8 +152,7 @@ def resolve_tool(name: str) -> Path:
     if found is not None:
         return Path(found)
     raise FileNotFoundError(
-        f"External tool '{name}' not found in {t_root / 'bin'}, "
-        f"{t_root / 'envs' / 'biophys' / 'bin'}, or system PATH."
+        f"External tool '{name}' not found in {t_root / 'bin'}, {t_root / 'envs' / 'biophys' / 'bin'}, or system PATH."
     )
 
 
@@ -216,9 +218,7 @@ def remap_pdb_chain_ids(
     preserve_order: bool = False,
 ) -> dict[str, str]:
     """Deterministically map arbitrary chain IDs to unique single-character PDB chain IDs."""
-    ordered_chains = (
-        list(dict.fromkeys(unique_chains)) if preserve_order else sorted(set(unique_chains))
-    )
+    ordered_chains = list(dict.fromkeys(unique_chains)) if preserve_order else sorted(set(unique_chains))
     mapping: dict[str, str] = {}
     used: set[str] = set()
 
@@ -234,9 +234,7 @@ def remap_pdb_chain_ids(
         try:
             assigned = next(pool_iter)
         except StopIteration as exc:
-            raise ValueError(
-                f"Too many unique chains ({len(ordered_chains)}) for single-char PDB chain IDs."
-            ) from exc
+            raise ValueError(f"Too many unique chains ({len(ordered_chains)}) for single-char PDB chain IDs.") from exc
         mapping[ch] = assigned
         used.add(assigned)
 
@@ -282,9 +280,7 @@ def write_cleaned_pdb(
 
     ordered_indices = list(range(n)) if preserve_order else canonical_residue_order(structure)
     if chain_filter is not None:
-        ordered_indices = [
-            i for i in ordered_indices if structure.residues[i].chain == chain_filter
-        ]
+        ordered_indices = [i for i in ordered_indices if structure.residues[i].chain == chain_filter]
     if not ordered_indices:
         path.write_text("END\n", encoding="utf-8")
         return []
@@ -367,13 +363,11 @@ def write_cleaned_pdb(
             normalized_atoms.append((aname_clean, el_clean, xyz))
 
         if not preserve_order:
-            normalized_atoms.sort(
-                key=lambda item: (BACKBONE_ATOM_ORDER.get(item[0], 100), item[0])
-            )
+            normalized_atoms.sort(key=lambda item: (BACKBONE_ATOM_ORDER.get(item[0], 100), item[0]))
 
         for atom_name, el_clean, xyz in normalized_atoms:
             atom_field = _format_pdb_atom_name(atom_name, el_clean)
-            x, y, z = float(xyz[0]), float(xyz[1]), float(xyz[2])
+            x, y, z = (0.0 if abs(v) < 5e-4 else v for v in (float(xyz[0]), float(xyz[1]), float(xyz[2])))
             lines.append(
                 f"ATOM  {atom_serial % 100000:5d} {atom_field} {comp:>3s} {pdb_chain:1s}"
                 f"{resseq:4d}{icode_char:1s}   {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00"
@@ -401,8 +395,7 @@ def write_cleaned_pdb(
 
     if prev_pdb_chain is not None and (ter_on_chain_switch or ter_on_breaks):
         lines.append(
-            f"TER   {atom_serial % 100000:5d}      {prev_comp:>3s} {prev_pdb_chain:1s}"
-            f"{prev_resseq:4d}{prev_icode:1s}"
+            f"TER   {atom_serial % 100000:5d}      {prev_comp:>3s} {prev_pdb_chain:1s}{prev_resseq:4d}{prev_icode:1s}"
         )
     lines.append("END")
 
@@ -415,12 +408,14 @@ def write_sequential_cleaned_pdb(
     pdb_path: str | Path,
     *,
     ter_on_breaks: bool = True,
+    preserve_order: bool = False,
 ) -> list[dict[str, Any]]:
     """Serialize ``structure`` to a canonical PDB with collision-free sequential ``1..M`` resseq."""
     return write_cleaned_pdb(
         structure,
         pdb_path,
         sequential_resseq=True,
+        preserve_order=preserve_order,
         ter_on_breaks=ter_on_breaks,
     )
 
@@ -431,10 +426,55 @@ def build_pdb_residue_lookup(
     """Build bijective ``(pdb_chain, resseq, icode) -> orig_idx`` lookup from ``write_cleaned_pdb``."""
     lookup: dict[tuple[str, int, str], int] = {}
     for entry in residue_map:
-        lookup[(str(entry["pdb_chain"]), int(entry["resseq"]), str(entry["icode"]))] = int(
-            entry["idx"]
-        )
+        lookup[(str(entry["pdb_chain"]), int(entry["resseq"]), str(entry["icode"]))] = int(entry["idx"])
     return lookup
+
+
+def _canonical_centered_atom_vectors(
+    structure: CleanedStructure,
+    ordered_indices: Sequence[int],
+    centroid: np.ndarray,
+) -> list[np.ndarray]:
+    """Return centered CB and canonically ordered heavy-atom vectors for SO(3) tie-breaking."""
+    vecs: list[np.ndarray] = []
+    cb_coords = np.asarray(structure.cb_coords, dtype=np.float64)
+    n_cb = int(cb_coords.shape[0]) if cb_coords.ndim == 2 else 0
+    for idx in ordered_indices:
+        if idx < n_cb:
+            vecs.append(cb_coords[idx] - centroid)
+    n_heavy = len(structure.heavy_atoms_by_idx)
+    for idx in ordered_indices:
+        if idx >= n_heavy:
+            continue
+        atoms = [
+            (atom_name.strip().upper(), np.asarray(xyz, dtype=np.float64))
+            for atom_name, _elem, xyz in structure.heavy_atoms_by_idx[idx]
+        ]
+        atoms.sort(key=lambda item: (BACKBONE_ATOM_ORDER.get(item[0], 100), item[0]))
+        for _aname, xyz in atoms:
+            vecs.append(xyz - centroid)
+    return vecs
+
+
+def _complete_orthonormal_frame(
+    e0: np.ndarray,
+    candidate_vectors: Sequence[np.ndarray],
+) -> np.ndarray:
+    """Build a right-handed SO(3) rotation matrix ``[e0, e1, e2]`` from primary axis ``e0``."""
+    e1: np.ndarray | None = None
+    for vec in candidate_vectors:
+        perp = vec - float(np.dot(vec, e0)) * e0
+        pn = float(np.linalg.norm(perp))
+        if pn > 1e-6:
+            e1 = perp / pn
+            break
+    if e1 is None:
+        ref = np.array([0.0, 0.0, 1.0]) if abs(e0[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+        perp = ref - float(np.dot(ref, e0)) * e0
+        e1 = perp / max(float(np.linalg.norm(perp)), 1e-12)
+    e2 = np.cross(e0, e1)
+    e2 = e2 / max(float(np.linalg.norm(e2)), 1e-12)
+    return np.column_stack([e0, e1, e2])
 
 
 def canonicalize_se3_structure(structure: CleanedStructure) -> CleanedStructure:
@@ -501,13 +541,12 @@ def canonicalize_se3_structure(structure: CleanedStructure) -> CleanedStructure:
                         e1 = perp / pn
                         break
             if e1 is None:
-                ref = np.array([0.0, 0.0, 1.0]) if abs(e0[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
-                perp = ref - float(np.dot(ref, e0)) * e0
-                e1 = perp / max(float(np.linalg.norm(perp)), 1e-12)
-
-            e2 = np.cross(e0, e1)
-            e2 = e2 / max(float(np.linalg.norm(e2)), 1e-12)
-            rot = np.column_stack([e0, e1, e2])
+                extra_vecs = _canonical_centered_atom_vectors(structure, ordered_indices, centroid)
+                rot = _complete_orthonormal_frame(e0, extra_vecs)
+            else:
+                e2 = np.cross(e0, e1)
+                e2 = e2 / max(float(np.linalg.norm(e2)), 1e-12)
+                rot = np.column_stack([e0, e1, e2])
         else:
             for k in (0, 1):
                 vk = vecs[:, k]
@@ -527,6 +566,22 @@ def canonicalize_se3_structure(structure: CleanedStructure) -> CleanedStructure:
             elif np.linalg.det(vecs) < 0.0:
                 vecs[:, 2] = -vecs[:, 2]
             rot = vecs
+    elif n in (1, 2):
+        extra_vecs = _canonical_centered_atom_vectors(structure, ordered_indices, centroid)
+        e0_small: np.ndarray | None = None
+        if n == 2:
+            bond = ca_canon[1] - ca_canon[0]
+            bond_norm = float(np.linalg.norm(bond))
+            if bond_norm > 1e-8:
+                e0_small = bond / bond_norm
+        if e0_small is None:
+            for vec in extra_vecs:
+                vn = float(np.linalg.norm(vec))
+                if vn > 1e-6:
+                    e0_small = vec / vn
+                    break
+        if e0_small is not None:
+            rot = _complete_orthonormal_frame(e0_small, extra_vecs)
 
     def _xform(pts: np.ndarray) -> np.ndarray:
         return (pts - centroid) @ rot
@@ -545,10 +600,7 @@ def canonicalize_se3_structure(structure: CleanedStructure) -> CleanedStructure:
         )
 
     new_heavy = [
-        [
-            (atom_name, elem, _xform(np.asarray(xyz, dtype=np.float64)))
-            for atom_name, elem, xyz in atoms
-        ]
+        [(atom_name, elem, _xform(np.asarray(xyz, dtype=np.float64))) for atom_name, elem, xyz in atoms]
         for atoms in structure.heavy_atoms_by_idx
     ]
     return CleanedStructure(
@@ -574,6 +626,18 @@ def canonicalize_se3_structure(structure: CleanedStructure) -> CleanedStructure:
     )
 
 
+# Golden-ratio conjugate phase offset avoids rounding cliffs on exact 0.001 A
+# mmCIF grids, half-grids, and zero planes (Hurwitz worst-case irrational).
+_COORD_HASH_SCALE: float = 100.0
+_COORD_HASH_PHASE: float = (math.sqrt(5.0) - 1.0) / 2.0
+
+
+def _quantize_coord_for_hash(value: float) -> int:
+    """Quantize a canonical coordinate at 0.01 A resolution without rational-grid cliffs or -0.0."""
+    val = 0.0 if abs(value) < 1e-12 else float(value)
+    return math.floor(val * _COORD_HASH_SCALE + _COORD_HASH_PHASE)
+
+
 def structure_coord_hash(structure: CleanedStructure) -> str:
     """Compute a deterministic SE(3)- and permutation-invariant SHA-256 hash of ``structure``."""
     canon = canonicalize_se3_structure(structure)
@@ -583,7 +647,10 @@ def structure_coord_hash(structure: CleanedStructure) -> str:
     for idx in ordered:
         r = canon.residues[idx]
         x, y, z = canon.ca_coords[idx]
-        h.update(f"{r.key}|{r.comp}|{x:.2f},{y:.2f},{z:.2f}\n".encode())
+        qx = _quantize_coord_for_hash(float(x))
+        qy = _quantize_coord_for_hash(float(y))
+        qz = _quantize_coord_for_hash(float(z))
+        h.update(f"{r.key}|{r.comp}|{qx},{qy},{qz}\n".encode())
     return h.hexdigest()[:16]
 
 
@@ -756,9 +823,7 @@ def run_docker_worker(
     """Run a containerized worker cleanly inside ``work_dir`` with guaranteed cleanup on failure."""
     exe = docker_bin if docker_bin is not None else shutil.which("docker")
     if exe is None:
-        raise FileNotFoundError(
-            f"docker executable not found; {solver_slug} requires Docker image '{docker_image}'."
-        )
+        raise FileNotFoundError(f"docker executable not found; {solver_slug} requires Docker image '{docker_image}'.")
     uid = os.getuid() if hasattr(os, "getuid") else 0
     gid = os.getgid() if hasattr(os, "getgid") else 0
     container_name = make_docker_container_name(solver_slug)
@@ -821,6 +886,7 @@ __all__ = [
     "is_ca_only_structure",
     "make_docker_container_name",
     "parse_fpocket_pocket_atom_residues",
+    "quantum_python_path",
     "remap_pdb_chain_ids",
     "resolve_orthosteric_indices",
     "resolve_remote_config",

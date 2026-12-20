@@ -26,8 +26,10 @@ canonical ``AllostericSolver`` contract:
    Natively compatible with R3 Cα-only structures.
 5. ``UniSite3DSolver`` (``unisite_3d``): Set-Prediction GearNet+Transformer DETR
    binding-site detector (Fan et al., *NeurIPS* 2025) running in ``.tools/envs/ml_torch``
-   with ``uniste_3d_all.pth`` and ``esm2_t33_650M_UR50D`` per-chain embeddings. Requires
-   all-atom heavy coordinates (R1/R2).
+   with ``uniste_3d_all.pth`` and ``esm2_t33_650M_UR50D`` per-chain embeddings. Upstream
+   ``unisite/model/gearnet.py`` applies ``AlphaCarbonNode()`` discarding all non-Cα
+   atoms, so ``UniSite3DSolver`` is natively Tier R3 Cα-compatible (``r3_policy="native_ca"``)
+   and enforces SE(3)+permutation-invariant nearest-32 spatial-edge capping.
 
 Every external subprocess runs strictly inside ``tempfile.TemporaryDirectory()``
 with ``cwd=tmpdir`` so zero scratch files leak into the repository.
@@ -35,6 +37,7 @@ with ``cwd=tmpdir`` so zero scratch files leak into the repository.
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
@@ -47,13 +50,14 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from allostery._learned_shared import (
+from allostery._ml_runtime import (
     UNISITE_EMBED_SEQ_SNIPPET,
     get_leakage_clean_targets,
     get_model_checkpoint_sha256,
     ml_cache_env,
     ml_env_python,
     ml_tool_path,
+    resolve_openbabel_datadir,
 )
 from allostery._shared import (
     build_pdb_residue_lookup,
@@ -95,9 +99,7 @@ PESTO_CHANNELS: tuple[str, ...] = ("protein", "dna_rna", "ion", "ligand", "lipid
 PESTO_LIGAND_CHANNEL: int = 3
 
 # GrASP default checkpoint from .tools/repos/GrASP/infer_test_set.py line 72
-GRASP_DEFAULT_CHECKPOINT_REL: str = (
-    "train_full/trained_model_s_train_full_ag_multi_1680643832.8660116/cv_0/epoch_49"
-)
+GRASP_DEFAULT_CHECKPOINT_REL: str = "train_full/trained_model_s_train_full_ag_multi_1680643832.8660116/cv_0/epoch_49"
 
 # VN-EGNN coordinate scaling factor from .tools/repos/vnegnn/src/wrappers/bindingsites.py
 VNEGNN_SCALING_FACTOR: float = 5.0
@@ -137,9 +139,8 @@ def build_pocketminer_backbone_tensors(
         )
 
     order = canonical_residue_order(structure) if canonical_order else list(range(n))
-    x_nm = np.zeros((1, n, 4, 3), dtype=np.float32)
+    x_nm = np.full((1, n, 4, 3), np.nan, dtype=np.float32)
     seq_ids = np.zeros((1, n), dtype=np.int32)
-    mask = np.ones((1, n), dtype=np.float32)
 
     for pos, orig_idx in enumerate(order):
         res = structure.residues[orig_idx]
@@ -152,11 +153,18 @@ def build_pocketminer_backbone_tensors(
             if name_u in ("N", "CA", "C", "O") and name_u not in atom_map:
                 atom_map[name_u] = np.asarray(xyz, dtype=np.float64)
 
-        ca_xyz = atom_map.get("CA", np.asarray(structure.ca_coords[orig_idx], dtype=np.float64))
         for atom_slot, atom_name in enumerate(("N", "CA", "C", "O")):
-            xyz = atom_map.get(atom_name, ca_xyz)
-            # PocketMiner was trained on mdtraj .xyz coordinates in nanometers (1 nm = 10 A)
-            x_nm[0, pos, atom_slot, :] = (xyz / 10.0).astype(np.float32)
+            xyz = atom_map.get(atom_name)
+            if xyz is None and atom_name == "CA":
+                xyz = np.asarray(structure.ca_coords[orig_idx], dtype=np.float64)
+            if xyz is not None and np.all(np.isfinite(xyz)):
+                # PocketMiner was trained on mdtraj .xyz coordinates in nanometers (1 nm = 10 A)
+                x_nm[0, pos, atom_slot, :] = (xyz / 10.0).astype(np.float32)
+
+    # Match upstream pocketminer/src/validate_performance_on_xtals.py:40-44 verbatim:
+    # any residue missing N, CA, C, or O receives mask=0.0, then NaNs in X are zeroed.
+    mask = np.isfinite(np.sum(x_nm, axis=(2, 3))).astype(np.float32)
+    x_nm = np.nan_to_num(x_nm, nan=0.0).astype(np.float32)
 
     return x_nm, seq_ids, mask, order
 
@@ -170,15 +178,11 @@ def extract_pesto_ligand_scores(
     """Validate PeSTo ``[N_res(+1), 5]`` probability output, strip any trailing sink, and extract ``channel``."""
     arr = np.asarray(probs, dtype=np.float64)
     if arr.ndim != 2 or arr.shape[1] <= channel:
-        raise ValueError(
-            f"Unexpected PeSTo output shape {arr.shape}; expected (N_res, 5) with channel={channel}."
-        )
+        raise ValueError(f"Unexpected PeSTo output shape {arr.shape}; expected (N_res, 5) with channel={channel}.")
     if arr.shape[0] == expected_n_residues + 1:
         arr = arr[:expected_n_residues]
     elif arr.shape[0] != expected_n_residues:
-        raise ValueError(
-            f"PeSTo residue count mismatch: got {arr.shape[0]} rows, expected {expected_n_residues}."
-        )
+        raise ValueError(f"PeSTo residue count mismatch: got {arr.shape[0]} rows, expected {expected_n_residues}.")
     scores = np.asarray(arr[:, channel], dtype=np.float64)
     if not np.all(np.isfinite(scores)):
         raise ValueError("PeSTo produced non-finite probability values.")
@@ -209,14 +213,10 @@ def aggregate_grasp_surface_probs_to_residues(
     idx_arr = np.asarray(surf_atom_indices, dtype=np.int64).ravel()
     prob_arr = np.asarray(surf_probs_pos, dtype=np.float64).ravel()
     if idx_arr.size != prob_arr.size:
-        raise ValueError(
-            f"GrASP surface index/prob length mismatch: {idx_arr.size} vs {prob_arr.size}."
-        )
+        raise ValueError(f"GrASP surface index/prob length mismatch: {idx_arr.size} vs {prob_arr.size}.")
     if idx_arr.size > 0:
         if np.any(idx_arr < 0) or np.any(idx_arr >= n_atoms):
-            raise ValueError(
-                f"GrASP surface atom indices out of bounds for n_atoms={n_atoms}."
-            )
+            raise ValueError(f"GrASP surface atom indices out of bounds for n_atoms={n_atoms}.")
         all_atom_probs[idx_arr] = prob_arr
 
     # Build reference heavy-atom coordinate table from CleanedStructure
@@ -285,6 +285,79 @@ def group_chains_for_vnegnn(
         dtype=np.float32,
     )
     return chains, ca_coords, order
+
+
+def build_unisite3d_radius_graph_edges(
+    coords: np.ndarray,
+    *,
+    radius: float = 10.0,
+    max_num_neighbors: int | None = 32,
+    canonical_ranks: Sequence[int] | None = None,
+    loop: bool = False,
+    flow: str = "source_to_target",
+    batch: Sequence[int] | None = None,
+    cap_mode: str = "nearest",
+) -> np.ndarray:
+    """Build deterministic SE(3)+permutation-invariant radius-graph edges for UniSite-3D.
+
+    Enforces ``SpatialEdge(radius=10.0, max_num_neighbors=32)`` using nearest-``k``
+    Euclidean distance capping (``cap_mode="nearest"``) with deterministic canonical
+    residue-rank tie-breaking so the graph topology itself is invariant to input order
+    and rigid transforms. End-to-end ``UniSite3DSolver`` requires ``canonicalize_se3=True``
+    (achieving exact ``0.00e+00`` drift): with ``canonicalize_se3=False``, raw inference
+    drifts ``0.999250`` on ``1YH2`` under SE(3)+permutation (sequential PDB residue
+    reordering scrambles ESM-2 sequence / GearNet ``seq_idx``) and ``1.616e-02`` under
+    pure SO(3)+translation due to ``%8.3f`` PDB coordinate quantization in GearNet's
+    continuous spatial edge features.
+    """
+    pts = np.asarray(coords, dtype=np.float64)
+    n = int(pts.shape[0])
+    if n == 0 or (n == 1 and not loop):
+        return np.zeros((2, 0), dtype=np.int64)
+    if max_num_neighbors is not None and int(max_num_neighbors) <= 0:
+        return np.zeros((2, 0), dtype=np.int64)
+
+    ranks = (
+        [int(r) for r in canonical_ranks]
+        if canonical_ranks is not None and len(canonical_ranks) == n
+        else list(range(n))
+    )
+    batch_arr = [int(b) for b in batch] if batch is not None else None
+    diff = pts[:, None, :] - pts[None, :, :]
+    dmat = np.sqrt(np.sum(diff * diff, axis=-1))
+
+    r_val = float(radius)
+    k_cap = None if (cap_mode == "uncapped" or max_num_neighbors is None) else int(max_num_neighbors)
+    dst_order = sorted(range(n), key=lambda i: ranks[i])
+    src_list: list[int] = []
+    dst_list: list[int] = []
+    for dst_i in dst_order:
+        cand = [
+            j
+            for j in range(n)
+            if (loop or j != dst_i)
+            and float(dmat[dst_i, j]) <= r_val
+            and (batch_arr is None or batch_arr[j] == batch_arr[dst_i])
+        ]
+        if not cand:
+            continue
+        if k_cap is not None and len(cand) > k_cap:
+            if cap_mode == "canonical_index":
+                cand.sort(key=lambda j: ranks[j])
+            else:
+                cand.sort(key=lambda j: (round(float(dmat[dst_i, j]), 6), ranks[j]))
+            cand = cand[:k_cap]
+        else:
+            cand.sort(key=lambda j: ranks[j])
+        for src_j in cand:
+            src_list.append(src_j)
+            dst_list.append(dst_i)
+
+    if not src_list:
+        return np.zeros((2, 0), dtype=np.int64)
+    if flow == "source_to_target":
+        return np.asarray([src_list, dst_list], dtype=np.int64)
+    return np.asarray([dst_list, src_list], dtype=np.int64)
 
 
 def _run_subprocess_script(
@@ -873,6 +946,7 @@ class PocketMinerSolver(AllostericSolver):
             training_source="MD_Trajectory_Labels",
             leakage_clean_targets=get_leakage_clean_targets("pocketminer"),
             r3_policy="unsupported",
+            hardware_tier="classical_cpu_gpu",
             uses_se3_canonicalization=self.canonicalize_se3,
             raw_native_se3_drift=0.714421,
             hyperparameters={
@@ -884,6 +958,7 @@ class PocketMinerSolver(AllostericSolver):
                 "dropout": 0.1,
                 "k_neighbors": 30,
                 "ablate_sidechain_vectors": True,
+                "missing_backbone_atom_handling": "upstream_nan_mask_zero",
                 "R3_ca_compatible": False,
                 "implementation_note": "Multi-chain (1, L, 4, 3) concatenation matches upstream validate_performance_on_xtals.py:22-36 and preserves inter-chain k-NN edges.",
                 "canonicalize_se3": self.canonicalize_se3,
@@ -915,9 +990,7 @@ class PocketMinerSolver(AllostericSolver):
                 "Tier R3 C-alpha-only inputs collapse local backbone frames."
             )
 
-        work_struct = (
-            canonicalize_se3_structure(structure) if self.canonicalize_se3 else structure
-        )
+        work_struct = canonicalize_se3_structure(structure) if self.canonicalize_se3 else structure
         x_nm, seq_ids, mask, order = build_pocketminer_backbone_tensors(
             work_struct,
             canonical_order=self.canonicalize_se3,
@@ -945,9 +1018,7 @@ class PocketMinerSolver(AllostericSolver):
             preds_ordered = np.load(tmpdir / "preds.npy").astype(np.float64).ravel()
 
         if preds_ordered.shape[0] != n:
-            raise RuntimeError(
-                f"PocketMiner output length {preds_ordered.shape[0]} != n_residues {n}."
-            )
+            raise RuntimeError(f"PocketMiner output length {preds_ordered.shape[0]} != n_residues {n}.")
 
         scores = np.zeros(n, dtype=np.float64)
         for pos, orig_idx in enumerate(order):
@@ -988,13 +1059,18 @@ class PeSToSolver(AllostericSolver):
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
-            training_source="BioLiP_PDB_114k",
+            training_source="RCSB_PDB_BioAssemblies_114k",
             leakage_clean_targets=get_leakage_clean_targets("pesto"),
             r3_policy="unsupported",
+            hardware_tier="classical_cpu_gpu",
             uses_se3_canonicalization=self.canonicalize_se3,
             raw_native_se3_drift=0.01552,
             hyperparameters={
                 "model_version": "i_v4_1_2021-09-07_11-21",
+                "checkpoint_selection_note": (
+                    "Uses official lowest test-loss checkpoint i_v4_1/model.pt (per main.py:217-252) "
+                    "rather than periodic last-step model_ckpt.pt left active in apply_model.ipynb:55."
+                ),
                 "output_channel": PESTO_LIGAND_CHANNEL,
                 "output_channel_name": PESTO_CHANNELS[PESTO_LIGAND_CHANNEL],
                 "max_num_nn": 64,
@@ -1028,9 +1104,7 @@ class PeSToSolver(AllostericSolver):
                 "are rejected by upstream PeSTo filter_non_atomic_subunits."
             )
 
-        work_struct = (
-            canonicalize_se3_structure(structure) if self.canonicalize_se3 else structure
-        )
+        work_struct = canonicalize_se3_structure(structure) if self.canonicalize_se3 else structure
 
         repo_root = ml_tool_path("repos/PeSTo")
         save_dir = repo_root / "model" / "save" / "i_v4_1_2021-09-07_11-21"
@@ -1125,6 +1199,7 @@ class GrASPSolver(AllostericSolver):
             training_source="Crystal_Holo_scPDB2017",
             leakage_clean_targets=get_leakage_clean_targets("grasp"),
             r3_policy="unsupported",
+            hardware_tier="classical_cpu_gpu",
             uses_se3_canonicalization=self.canonicalize_se3,
             raw_native_se3_drift=0.864613,
             hyperparameters={
@@ -1167,9 +1242,7 @@ class GrASPSolver(AllostericSolver):
                 "are incompatible with OpenBabel/RDKit all-atom surface featurization."
             )
 
-        work_struct = (
-            canonicalize_se3_structure(structure) if self.canonicalize_se3 else structure
-        )
+        work_struct = canonicalize_se3_structure(structure) if self.canonicalize_se3 else structure
 
         repo_root = ml_tool_path("repos/GrASP")
         model_path = repo_root / "trained_models" / GRASP_DEFAULT_CHECKPOINT_REL
@@ -1200,11 +1273,15 @@ class GrASPSolver(AllostericSolver):
                 ),
                 encoding="utf-8",
             )
+            grasp_env_extra: dict[str, str] = {"TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1"}
+            ob_dir = resolve_openbabel_datadir(py_exe.parent.parent)
+            if ob_dir is not None:
+                grasp_env_extra["BABEL_DATADIR"] = str(ob_dir)
             _run_subprocess_script(
                 py_exe,
                 _GRASP_WORKER_SCRIPT,
                 tmpdir,
-                env=ml_cache_env({"TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1"}),
+                env=ml_cache_env(grasp_env_extra),
                 timeout=self.timeout_sec,
                 label="grasp",
             )
@@ -1258,10 +1335,12 @@ class VNEGNNSolver(AllostericSolver):
             training_source="Crystal_Holo_scPDB2017",
             leakage_clean_targets=get_leakage_clean_targets("vn_egnn"),
             r3_policy="native_ca",
+            hardware_tier="classical_cpu_gpu",
             uses_se3_canonicalization=self.canonicalize_se3,
             raw_native_se3_drift=1.0,
             hyperparameters={
                 "backbone": "VNEGNN",
+                "citation": "Sestak et al. (2024, ICML / 2026, J. Cheminform.), DOI: 10.1186/s13321-025-01127-9",
                 "input_features": 1280,
                 "num_layers": 5,
                 "number_of_global_nodes": VNEGNN_NUM_GLOBAL_NODES,
@@ -1269,6 +1348,10 @@ class VNEGNNSolver(AllostericSolver):
                 "neigh_dist_cutoff": VNEGNN_NEIGH_DIST_CUTOFF,
                 "max_neighbours": VNEGNN_MAX_NEIGHBOURS,
                 "sampling_strategy": "fibonacci_deterministic",
+                "neighbor_graph_note": (
+                    "Uses 10 nearest neighbors within 10 A (neighbour_nodes) and deterministic single "
+                    "Fibonacci virtual-node init instead of index-order radius_graph + stochastic MeanShift."
+                ),
                 "esm_model": "esm2_t33_650M_UR50D",
                 "R3_ca_compatible": True,
                 "canonicalize_se3": self.canonicalize_se3,
@@ -1295,9 +1378,7 @@ class VNEGNNSolver(AllostericSolver):
         if n == 0:
             raise ValueError("VNEGNNSolver requires a non-empty CleanedStructure.")
 
-        work_struct = (
-            canonicalize_se3_structure(structure) if self.canonicalize_se3 else structure
-        )
+        work_struct = canonicalize_se3_structure(structure) if self.canonicalize_se3 else structure
         chains, ca_coords, order = group_chains_for_vnegnn(
             work_struct,
             canonical_order=self.canonicalize_se3,
@@ -1334,9 +1415,7 @@ class VNEGNNSolver(AllostericSolver):
             seg_scores = out["seg_logits"].astype(np.float64).ravel()
 
         if seg_scores.shape[0] != n:
-            raise RuntimeError(
-                f"VN-EGNN output length {seg_scores.shape[0]} != n_residues {n}."
-            )
+            raise RuntimeError(f"VN-EGNN output length {seg_scores.shape[0]} != n_residues {n}.")
 
         scores = np.zeros(n, dtype=np.float64)
         for pos, orig_idx in enumerate(order):
@@ -1353,7 +1432,8 @@ class VNEGNNSolver(AllostericSolver):
 
 
 _UNISITE_3D_WORKER_SCRIPT = (
-    r"""
+    r"""from __future__ import annotations
+
 import json
 import sys
 import types
@@ -1390,35 +1470,65 @@ if not hasattr(_rdraw, "mplCanvas"):
     _rdraw.mplCanvas = types.ModuleType("mplCanvas")
     _rdraw.mplCanvas.Canvas = object
 
-# Deterministic pure-PyTorch shim for torch_cluster (knn_graph, radius_graph)
+# Deterministic SE(3)+permutation-invariant pure-PyTorch shim for torch_cluster
 _tc = types.ModuleType("torch_cluster")
+_CURRENT_CANON_RANKS = None
+_RADIUS_CAP_MODE = "nearest"
 
 
 def _knn_graph(x, k, batch=None, loop=False, flow="source_to_target", cosine=False, num_workers=1):
+    del cosine, num_workers
     n = int(x.shape[0])
     if n <= 1:
         return torch.zeros((2, 0), dtype=torch.long, device=x.device)
-    d = torch.cdist(x, x)
-    if not loop:
-        d.fill_diagonal_(float("inf"))
+    d_np = torch.cdist(x.to(torch.float64), x.to(torch.float64)).detach().cpu().numpy()
+    batch_np = batch.detach().cpu().numpy() if batch is not None else None
+    ranks = (
+        _CURRENT_CANON_RANKS
+        if _CURRENT_CANON_RANKS is not None and len(_CURRENT_CANON_RANKS) == n
+        else list(range(n))
+    )
     k_eff = min(int(k), max(0, n - (0 if loop else 1)))
-    _, idx = torch.topk(d, k=k_eff, dim=1, largest=False)
-    dst = torch.arange(n, device=x.device).unsqueeze(1).expand_as(idx).reshape(-1)
-    src = idx.reshape(-1)
-    return torch.stack([src, dst], dim=0) if flow == "source_to_target" else torch.stack([dst, src], dim=0)
-
+    if k_eff <= 0:
+        return torch.zeros((2, 0), dtype=torch.long, device=x.device)
+    src_list = []
+    dst_list = []
+    for dst_i in sorted(range(n), key=lambda i: ranks[i]):
+        cand = [
+            j
+            for j in range(n)
+            if (loop or j != dst_i)
+            and (batch_np is None or batch_np[j] == batch_np[dst_i])
+        ]
+        cand.sort(key=lambda j: (round(float(d_np[dst_i, j]), 6), ranks[j]))
+        for src_j in cand[:k_eff]:
+            src_list.append(src_j)
+            dst_list.append(dst_i)
+    if not src_list:
+        return torch.zeros((2, 0), dtype=torch.long, device=x.device)
+    src_t = torch.tensor(src_list, dtype=torch.long, device=x.device)
+    dst_t = torch.tensor(dst_list, dtype=torch.long, device=x.device)
+    return torch.stack([src_t, dst_t], dim=0) if flow == "source_to_target" else torch.stack([dst_t, src_t], dim=0)
+"""
+    + "\n"
+    + inspect.getsource(build_unisite3d_radius_graph_edges)
+    + r"""
 
 def _radius_graph(x, r, batch=None, loop=False, max_num_neighbors=32, flow="source_to_target", num_workers=1):
-    del batch, max_num_neighbors, num_workers
-    n = int(x.shape[0])
-    if n <= 1:
-        return torch.zeros((2, 0), dtype=torch.long, device=x.device)
-    d = torch.cdist(x, x)
-    mask = d <= float(r)
-    if not loop:
-        mask.fill_diagonal_(False)
-    dst, src = torch.where(mask)
-    return torch.stack([src, dst], dim=0) if flow == "source_to_target" else torch.stack([dst, src], dim=0)
+    del num_workers
+    pts = x.to(torch.float64).detach().cpu().numpy()
+    batch_seq = batch.detach().cpu().tolist() if batch is not None else None
+    edges = build_unisite3d_radius_graph_edges(
+        pts,
+        radius=float(r),
+        max_num_neighbors=max_num_neighbors,
+        canonical_ranks=_CURRENT_CANON_RANKS,
+        loop=loop,
+        flow=flow,
+        batch=batch_seq,
+        cap_mode=_RADIUS_CAP_MODE,
+    )
+    return torch.from_numpy(edges).to(dtype=torch.long, device=x.device)
 
 
 _tc.knn_graph = _knn_graph
@@ -1426,6 +1536,7 @@ _tc.radius_graph = _radius_graph
 sys.modules["torch_cluster"] = _tc
 
 cfg = json.loads((Path.cwd() / "config.json").read_text(encoding="utf-8"))
+_RADIUS_CAP_MODE = str(cfg.get("radius_cap_mode", "nearest"))
 sys.path.insert(0, cfg["repo_root"])
 
 import esm  # noqa: E402
@@ -1462,7 +1573,8 @@ net.eval()
     + UNISITE_EMBED_SEQ_SNIPPET
     + r"""
 chain_results = []
-for ch_pdb in cfg["chain_pdbs"]:
+chain_rank_maps = cfg.get("chain_canon_rank_maps") or [{} for _ in cfg["chain_pdbs"]]
+for ch_pdb, rank_map in zip(cfg["chain_pdbs"], chain_rank_maps):
     mol = Chem.MolFromPDBFile(ch_pdb, removeHs=True, sanitize=False)
     if mol is None:
         raise RuntimeError(f"RDKit failed to parse chain PDB: {ch_pdb}")
@@ -1483,6 +1595,7 @@ for ch_pdb in cfg["chain_pdbs"]:
     esm_emb = _embed_seq(seq).unsqueeze(0)
     packed = torchdrug.data.Protein.pack([protein])
     res_nums = [int(x) for x in protein.residue_number.tolist()]
+    _CURRENT_CANON_RANKS = [int(rank_map.get(str(rn), idx)) for idx, rn in enumerate(res_nums)]
     map_dict = {str(r): str(i + 1) for i, r in enumerate(res_nums)}
     feats = {
         "aatype": aatype,
@@ -1498,6 +1611,7 @@ for ch_pdb in cfg["chain_pdbs"]:
         cls_p = out["pred_logits"][0].softmax(-1)[:, 0]  # [Q]
         mask_p = out["pred_masks"][0][:, :L].sigmoid()   # [Q, L]
         res_p = (cls_p[:, None] * mask_p).max(dim=0).values.cpu().numpy()
+    _CURRENT_CANON_RANKS = None
     chain_results.append({"res_nums": res_nums, "probs": [float(v) for v in res_p]})
 
 (Path.cwd() / "unisite_3d_out.json").write_text(json.dumps({"chains": chain_results}), encoding="utf-8")
@@ -1513,10 +1627,16 @@ class UniSite3DSolver(AllostericSolver):
         *,
         canonicalize_se3: bool = True,
         timeout_sec: float | None = None,
-        raw_native_se3_drift: float = 0.0,
+        raw_native_se3_drift: float = 0.999250,
+        radius_cap_mode: str = "nearest",
     ) -> None:
+        if radius_cap_mode not in ("nearest", "canonical_index", "uncapped"):
+            raise ValueError(
+                f"radius_cap_mode must be 'nearest', 'canonical_index', or 'uncapped', got {radius_cap_mode!r}"
+            )
         self.canonicalize_se3 = bool(canonicalize_se3)
         self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
+        self.radius_cap_mode = str(radius_cap_mode)
         self.metadata = SolverMetadata(
             solver_name="unisite_3d",
             family="set_prediction_gnn",
@@ -1528,7 +1648,8 @@ class UniSite3DSolver(AllostericSolver):
             uses_external_ml=True,
             training_source="UniSite_DS_UniProt_CrossStructure",
             leakage_clean_targets=get_leakage_clean_targets("unisite_3d"),
-            r3_policy="unsupported",
+            r3_policy="native_ca",
+            hardware_tier="classical_cpu_gpu",
             uses_se3_canonicalization=self.canonicalize_se3,
             raw_native_se3_drift=float(raw_native_se3_drift),
             hyperparameters={
@@ -1536,12 +1657,23 @@ class UniSite3DSolver(AllostericSolver):
                 "checkpoint": "uniste_3d_all.pth",
                 "esm_model": "esm2_t33_650M_UR50D",
                 "num_queries": 32,
+                "spatial_edge_max_num_neighbors": 32,
+                "spatial_edge_cap_policy": f"{self.radius_cap_mode}_32_canonical_tiebreak",
                 "residue_aggregation": "max_query_cls_prob_times_mask_prob",
+                "readout_adaptation_note": (
+                    "Upstream GearNet applies AlphaCarbonNode() discarding non-CA atoms (native Tier R3); "
+                    "continuous max_q(cls_p * mask_p) readout vs binary mask_p > 0.5; single-chain splitting "
+                    "per DATASETS.md:110; ESM2 1022/512 sliding windows for chains >1022 aa."
+                ),
                 "canonicalize_se3": self.canonicalize_se3,
+                "raw_native_se3_drift_ref": (
+                    "1YH2 (seed=42; 0.999250 SE(3)+perm via sequential PDB ordering, "
+                    "1.616e-02 pure SO(3) PDB %8.3f rounding; 0.00e+00 with canonicalize_se3=True)"
+                ),
                 "checkpoint_sha256": get_model_checkpoint_sha256("unisite_3d"),
-                "R3_ca_compatible": False,
+                "R3_ca_compatible": True,
             },
-            version="0.1.0",
+            version="0.2.0",
         )
 
     def solve(
@@ -1557,15 +1689,8 @@ class UniSite3DSolver(AllostericSolver):
         n = len(structure.residues)
         if n == 0:
             raise ValueError("UniSite3DSolver requires a non-empty CleanedStructure.")
-        if is_ca_only_structure(structure):
-            raise RuntimeError(
-                "UniSite3DSolver requires all-atom heavy coordinates for RDKit/TorchDrug "
-                "protein graph construction (Tier R1/R2); Tier R3 C-alpha-only structures are unsupported."
-            )
 
-        work_struct = (
-            canonicalize_se3_structure(structure) if self.canonicalize_se3 else structure
-        )
+        work_struct = canonicalize_se3_structure(structure) if self.canonicalize_se3 else structure
         repo_root = ml_tool_path("repos/unisite")
         ckpt_path = ml_tool_path("models/unisite/uniste_3d_all.pth")
         esm_path = ml_tool_path("models/torch_cache/hub/checkpoints/esm2_t33_650M_UR50D.pt")
@@ -1577,6 +1702,7 @@ class UniSite3DSolver(AllostericSolver):
             tmpdir = Path(tmpdir_str)
             chain_pdbs: list[str] = []
             chain_resmaps: list[dict[int, int]] = []
+            chain_canon_rank_maps: list[dict[str, int]] = []
             for ch_idx, ch_id in enumerate(unique_chains):
                 pdb_path = tmpdir / f"chain_{ch_idx}.pdb"
                 rmap = write_cleaned_pdb(
@@ -1590,8 +1716,21 @@ class UniSite3DSolver(AllostericSolver):
                     force_chain_id="A",
                 )
                 resseq_to_orig = {int(entry["resseq"]): int(entry["idx"]) for entry in rmap}
+                canon_sorted = sorted(
+                    range(len(rmap)),
+                    key=lambda k: (
+                        work_struct.residues[int(rmap[k]["idx"])].chain,
+                        work_struct.residues[int(rmap[k]["idx"])].auth_seq_id,
+                        work_struct.residues[int(rmap[k]["idx"])].ins_code,
+                        work_struct.residues[int(rmap[k]["idx"])].key,
+                    ),
+                )
+                rank_map = {
+                    str(int(rmap[rmap_pos]["resseq"])): rank_pos for rank_pos, rmap_pos in enumerate(canon_sorted)
+                }
                 chain_pdbs.append(str(pdb_path))
                 chain_resmaps.append(resseq_to_orig)
+                chain_canon_rank_maps.append(rank_map)
 
             (tmpdir / "config.json").write_text(
                 json.dumps(
@@ -1600,14 +1739,22 @@ class UniSite3DSolver(AllostericSolver):
                         "ckpt_path": str(ckpt_path),
                         "esm_path": str(esm_path),
                         "chain_pdbs": chain_pdbs,
+                        "chain_canon_rank_maps": chain_canon_rank_maps,
+                        "radius_cap_mode": self.radius_cap_mode,
                     }
                 ),
                 encoding="utf-8",
             )
+            path_parts = [str(py_exe.parent)]
+            local_bin = Path.home() / ".local" / "bin"
+            if local_bin.is_dir():
+                path_parts.append(str(local_bin))
+            if os.environ.get("PATH"):
+                path_parts.append(os.environ["PATH"])
             _unisite_env = ml_cache_env(
                 {
                     "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1",
-                    "PATH": f"{py_exe.parent}:{os.environ.get('PATH', '')}",
+                    "PATH": os.pathsep.join(path_parts),
                 }
             )
             _run_subprocess_script(
@@ -1653,6 +1800,7 @@ __all__ = [
     "VNEGNNSolver",
     "aggregate_grasp_surface_probs_to_residues",
     "build_pocketminer_backbone_tensors",
+    "build_unisite3d_radius_graph_edges",
     "canonical_residue_order",
     "extract_pesto_ligand_scores",
     "group_chains_for_vnegnn",

@@ -1,4 +1,4 @@
-"""End-to-end Typer CLI tests covering all 8 evalpipe subcommands."""
+"""End-to-end Typer CLI tests covering all evalpipe subcommands."""
 
 from __future__ import annotations
 
@@ -6,11 +6,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from typer.testing import CliRunner
 
 import evalpipe.cli as cli_mod
-from evalpipe.cli import app
+from evalpipe.cli import _parse_target_list_option, app
 from evalpipe.contract import ComparisonReport, EvaluationRunReport, SpecificityReport
 from evalpipe.sanity_solvers import RandomNoiseSolver
 
@@ -18,7 +19,7 @@ from evalpipe.sanity_solvers import RandomNoiseSolver
 def test_cli_verify_manifests_default_and_custom(cli_runner: CliRunner) -> None:
     res = cli_runner.invoke(app, ["verify-manifests"])
     assert res.exit_code == 0, res.output
-    assert res.output.count("OK") == 4
+    assert res.output.count("OK") >= 4
     assert "tier1_dev.json" in res.output
 
 
@@ -49,9 +50,9 @@ def test_cli_init_solver_tracks_a_b_c(cli_runner: CliRunner, tmp_path: Path) -> 
             "--track",
             "C",
             "--paradigm",
-            "hardware_nisq",
+            "quantum",
             "--taxonomy-group",
-            "hardware_nisq",
+            "quantum",
             "--unseeded",
             "--output-dir",
             str(tmp_path),
@@ -67,7 +68,7 @@ def test_cli_evaluate_export_evaluate_predictions_and_specificity_offline(
     monkeypatch: pytest.MonkeyPatch,
     write_mini_benchmark_workspace: Any,
 ) -> None:
-    """Exercise evaluate, export-inputs, evaluate-predictions (with Rich table), and specificity offline."""
+    """Exercise evaluate, export-inputs, evaluate-predictions, specificity, and compare-connectivity offline."""
     ws, _, _, _ = write_mini_benchmark_workspace(tmp_path)
     monkeypatch.setattr(cli_mod, "default_repo_root", lambda: ws)
 
@@ -167,13 +168,128 @@ def test_cli_evaluate_export_evaluate_predictions_and_specificity_offline(
     spec_rep = SpecificityReport.model_validate_json(spec_out.read_text(encoding="utf-8"))
     assert spec_rep.status == "ok"
 
+    # 5. export-inputs (--no-heavy-atoms --with-invariance-probes), specificity-predictions, & compare-connectivity
+    exp_compact = tmp_path / "exp_compact"
+    res_exp_c = cli_runner.invoke(
+        app,
+        [
+            "export-inputs",
+            "--tier",
+            "tier1_dev",
+            "--unseeded",
+            "--no-heavy-atoms",
+            "--with-invariance-probes",
+            "-o",
+            str(exp_compact),
+        ],
+    )
+    assert res_exp_c.exit_code == 0, res_exp_c.output
+    compact_doc = json.loads((exp_compact / "tier1_dev" / "SYN1_POS.json").read_text(encoding="utf-8"))
+    assert "heavy_atoms" not in compact_doc
+    assert (exp_compact / "tier1_dev" / "invariance_probes" / "SYN1_POS__rot0.json").exists()
+
+    # Export rigid negatives and test specificity-predictions CLI
+    exp_neg = tmp_path / "exp_neg"
+    res_exp_n = cli_runner.invoke(
+        app, ["export-inputs", "--tier", "aux_rigid_negatives", "--unseeded", "-o", str(exp_neg)]
+    )
+    assert res_exp_n.exit_code == 0, res_exp_n.output
+    neg_doc = json.loads((exp_neg / "aux_rigid_negatives" / "SYN1_NEG.json").read_text(encoding="utf-8"))
+    neg_preds_path = tmp_path / "neg_preds.json"
+    neg_preds_path.write_text(
+        json.dumps(
+            {
+                "metadata": RandomNoiseSolver().metadata.model_dump(),
+                "seed_regime": "unseeded",
+                "predictions": [
+                    {
+                        "target_id": "SYN1_NEG",
+                        "residue_keys": neg_doc["residue_keys"],
+                        "residue_scores": [float(i) for i in range(len(neg_doc["residue_keys"]))],
+                        "runtime_sec": 0.05,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    spec_off_out = tmp_path / "spec_offline.json"
+    res_spec_off = cli_runner.invoke(
+        app,
+        [
+            "specificity-predictions",
+            "--pos-predictions",
+            str(preds_path),
+            "--neg-predictions",
+            str(neg_preds_path),
+            "--n-spatial-permutations",
+            "5",
+            "-o",
+            str(spec_off_out),
+        ],
+    )
+    assert res_spec_off.exit_code == 0, res_spec_off.output
+    assert SpecificityReport.model_validate_json(spec_off_out.read_text(encoding="utf-8")).status == "ok"
+
+    # Save connectivity via evaluate --save-connectivity-dir and run compare-connectivity CLI
+    conn_ideal = tmp_path / "conn_ideal"
+    conn_approx = tmp_path / "conn_approx"
+    res_save1 = cli_runner.invoke(
+        app,
+        [
+            "evaluate",
+            "--solver",
+            "evalpipe.sanity_solvers:NaiveProximitySolver",
+            "--tier",
+            "tier1_dev",
+            "--mode",
+            "fast",
+            "--save-connectivity-dir",
+            str(conn_ideal),
+        ],
+    )
+    assert res_save1.exit_code == 0, res_save1.output
+    res_save2 = cli_runner.invoke(
+        app,
+        [
+            "evaluate",
+            "--solver",
+            "evalpipe.sanity_solvers:NaiveProximitySolver",
+            "--tier",
+            "tier1_dev",
+            "--mode",
+            "fast",
+            "--save-connectivity-dir",
+            str(conn_approx),
+        ],
+    )
+    assert res_save2.exit_code == 0, res_save2.output
+    cmp_conn_json = tmp_path / "axis5.json"
+    res_cc = cli_runner.invoke(
+        app,
+        [
+            "compare-connectivity",
+            "--ideal-dir",
+            str(conn_ideal),
+            "--approx-dir",
+            str(conn_approx),
+            "-o",
+            str(cmp_conn_json),
+        ],
+    )
+    assert res_cc.exit_code == 0, res_cc.output
+    axis5_doc = json.loads(cmp_conn_json.read_text(encoding="utf-8"))
+    assert axis5_doc["n_targets"] == 1
+    assert axis5_doc["coarsening_fidelity_pass_rate"] == pytest.approx(1.0)
+    assert axis5_doc["noise_fidelity_pass_rate"] == pytest.approx(1.0)
+
 
 def test_cli_compare_subset_options_and_invalid_taxonomy_error(
     cli_runner: CliRunner,
     tmp_path: Path,
     make_synthetic_run_report: Any,
 ) -> None:
-    """compare CLI handles --exclude-targets, --target-ids (JSON/TXT), --holm-family-size, and rejects invalid --taxonomy-group."""
+    """compare CLI handles --exclude-targets, --target-ids (JSON/TXT), and rejects invalid --taxonomy-group."""
     base_pr = [0.40, 0.40] + [0.10] * 10
     cand_pr = [0.05, 0.05] + [0.30] * 10
     base_au = [0.75, 0.75] + [0.50] * 10
@@ -297,7 +413,7 @@ def test_cli_evaluate_tier1_fast_invariance_and_compare(
     )
     assert res_rnd.exit_code == 0, res_rnd.output
     rep_rnd = EvaluationRunReport.model_validate_json(rnd_json.read_text(encoding="utf-8"))
-    assert rep_rnd.n_targets_total == 25
+    assert rep_rnd.n_targets_total == 27
     assert rep_rnd.n_failed == 0
     assert rep_rnd.invariance_check is not None
     assert rep_rnd.invariance_check["passed"] is True
@@ -336,3 +452,70 @@ def test_cli_evaluate_tier1_fast_invariance_and_compare(
     )
     assert res_cmp.exit_code == 0, res_cmp.output
     assert out_md.exists() and out_json.exists()
+
+
+def test_cli_compare_connectivity_error_exit_and_json_output_wiring(
+    cli_runner: CliRunner,
+    tmp_path: Path,
+) -> None:
+    """compare-connectivity CLI wraps validation errors into clean exit code 1 and writes JSON on success."""
+    n = 12
+    rng = np.random.default_rng(3)
+    cmat = rng.uniform(0.1, 1.0, size=(n, n))
+    cmat = 0.5 * (cmat + cmat.T)
+    np.fill_diagonal(cmat, 0.0)
+    coords = np.column_stack([np.arange(n) * 3.8, np.zeros(n), np.zeros(n)])
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    keys = np.array([f"A:{i + 1}" for i in range(n)])
+
+    # Validation error from compare_connectivity_directories maps to clean SystemExit(1)
+    d_bad_i = tmp_path / "ideal_nodmat"
+    d_bad_a = tmp_path / "approx_nodmat"
+    d_bad_i.mkdir()
+    d_bad_a.mkdir()
+    np.savez(d_bad_i / "T1.npz", cmat=cmat, residue_keys=keys)
+    np.savez(d_bad_a / "T1.npz", cmat=cmat, residue_keys=keys)
+    res_err = cli_runner.invoke(
+        app, ["compare-connectivity", "--ideal-dir", str(d_bad_i), "--approx-dir", str(d_bad_a)]
+    )
+    assert res_err.exit_code == 1
+    assert isinstance(res_err.exception, SystemExit)
+    assert "ca_dmat" in res_err.output
+
+    # Valid permuted .npz inputs write Axis 5 summary JSON cleanly
+    perm = rng.permutation(n)
+    d_ok_i = tmp_path / "ideal_ok"
+    d_ok_a = tmp_path / "approx_ok"
+    d_ok_i.mkdir()
+    d_ok_a.mkdir()
+    np.savez(d_ok_i / "T1.npz", cmat=cmat, residue_keys=keys)
+    np.savez(
+        d_ok_a / "T1.npz",
+        cmat=cmat[np.ix_(perm, perm)],
+        residue_keys=keys[perm],
+        ca_dmat=dmat[np.ix_(perm, perm)],
+    )
+    out_j = tmp_path / "axis5_ok.json"
+    res_ok = cli_runner.invoke(
+        app,
+        ["compare-connectivity", "--ideal-dir", str(d_ok_i), "--approx-dir", str(d_ok_a), "--out-json", str(out_j)],
+    )
+    assert res_ok.exit_code == 0, res_ok.output
+    data = json.loads(out_j.read_text(encoding="utf-8"))
+    assert data["n_targets"] == 1
+    assert data["noise_fidelity_pass_rate"] == pytest.approx(1.0)
+
+
+def test_cli_specificity_pseudo_patch_option_and_duplicate_json_target_list(
+    cli_runner: CliRunner,
+    tmp_path: Path,
+) -> None:
+    """specificity-predictions exposes --pseudo-patch-size and _parse_target_list_option rejects duplicate JSON keys."""
+    res_help = cli_runner.invoke(app, ["specificity-predictions", "--help"])
+    assert res_help.exit_code == 0
+    assert "--pseudo-patch-size" in res_help.output
+
+    dup_file = tmp_path / "dup_targets.json"
+    dup_file.write_text('{"target_ids": ["T1"], "target_ids": ["T2"]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate JSON object key"):
+        _parse_target_list_option(str(dup_file))

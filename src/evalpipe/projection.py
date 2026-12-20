@@ -8,7 +8,7 @@ allosteric site predictions.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -18,7 +18,23 @@ from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 from scipy.stats import norm, rankdata
 
-from evalpipe.metrics import evaluate_top5_hits, jaccard_index
+from evalpipe._validation import (
+    as_real_float_array as _as_real_float_array,
+)
+from evalpipe._validation import (
+    validate_finite_float as _validate_finite_real,
+)
+from evalpipe._validation import (
+    validate_strict_int as _validate_strict_int,
+)
+from evalpipe._validation import (
+    validate_strict_int_sequence,
+)
+from evalpipe.metrics import (
+    compute_pr_auc,
+    evaluate_top5_hits,
+    jaccard_index,
+)
 from evalpipe.models import ProjectedSite, ProjectionResult
 
 if TYPE_CHECKING:
@@ -119,20 +135,13 @@ def _score_prioritized_cohesive_clusters(
             mean_d = float(dists_to_c.mean())
             seed_key = cluster_seed_keys[cid]
             seed_rank = cluster_seed_ranks[cid]
-            tie_better = (
-                seed_rank < best_seed_rank
-                if use_tie_ranks
-                else seed_key < best_seed_key
-            )
+            tie_better = seed_rank < best_seed_rank if use_tie_ranks else seed_key < best_seed_key
             is_better = (
                 best_cid is None
                 or c_size > best_size
                 or (
                     c_size == best_size
-                    and (
-                        mean_d < best_mean_d - 1e-12
-                        or (abs(mean_d - best_mean_d) <= 1e-12 and tie_better)
-                    )
+                    and (mean_d < best_mean_d - 1e-12 or (abs(mean_d - best_mean_d) <= 1e-12 and tie_better))
                 )
             )
 
@@ -158,6 +167,47 @@ def _score_prioritized_cohesive_clusters(
     return clusters
 
 
+def _safe_mean_1d(arr: np.ndarray) -> float:
+    """Scale-safe 1D float64 mean preserving exact arithmetic on normal scales."""
+    if arr.size == 0:
+        return 0.0
+    scale = float(np.max(np.abs(arr)))
+    if not math.isfinite(scale) or scale == 0.0:
+        return 0.0
+    if 1e-100 <= scale <= 1e100:
+        return float(np.mean(arr))
+    return float(np.mean(arr / scale)) * scale
+
+
+def _reject_bool_values(obj: Any, context: str) -> Any:
+    """Reject ``bool`` / ``np.bool_`` and complex elements inside numeric scalars, arrays, mappings, or nested iterables."""
+    if isinstance(obj, (bool, np.bool_)):
+        raise ValueError(f"{context} must contain real numeric values, not bool (got {obj!r}).")
+    if isinstance(obj, (complex, np.complexfloating)):
+        raise ValueError(f"{context} must contain real numeric values, not complex (got {obj!r}).")
+    if isinstance(obj, np.ndarray):
+        if obj.dtype == np.bool_:
+            raise ValueError(f"{context} must contain real numeric values, not bool array.")
+        if np.iscomplexobj(obj):
+            raise ValueError(f"{context} must contain real numeric values, not complex array.")
+        if obj.dtype == object:
+            for item in obj.flat:
+                _reject_bool_values(item, context)
+        return obj
+    if isinstance(obj, Mapping):
+        for k, v in obj.items():
+            if isinstance(k, (bool, np.bool_)):
+                raise ValueError(f"{context} keys must be integer indices, not bool (got {k!r}).")
+            _reject_bool_values(v, context)
+        return obj
+    if isinstance(obj, Iterable) and not isinstance(obj, (str, bytes, bytearray)):
+        items = list(obj)
+        for item in items:
+            _reject_bool_values(item, context)
+        return obj if isinstance(obj, (list, tuple)) else items
+    return obj
+
+
 def project_raw_scores_to_residues(
     raw: Any,
     mode: Literal["residue", "edge", "pocket"] = "residue",
@@ -175,7 +225,8 @@ def project_raw_scores_to_residues(
         - ``mode="residue"``: 1D array-like of shape ``(N,)`` or ``dict[int, float]``
           (requires ``n_residues`` when passing a dict).
         - ``mode="edge"``: 2D array-like of shape ``(N, N)`` representing edge/bond
-          scores ``M_e``, or a sequence of ``(i, j, score)`` tuples (requires ``n_residues``).
+          scores ``M_e`` (``np.ndarray``, ``list[list]``, or symmetric ``tuple[tuple]``),
+          or a sequence of ``(i, j, score)`` 3-tuples (requires ``n_residues``).
         - ``mode="pocket"``: sequence of ``(member_indices, score)`` tuples or dicts
           with keys ``"indices"``/``"residue_indices"`` and ``"score"`` (requires ``n_residues``).
     mode:
@@ -200,7 +251,10 @@ def project_raw_scores_to_residues(
     np.ndarray
         Finite 1D ``float64`` array of shape ``(N,)``.
     """
+    if n_residues is not None:
+        n_residues = _validate_strict_int(n_residues, "n_residues", min_value=0)
     if mode == "residue":
+        _reject_bool_values(raw, "residue scores")
         if isinstance(raw, Mapping):
             if n_residues is None:
                 raise ValueError("n_residues is required when raw is a mapping in residue mode.")
@@ -212,14 +266,71 @@ def project_raw_scores_to_residues(
         else:
             scores = np.asarray(raw, dtype=np.float64).reshape(-1)
             if n_residues is not None and scores.shape[0] != n_residues:
-                raise ValueError(
-                    f"Residue score length {scores.shape[0]} != n_residues {n_residues}."
-                )
+                raise ValueError(f"Residue score length {scores.shape[0]} != n_residues {n_residues}.")
         scores = _sanitize_finite(scores)
 
     elif mode == "edge":
-        arr = np.asarray(raw, dtype=object)
-        if arr.ndim == 2 and (arr.shape[0] == arr.shape[1] and (n_residues is None or arr.shape[0] == n_residues)):
+        _reject_bool_values(raw, "edge scores")
+
+        def _is_edge_triple_list(obj: Any, n_res: int | None) -> bool:
+            if isinstance(obj, np.ndarray):
+                return False
+            if not isinstance(obj, (list, tuple)) or len(obj) == 0:
+                return False
+            # Clean container semantics:
+            # - np.ndarray is exclusively a dense (N, N) matrix (validated before this helper).
+            # - list[tuple] is always treated as an edge-triple list (never misclassified by
+            #   the 3x3 symmetric-matrix heuristic, and validated strictly in the edge loop).
+            # - tuple[tuple] of shape (3, 3) uses the symmetric-matrix heuristic so 3x3 tuple
+            #   matrices continue to parse as dense matrices.
+            if isinstance(obj, list) and all(isinstance(item, tuple) for item in obj):
+                return True
+            if not all(isinstance(item, tuple) and len(item) == 3 for item in obj):
+                return False
+
+            def _valid_edge_triple(it: tuple[Any, Any, Any]) -> bool:
+                if (
+                    isinstance(it[0], (bool, np.bool_))
+                    or not isinstance(it[0], (int, np.integer))
+                    or isinstance(it[1], (bool, np.bool_))
+                    or not isinstance(it[1], (int, np.integer))
+                    or isinstance(it[2], (bool, np.bool_))
+                    or not isinstance(it[2], (int, float, np.integer, np.floating))
+                ):
+                    return False
+                i0, i1 = int(it[0]), int(it[1])
+                if n_res is not None:
+                    return 0 <= i0 < n_res and 0 <= i1 < n_res
+                return i0 >= 0 and i1 >= 0
+
+            if not all(_valid_edge_triple(it) for it in obj):
+                return False
+
+            if isinstance(obj, tuple) and len(obj) == 3 and (n_res is None or n_res == 3):
+                is_sym = obj[0][1] == obj[1][0] and obj[0][2] == obj[2][0] and obj[1][2] == obj[2][1]
+                if is_sym:
+                    return False
+                return all(int(it[0]) != int(it[1]) for it in obj)
+
+            return True
+
+        if isinstance(raw, np.ndarray):
+            if raw.ndim != 2 or raw.shape[0] != raw.shape[1]:
+                raise ValueError(f"Dense edge matrix ndarray must be 2D square, got shape {raw.shape}.")
+            if n_residues is not None and raw.shape[0] != n_residues:
+                raise ValueError(f"Dense edge matrix shape {raw.shape} does not match n_residues={n_residues}.")
+            use_dense_matrix = True
+        else:
+            is_edge_list = _is_edge_triple_list(raw, n_residues)
+            arr = np.asarray(raw, dtype=object) if not is_edge_list else np.empty(0, dtype=object)
+            use_dense_matrix = bool(
+                not is_edge_list
+                and arr.ndim == 2
+                and arr.shape[0] == arr.shape[1]
+                and (n_residues is None or arr.shape[0] == n_residues)
+            )
+
+        if use_dense_matrix:
             mat = _sanitize_finite(np.asarray(raw, dtype=np.float64))
             n = mat.shape[0]
             np.fill_diagonal(mat, 0.0)
@@ -239,7 +350,20 @@ def project_raw_scores_to_residues(
             mat = np.zeros((n, n), dtype=np.float64)
             adj = np.zeros((n, n), dtype=bool)
             for item in raw:
+                if not isinstance(item, (list, tuple)) or len(item) != 3:
+                    raise ValueError(f"Edge-list entries must be 3-element (i, j, val) sequences, got {item!r}.")
                 i_raw, j_raw, val = item
+                if (
+                    isinstance(i_raw, (bool, np.bool_))
+                    or not isinstance(i_raw, (int, np.integer))
+                    or isinstance(j_raw, (bool, np.bool_))
+                    or not isinstance(j_raw, (int, np.integer))
+                ):
+                    raise ValueError(
+                        f"Edge-list indices (i, j) must be strict non-bool integers, got ({i_raw!r}, {j_raw!r})."
+                    )
+                if isinstance(val, (bool, np.bool_)) or not isinstance(val, (int, float, np.integer, np.floating)):
+                    raise ValueError(f"Edge-list score value must be a non-bool number, got {val!r}.")
                 i, j = int(i_raw), int(j_raw)
                 if i == j or not (0 <= i < n and 0 <= j < n):
                     continue
@@ -249,15 +373,24 @@ def project_raw_scores_to_residues(
                 adj[i, j] = True
                 adj[j, i] = True
             if adjacency is not None:
-                adj = np.asarray(adjacency, dtype=bool).copy()
+                adj = np.asarray(adjacency, dtype=bool)
+                if adj.shape != (n, n):
+                    raise ValueError(f"adjacency shape {adj.shape} != {(n, n)}.")
+                adj = adj.copy()
                 np.fill_diagonal(adj, False)
 
         scores = np.zeros(n, dtype=np.float64)
         degrees = adj.sum(axis=1)
         if edge_agg == "degree_mean":
-            incident_sum = np.where(adj, mat, 0.0).sum(axis=1)
             nz = degrees > 0
-            scores[nz] = incident_sum[nz] / degrees[nz]
+            masked_mat = np.where(adj, mat, 0.0)
+            mat_scale = float(np.max(np.abs(masked_mat))) if masked_mat.size > 0 else 0.0
+            if mat_scale > 0.0 and not (1e-100 <= mat_scale <= 1e100):
+                incident_sum_s = (masked_mat / mat_scale).sum(axis=1)
+                scores[nz] = (incident_sum_s[nz] / degrees[nz]) * mat_scale
+            else:
+                incident_sum = masked_mat.sum(axis=1)
+                scores[nz] = incident_sum[nz] / degrees[nz]
         elif edge_agg == "max":
             for i in range(n):
                 if degrees[i] > 0:
@@ -274,13 +407,19 @@ def project_raw_scores_to_residues(
         for pocket in raw:
             if isinstance(pocket, Mapping):
                 indices = pocket.get("indices", pocket.get("residue_indices", ()))
-                p_score = float(pocket.get("score", 0.0))
+                p_score_raw = pocket.get("score", 0.0)
             else:
                 indices, p_score_raw = pocket
-                p_score = float(p_score_raw)
+            if isinstance(p_score_raw, (bool, np.bool_, complex, np.complexfloating)):
+                raise ValueError(
+                    f"Pocket score must be real numeric, not {type(p_score_raw).__name__} (got {p_score_raw!r})."
+                )
+            p_score = float(p_score_raw)
             if not math.isfinite(p_score):
                 p_score = 0.0
             for idx in indices:
+                if isinstance(idx, (bool, np.bool_, complex, np.complexfloating)):
+                    raise ValueError(f"Pocket residue index must be int, not {type(idx).__name__} (got {idx!r}).")
                 i = int(idx)
                 if 0 <= i < n:
                     if not assigned[i]:
@@ -301,7 +440,16 @@ def project_raw_scores_to_residues(
         s_min = float(scores.min())
         s_max = float(scores.max())
         if s_max > s_min:
-            return (scores - s_min) / (s_max - s_min)
+            s_mag = max(abs(s_min), abs(s_max))
+            if 1e-100 <= s_mag <= 1e100:
+                return (scores - s_min) / (s_max - s_min)
+            scores_s = scores / s_mag
+            s_min_s = s_min / s_mag
+            s_max_s = s_max / s_mag
+            denom_s = s_max_s - s_min_s
+            if denom_s > 0.0 and math.isfinite(denom_s):
+                return (scores_s - s_min_s) / denom_s
+            return np.zeros_like(scores)
         return np.zeros_like(scores)
     if normalize == "rank":
         if scores.size == 1:
@@ -326,18 +474,23 @@ def compute_ortho_exclusion_mask(
     strictly around ``ortho_partner_coords`` (ligand/DNA heavy atoms) only when both
     ``ortho_partner_coords`` and ``ortho_buffer_A > 0`` are supplied.
     """
-    ca = np.asarray(ca_coords, dtype=np.float64).reshape(-1, 3)
+    ca = _as_real_float_array(ca_coords, "ca_coords", reject_bool=True).reshape(-1, 3)
+    if not np.all(np.isfinite(ca)):
+        raise ValueError("ca_coords must contain only finite values.")
+    ortho_buffer_A = _validate_finite_real(ortho_buffer_A, "ortho_buffer_A", min_value=0.0)
     mask = np.zeros(n, dtype=bool)
     for idx in ortho_indices:
         ii = int(idx)
         if 0 <= ii < n:
             mask[ii] = True
 
-    if ortho_partner_coords is None or ortho_buffer_A <= 0.0:
-        return mask
+    partner_arr: np.ndarray | None = None
+    if ortho_partner_coords is not None:
+        partner_arr = _as_real_float_array(ortho_partner_coords, "ortho_partner_coords", reject_bool=True)
+        if partner_arr.size > 0 and not np.all(np.isfinite(partner_arr)):
+            raise ValueError("ortho_partner_coords must contain only finite values.")
 
-    partner_arr = np.asarray(ortho_partner_coords, dtype=np.float64)
-    if partner_arr.size == 0:
+    if partner_arr is None or partner_arr.size == 0 or ortho_buffer_A <= 0.0:
         return mask
 
     tree = cKDTree(partner_arr.reshape(-1, 3))
@@ -345,9 +498,7 @@ def compute_ortho_exclusion_mask(
         if mask[i]:
             continue
         if heavy_atoms_by_idx is not None and i < len(heavy_atoms_by_idx) and heavy_atoms_by_idx[i]:
-            res_atoms = np.vstack(
-                [np.asarray(a[2], dtype=np.float64).reshape(1, 3) for a in heavy_atoms_by_idx[i]]
-            )
+            res_atoms = np.vstack([np.asarray(a[2], dtype=np.float64).reshape(1, 3) for a in heavy_atoms_by_idx[i]])
         else:
             res_atoms = ca[i : i + 1]
         dists, _ = tree.query(res_atoms, k=1)
@@ -366,9 +517,9 @@ def build_surface_and_distal_mask(
     ortho_buffer_A: float = 0.0,
     rsasa_min: float = 0.05,
     burial_pct: float = 90.0,
-    exclude_indices: Sequence[int] | set[int] = (),
+    exclude_indices: Sequence[int] | set[int] | None = (),
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Step P2: Build orthosteric-excluded distal mask and burial-safe surface mask (Protocol v3.4).
+    """Step P2: Build orthosteric-excluded distal mask and burial-safe surface mask (Protocol v3.5).
 
     Masks out all ``ortho_indices`` directly (and any optional ``exclude_indices``,
     such as ``known_secondary_allosteric_residues``). Because manifest
@@ -385,14 +536,21 @@ def build_surface_and_distal_mask(
     tuple[np.ndarray, np.ndarray, np.ndarray]
         ``(distal_mask, surface_mask, eligible_mask)`` as boolean arrays of shape ``(N,)``.
     """
-    ca = np.asarray(ca_coords, dtype=np.float64).reshape(-1, 3)
+    ca = _as_real_float_array(ca_coords, "ca_coords", reject_bool=True).reshape(-1, 3)
+    if not np.all(np.isfinite(ca)):
+        raise ValueError("ca_coords must contain only finite values.")
+    ortho_buffer_A = _validate_finite_real(ortho_buffer_A, "ortho_buffer_A", min_value=0.0)
+    rsasa_min = _validate_finite_real(rsasa_min, "rsasa_min", min_value=0.0, max_value=1.0)
+    burial_pct = _validate_finite_real(burial_pct, "burial_pct", min_value=0.0, max_value=100.0)
     n = ca.shape[0]
     if n == 0:
         empty = np.zeros(0, dtype=bool)
         return empty, empty.copy(), empty.copy()
 
-    rsasa_arr = _sanitize_finite(np.asarray(rsasa, dtype=np.float64)).reshape(n)
-    neigh_arr = _sanitize_finite(np.asarray(ca_neighbors_10a, dtype=np.float64)).reshape(n)
+    rsasa_arr = _sanitize_finite(_as_real_float_array(rsasa, "rsasa", reject_bool=True)).reshape(n)
+    neigh_arr = _sanitize_finite(_as_real_float_array(ca_neighbors_10a, "ca_neighbors_10a", reject_bool=True)).reshape(
+        n
+    )
 
     is_ortho_or_buffer = compute_ortho_exclusion_mask(
         n=n,
@@ -404,7 +562,7 @@ def build_surface_and_distal_mask(
     )
 
     is_excluded = np.zeros(n, dtype=bool)
-    for idx in exclude_indices:
+    for idx in exclude_indices or ():
         ii = int(idx)
         if 0 <= ii < n:
             is_excluded[ii] = True
@@ -417,7 +575,7 @@ def build_surface_and_distal_mask(
 
 
 def compute_k_cand(n_surf: int) -> int:
-    """Step P3a: Adaptive surface-area-scaled candidate pool size (Protocol v3.4).
+    """Step P3a: Adaptive surface-area-scaled candidate pool size (Protocol v3.5).
 
     For ``n_surf < 15``, returns ``n_surf``. Otherwise:
     :math:`k_{\\text{cand}}(N_{\\text{surf}}) = \\min(N_{\\text{surf}}, \\min(\\max(15, \\lfloor 0.40 N_{\\text{surf}} \\rfloor), \\max(60, \\lceil 1.3 \\cdot N_{\\text{surf}}^{2/3} \\rceil)))`.
@@ -425,6 +583,7 @@ def compute_k_cand(n_surf: int) -> int:
     (5 x 12-residue pockets) without truncating Pocket #5, while converging identically
     to ``ceil(1.3 * N_surf^{2/3})`` on medium and large proteins (``N_surf >= 315``).
     """
+    n_surf = _validate_strict_int(n_surf, "n_surf", min_value=0)
     if n_surf <= 0:
         return 0
     if n_surf < 15:
@@ -446,7 +605,13 @@ def detect_elongated_coiled_coil(
     axis standard deviation (singular values of centered Cα coordinates) exceeds
     ``aspect_ratio_threshold`` (default 3.0).
     """
-    ca = np.asarray(ca_coords, dtype=np.float64).reshape(-1, 3)
+    aspect_ratio_threshold = _validate_finite_real(
+        aspect_ratio_threshold, "aspect_ratio_threshold", min_value=0.0, strict_low=True
+    )
+    max_n = _validate_strict_int(max_n, "max_n", min_value=0)
+    ca = _as_real_float_array(ca_coords, "ca_coords", reject_bool=True).reshape(-1, 3)
+    if not np.all(np.isfinite(ca)):
+        raise ValueError("ca_coords must contain only finite values.")
     n = ca.shape[0]
     if n < 3 or n > max_n:
         return False
@@ -469,7 +634,10 @@ def compute_geodesic_distance_matrix(
     weighted by Euclidean Cα distance. Disconnected pairs fall back to Euclidean
     Cα distance so every entry is finite.
     """
-    ca = np.asarray(ca_coords, dtype=np.float64).reshape(-1, 3)
+    contact_cutoff_A = _validate_finite_real(contact_cutoff_A, "contact_cutoff_A", min_value=0.0)
+    ca = _as_real_float_array(ca_coords, "ca_coords", reject_bool=True).reshape(-1, 3)
+    if not np.all(np.isfinite(ca)):
+        raise ValueError("ca_coords must contain only finite values.")
     n = ca.shape[0]
     if n == 0:
         return np.zeros((0, 0), dtype=np.float64)
@@ -484,6 +652,83 @@ def compute_geodesic_distance_matrix(
     geo = 0.5 * (geo + geo.T)
     np.fill_diagonal(geo, 0.0)
     return geo
+
+
+def _order_tied_block_per_chain_medoid(
+    block_indices: Sequence[int],
+    ca_coords: np.ndarray,
+    residue_keys: Sequence[str],
+    *,
+    component_cutoff_A: float = 15.0,
+) -> list[int]:
+    """Order exact score ties by per-chain, per-15A-connected-component geometric medoid + chain interleaving.
+
+    Eliminates both arbitrary residue-numbering lexicographical flips on coarse-grained
+    (K <= 16) block-tied quantum scores AND homo-oligomer global symmetry-axis equidistance
+    ties, while producing 0.0 drift on untied continuous solvers.
+    """
+    if len(block_indices) <= 1:
+        return [int(i) for i in block_indices]
+
+    by_chain: dict[str, list[int]] = {}
+    for idx_r in block_indices:
+        g_idx = int(idx_r)
+        rk = str(residue_keys[g_idx])
+        ch = rk.split(":", 1)[0] if ":" in rk else ""
+        by_chain.setdefault(ch, []).append(g_idx)
+
+    prot_centroid = ca_coords.mean(axis=0) if ca_coords.shape[0] > 0 else np.zeros(3, dtype=np.float64)
+    per_chain_ordered: dict[str, list[int]] = {}
+    for ch, ch_idx in by_chain.items():
+        if len(ch_idx) == 1:
+            per_chain_ordered[ch] = list(ch_idx)
+            continue
+        sub = np.asarray(ch_idx, dtype=np.int64)
+        sub_ca = ca_coords[sub]
+        sub_d = cdist(sub_ca, sub_ca)
+        adj = (sub_d > 0.0) & (sub_d <= float(component_cutoff_A))
+        n_comp, labels = connected_components(csr_matrix(adj), directed=False)
+        comp_lists: list[tuple[int, float, str, list[int]]] = []
+        for c_id in range(n_comp):
+            c_local = np.flatnonzero(labels == c_id)
+            c_global = sub[c_local]
+            c_ca = sub_ca[c_local]
+            c_cent = c_ca.mean(axis=0)
+            d_to_c = np.linalg.norm(c_ca - c_cent, axis=1)
+            c_dmat = sub_d[np.ix_(c_local, c_local)]
+            mean_intra = c_dmat.mean(axis=1)
+            ordered_c = [
+                int(c_global[u])
+                for u in sorted(
+                    range(c_global.size),
+                    key=lambda u: (
+                        round(float(d_to_c[u]), 6),
+                        round(float(mean_intra[u]), 6),
+                        str(residue_keys[int(c_global[u])]),
+                    ),
+                )
+            ]
+            comp_dist_prot = float(np.linalg.norm(c_cent - prot_centroid))
+            lead_key = str(residue_keys[ordered_c[0]])
+            comp_lists.append((-len(ordered_c), round(comp_dist_prot, 6), lead_key, ordered_c))
+        comp_lists.sort(key=lambda x: (x[0], x[1], x[2]))
+        flat_ch: list[int] = []
+        for _, _, _, cl in comp_lists:
+            flat_ch.extend(cl)
+        per_chain_ordered[ch] = flat_ch
+
+    if len(per_chain_ordered) == 1:
+        only_ch = next(iter(per_chain_ordered))
+        return per_chain_ordered[only_ch]
+
+    chain_names = sorted(per_chain_ordered.keys())
+    max_len = max(len(per_chain_ordered[c]) for c in chain_names)
+    interleaved: list[int] = []
+    for r_pos in range(max_len):
+        for ch in chain_names:
+            if r_pos < len(per_chain_ordered[ch]):
+                interleaved.append(per_chain_ordered[ch][r_pos])
+    return interleaved
 
 
 def project_to_top5_sites(
@@ -508,7 +753,7 @@ def project_to_top5_sites(
     top_k_sites: int = 5,
     top_m_score_mean: int = 5,
 ) -> ProjectionResult:
-    """Steps P2 + P3: Size-Invariant Percolation-Proof Projection to Top-5 Sites (Protocol v3.4).
+    """Steps P2 + P3: Size-Invariant Percolation-Proof Projection to Top-5 Sites (Protocol v3.5).
 
     Canonical universal projection settings:
     - Explicit runtime ``ortho_buffer_A = 0.0`` (orthosteric residues are curated at 4.5 Å
@@ -559,17 +804,30 @@ def project_to_top5_sites(
         Number of highest-scoring member residues averaged for size-normalized
         cluster ranking (default ``5``).
     """
-    ca = np.asarray(ca_coords, dtype=np.float64).reshape(-1, 3)
+    ortho_buffer_A = _validate_finite_real(ortho_buffer_A, "ortho_buffer_A", min_value=0.0)
+    rsasa_min = _validate_finite_real(rsasa_min, "rsasa_min", min_value=0.0, max_value=1.0)
+    burial_pct = _validate_finite_real(burial_pct, "burial_pct", min_value=0.0, max_value=100.0)
+    geodesic_cutoff_A = _validate_finite_real(geodesic_cutoff_A, "geodesic_cutoff_A", min_value=0.0, strict_low=True)
+    max_diameter_A = _validate_finite_real(max_diameter_A, "max_diameter_A", min_value=0.0, strict_low=True)
+    min_cluster_size = _validate_strict_int(min_cluster_size, "min_cluster_size", min_value=1)
+    min_centroid_sep_A = _validate_finite_real(min_centroid_sep_A, "min_centroid_sep_A", min_value=0.0)
+    top_k_sites = _validate_strict_int(top_k_sites, "top_k_sites", min_value=1)
+    top_m_score_mean = _validate_strict_int(top_m_score_mean, "top_m_score_mean", min_value=1)
+
+    ca_checked = _reject_bool_values(ca_coords, "project_to_top5_sites(ca_coords)")
+    ca = np.asarray(ca_checked, dtype=np.float64).reshape(-1, 3)
     n = len(residue_keys)
     if ca.shape[0] != n:
         raise ValueError(f"ca_coords length {ca.shape[0]} != residue_keys length {n}.")
 
-    score_arr = _sanitize_finite(np.asarray(scores, dtype=np.float64).reshape(n))
+    scores_checked = _reject_bool_values(scores, "project_to_top5_sites(scores)")
+    score_arr = _sanitize_finite(np.asarray(scores_checked, dtype=np.float64).reshape(n))
 
     if rsasa is None:
         rsasa_arr = np.ones(n, dtype=np.float64)
     else:
-        rsasa_arr = _sanitize_finite(np.asarray(rsasa, dtype=np.float64).reshape(n))
+        rsasa_checked = _reject_bool_values(rsasa, "project_to_top5_sites(rsasa)")
+        rsasa_arr = _sanitize_finite(np.asarray(rsasa_checked, dtype=np.float64).reshape(n))
 
     if ca_neighbors_10a is None:
         if n > 0:
@@ -578,7 +836,8 @@ def project_to_top5_sites(
         else:
             neigh_arr = np.zeros(0, dtype=np.float64)
     else:
-        neigh_arr = _sanitize_finite(np.asarray(ca_neighbors_10a, dtype=np.float64).reshape(n))
+        neigh_checked = _reject_bool_values(ca_neighbors_10a, "project_to_top5_sites(ca_neighbors_10a)")
+        neigh_arr = _sanitize_finite(np.asarray(neigh_checked, dtype=np.float64).reshape(n))
 
     distal_mask, surface_mask, eligible_mask = build_surface_and_distal_mask(
         ca_coords=ca,
@@ -598,59 +857,73 @@ def project_to_top5_sites(
     n_surf = int(eligible_idx.size)
     elig_scores = score_arr[eligible_idx] if n_surf > 0 else np.zeros(0, dtype=np.float64)
 
-    # Uniform floor exclusion without a 50% sparsity cliff: never admit constant-floor
-    # background residues into k_cand, while computing Hazen midpoint probit uniformly
-    # over all n_surf eligible residues below so 49% vs 51% floor background creates
-    # zero discontinuity.
-    s_min_elig = float(np.min(elig_scores)) if n_surf > 0 else 0.0
-    above_floor_mask = elig_scores > s_min_elig + 1e-12 if n_surf > 0 else np.zeros(0, dtype=bool)
+    # Uniform scale-invariant floor exclusion without a 50% sparsity cliff: never admit
+    # constant-floor background residues into k_cand, while computing Hazen midpoint probit
+    # uniformly over all n_surf eligible residues using quantized tie blocks so sub-tolerance
+    # jitter never overrides geometric medoid tie-breaking and positive rescaling is exact.
+    if n_surf > 0:
+        s_min_elig = float(np.min(elig_scores))
+        s_max_elig = float(np.max(elig_scores))
+        s_mag = max(abs(s_min_elig), abs(s_max_elig))
+        if s_mag > 0.0 and math.isfinite(s_mag):
+            elig_s = elig_scores / s_mag
+            s_min_s = s_min_elig / s_mag
+            s_max_s = s_max_elig / s_mag
+            s_ptp_s = s_max_s - s_min_s
+            is_constant_elig = (s_ptp_s <= 0.0) or (s_ptp_s <= 1e-14)
+            tie_tol_s = 0.0 if is_constant_elig else max(1e-12 * s_ptp_s, 1e-14)
+            above_floor_mask = np.zeros(n_surf, dtype=bool) if is_constant_elig else (elig_s > s_min_s + tie_tol_s)
+        else:
+            is_constant_elig = True
+            tie_tol_s = 0.0
+            above_floor_mask = np.zeros(n_surf, dtype=bool)
+    else:
+        s_mag = 0.0
+        is_constant_elig = True
+        tie_tol_s = 0.0
+        above_floor_mask = np.zeros(0, dtype=bool)
     n_above_floor = int(np.sum(above_floor_mask))
     base_k_cand = compute_k_cand(n_surf)
     k_cand = min(base_k_cand, n_above_floor)
 
-    used_geodesic = (
-        bool(use_geodesic)
-        if use_geodesic is not None
-        else detect_elongated_coiled_coil(ca)
-    )
+    used_geodesic = bool(use_geodesic) if use_geodesic is not None else detect_elongated_coiled_coil(ca)
 
     sites: list[ProjectedSite] = []
     if k_cand >= min_cluster_size:
-        # Chain-interleaved canonical tie-breaking eliminates Chain-A lexicographical
-        # dominance on symmetric homodimers while preserving strict permutation invariance.
-        # Within each exact score tie, residues are ordered round-robin across chains by
-        # (rank_within_chain, chain, key).
+        # Per-chain, per-15A-connected-component geometric medoid tie-breaking with
+        # round-robin chain interleaving eliminates numbering-reversal bias on coarse
+        # block-tied solvers and chain-A dominance on symmetric homo-oligomers.
         elig_canon = sorted(
             (int(i) for i in eligible_idx),
             key=lambda i: (-float(score_arr[i]), str(residue_keys[i])),
         )
         elig_sorted: list[int] = []
+        block_id_by_gidx: dict[int, int] = {}
+        block_avg_rank_by_gidx: dict[int, float] = {}
         pos_cursor = 0
+        block_counter = 0
         while pos_cursor < len(elig_canon):
-            tie_score = float(score_arr[elig_canon[pos_cursor]])
+            tie_score_s = float(score_arr[elig_canon[pos_cursor]]) / s_mag
             end_cursor = pos_cursor + 1
             while (
                 end_cursor < len(elig_canon)
-                and abs(float(score_arr[elig_canon[end_cursor]]) - tie_score) <= 1e-12
+                and abs((float(score_arr[elig_canon[end_cursor]]) / s_mag) - tie_score_s) <= tie_tol_s
             ):
                 end_cursor += 1
             block = elig_canon[pos_cursor:end_cursor]
             if len(block) > 1:
-                by_chain: dict[str, list[int]] = {}
-                for idx_r in block:
-                    rk = str(residue_keys[idx_r])
-                    ch = rk.split(":", 1)[0] if ":" in rk else ""
-                    by_chain.setdefault(ch, []).append(idx_r)
-                if len(by_chain) > 1:
-                    chain_names = sorted(by_chain.keys())
-                    max_len = max(len(by_chain[c]) for c in chain_names)
-                    interleaved: list[int] = []
-                    for r_pos in range(max_len):
-                        for ch in chain_names:
-                            if r_pos < len(by_chain[ch]):
-                                interleaved.append(by_chain[ch][r_pos])
-                    block = interleaved
+                block = _order_tied_block_per_chain_medoid(
+                    block,
+                    ca,
+                    residue_keys,
+                    component_cutoff_A=15.0,
+                )
+            avg_rank = float(n_surf) - 0.5 * float(pos_cursor + end_cursor - 1)
+            for g_idx in block:
+                block_id_by_gidx[g_idx] = block_counter
+                block_avg_rank_by_gidx[g_idx] = avg_rank
             elig_sorted.extend(block)
+            block_counter += 1
             pos_cursor = end_cursor
 
         # Tightened boundary tie-block expansion capped at base_k_cand + n_chains prevents
@@ -660,9 +933,7 @@ def project_to_top5_sites(
             1,
             len(
                 {
-                    str(residue_keys[int(i)]).split(":", 1)[0]
-                    if ":" in str(residue_keys[int(i)])
-                    else ""
+                    str(residue_keys[int(i)]).split(":", 1)[0] if ":" in str(residue_keys[int(i)]) else ""
                     for i in eligible_idx
                 }
             ),
@@ -670,11 +941,8 @@ def project_to_top5_sites(
         eff_k = k_cand
         max_tie_k = min(n_above_floor, base_k_cand + n_chains)
         if eff_k < max_tie_k:
-            boundary_score = float(score_arr[elig_sorted[eff_k - 1]])
-            while (
-                eff_k < max_tie_k
-                and abs(float(score_arr[elig_sorted[eff_k]]) - boundary_score) <= 1e-12
-            ):
+            boundary_block = block_id_by_gidx[elig_sorted[eff_k - 1]]
+            while eff_k < max_tie_k and block_id_by_gidx[elig_sorted[eff_k]] == boundary_block:
                 eff_k += 1
         k_cand = eff_k
         cand_idx = np.asarray(elig_sorted[:k_cand], dtype=np.int64)
@@ -691,20 +959,21 @@ def project_to_top5_sites(
         np.fill_diagonal(cand_dmat, 0.0)
 
         # Hazen midpoint probit normal-scores Phi^{-1}((rank - 0.5) / N_surf) computed
-        # uniformly over all n_surf eligible residues guarantee exact invariance to
-        # strictly monotone score transforms without a 50% sparsity cliff, while locking
-        # score_cohesion_sigma = 1.4.
+        # from tie-block average ranks guarantee exact invariance to strictly monotone
+        # score transforms AND immunity to sub-tolerance floating-point jitter inside ties.
         z_full = np.full(n, -10.0, dtype=np.float64)
         scale_global_idx = eligible_idx
-        scale_scores = score_arr[scale_global_idx]
-        if scale_scores.size > 0:
-            if float(np.ptp(scale_scores)) <= 1e-12:
-                z_scale = np.zeros(scale_scores.size, dtype=np.float64)
+        if scale_global_idx.size > 0:
+            if is_constant_elig:
+                z_scale = np.zeros(scale_global_idx.size, dtype=np.float64)
                 sigma_surf = 0.0
             else:
-                ranks = rankdata(scale_scores, method="average")
+                ranks = np.asarray(
+                    [block_avg_rank_by_gidx[int(g_idx)] for g_idx in scale_global_idx],
+                    dtype=np.float64,
+                )
                 u_prob = np.clip(
-                    (ranks - 0.5) / float(scale_scores.size),
+                    (ranks - 0.5) / float(scale_global_idx.size),
                     1e-6,
                     1.0 - 1e-6,
                 )
@@ -744,8 +1013,11 @@ def project_to_top5_sites(
 
             top_z = [float(z_full[m]) for m in sorted_members[:top_m_score_mean]]
             rank_score = float(np.mean(top_z))
-            top_scores = [float(score_arr[m]) for m in sorted_members[:top_m_score_mean]]
-            cluster_score = float(np.mean(top_scores))
+            top_scores = np.asarray(
+                [float(score_arr[m]) for m in sorted_members[:top_m_score_mean]],
+                dtype=np.float64,
+            )
+            cluster_score = _safe_mean_1d(top_scores)
             centroid = ca[sorted_members].mean(axis=0)
             sub_dmat = cand_dmat[np.ix_(local_members, local_members)]
             max_diam = float(sub_dmat.max()) if sub_dmat.size > 0 else 0.0
@@ -768,10 +1040,7 @@ def project_to_top5_sites(
         for _rank_score, cluster_score, n_mem, _lead_rank, centroid, max_diam, sorted_members in raw_clusters:
             if len(sites) >= top_k_sites:
                 break
-            if any(
-                float(np.linalg.norm(centroid - prev)) < min_centroid_sep_A
-                for prev in selected_centroids
-            ):
+            if any(float(np.linalg.norm(centroid - prev)) < min_centroid_sep_A for prev in selected_centroids):
                 continue
             selected_centroids.append(centroid)
             sites.append(
@@ -808,12 +1077,8 @@ def project_cleaned_structure(
     **kwargs: Any,
 ) -> ProjectionResult:
     """Convenience wrapper accepting a ``CleanedStructure`` and canonical orthosteric/excluded keys."""
-    ortho_indices = [
-        structure.key_to_idx[k] for k in ortho_keys if k in structure.key_to_idx
-    ]
-    exclude_indices = [
-        structure.key_to_idx[k] for k in exclude_keys if k in structure.key_to_idx
-    ]
+    ortho_indices = [structure.key_to_idx[k] for k in ortho_keys if k in structure.key_to_idx]
+    exclude_indices = [structure.key_to_idx[k] for k in exclude_keys if k in structure.key_to_idx]
     residue_keys = [r.key for r in structure.residues]
     return project_to_top5_sites(
         scores=scores,
@@ -905,11 +1170,15 @@ def project_symmetry_collapsed_top5_sites(
     top_k_sites: int = 5,
     **kwargs: Any,
 ) -> list[ProjectedSite]:
-    """Emit Top-5 distinct projected pockets after collapsing homo-oligomer symmetry duplicates (Protocol v3.4).
+    """Emit Top-5 distinct projected pockets after collapsing homo-oligomer symmetry duplicates (Protocol v3.5).
 
     Prevents exact SE(3)-invariant symmetric solvers from exhausting Top-5 slots with
     identical copies of Pocket #1 across equivalent chains of a homo-oligomer.
     """
+    symmetry_overlap_ji = _validate_finite_real(
+        symmetry_overlap_ji, "symmetry_overlap_ji", min_value=0.0, max_value=1.0
+    )
+    top_k_sites = _validate_strict_int(top_k_sites, "top_k_sites", min_value=1)
     n_chains = max(1, len(getattr(structure, "chains", [])) or 1)
     expanded_k = max(int(top_k_sites) * n_chains * 2, 30)
     proj_full = project_cleaned_structure(
@@ -946,25 +1215,33 @@ def extract_native_discrete_pocket_sites(
     max_distinct_levels: int = 50,
     min_pocket_size: int = 3,
     component_cutoff_A: float = 15.0,
+    max_components_per_level: int = 1,
     top_k_sites: int = 5,
 ) -> list[ProjectedSite] | None:
-    """Extract Top-5 native discrete pocket level sets for sparse pocket-output solvers (Protocol v3.4).
+    """Extract Top-5 native discrete pocket level sets for sparse/coarse pocket-output solvers (Protocol v3.5).
 
     Returns ``None`` for continuous dense solvers (``> max_distinct_levels`` distinct
     above-floor score tiers, default ``50``) or degenerate all-floor score vectors.
-    For discrete-pocket solvers (``1 <= n_levels <= max_distinct_levels``), evaluates
-    each exact score tier directly without ``k_cand`` truncation, cross-level fusion,
-    or the ``24.0 Å`` diameter cap (splitting only spatially disjoint ``> 15.0 Å``
-    connected components within a shared score tier).
+    Intersects with ``surface_mask`` (excluding buried interior bloat), splits spatially
+    disjoint ``> component_cutoff_A`` (15 Å) components with per-component medoid
+    chain-interleaved ordering, and enforces ``max_components_per_level`` (default ``1``)
+    so Block #1 cannot monopolize all Top-5 slots.
     """
+    ortho_buffer_A = _validate_finite_real(ortho_buffer_A, "ortho_buffer_A", min_value=0.0)
+    max_distinct_levels = _validate_strict_int(max_distinct_levels, "max_distinct_levels", min_value=1)
+    min_pocket_size = _validate_strict_int(min_pocket_size, "min_pocket_size", min_value=1)
+    component_cutoff_A = _validate_finite_real(component_cutoff_A, "component_cutoff_A", min_value=0.0, strict_low=True)
+    max_components_per_level = _validate_strict_int(max_components_per_level, "max_components_per_level", min_value=1)
+    top_k_sites = _validate_strict_int(top_k_sites, "top_k_sites", min_value=1)
     n = len(structure.residues)
     if n == 0:
         return None
-    score_arr = _sanitize_finite(np.asarray(scores, dtype=np.float64).reshape(n))
+    scores_checked = _reject_bool_values(scores, "extract_native_discrete_pocket_sites(scores)")
+    score_arr = _sanitize_finite(np.asarray(scores_checked, dtype=np.float64).reshape(n))
     ortho_indices = [structure.key_to_idx[k] for k in ortho_keys if k in structure.key_to_idx]
     exclude_indices = [structure.key_to_idx[k] for k in exclude_keys if k in structure.key_to_idx]
 
-    distal_mask, _, _ = build_surface_and_distal_mask(
+    _, _, eligible_mask = build_surface_and_distal_mask(
         ca_coords=structure.ca_coords,
         heavy_atoms_by_idx=structure.heavy_atoms_by_idx,
         rsasa=structure.rsasa_array,
@@ -974,24 +1251,37 @@ def extract_native_discrete_pocket_sites(
         ortho_buffer_A=ortho_buffer_A,
         exclude_indices=exclude_indices,
     )
-    distal_idx = np.flatnonzero(distal_mask)
-    if distal_idx.size == 0:
+    elig_idx = np.flatnonzero(eligible_mask)
+    if elig_idx.size == 0:
         return None
-    distal_scores = score_arr[distal_idx]
-    s_min = float(np.min(distal_scores))
-    above_idx = distal_idx[distal_scores > s_min + 1e-12]
+    elig_scores = score_arr[elig_idx]
+    s_min = float(np.min(elig_scores))
+    s_max = float(np.max(elig_scores))
+    s_mag = max(abs(s_min), abs(s_max))
+    if not math.isfinite(s_mag) or s_mag <= 0.0:
+        return None
+    elig_s = elig_scores / s_mag
+    s_min_s = s_min / s_mag
+    s_max_s = s_max / s_mag
+    s_ptp_s = s_max_s - s_min_s
+    if s_ptp_s <= 0.0 or s_ptp_s <= 1e-14:
+        return None
+    floor_tol_s = max(1e-12 * s_ptp_s, 1e-14)
+    above_idx = elig_idx[elig_s > s_min_s + floor_tol_s]
     if above_idx.size == 0:
         return None
 
-    # Group above-floor distal residues into distinct score levels (1e-9 clustering tol).
+    residue_keys = [str(r.key) for r in structure.residues]
+    # Group above-floor eligible surface residues into distinct score levels (scale-relative tol).
     order = sorted(
         (int(i) for i in above_idx),
-        key=lambda i: (-float(score_arr[i]), str(structure.residues[i].key)),
+        key=lambda i: (-float(score_arr[i]), residue_keys[i]),
     )
+    level_tol_s = max(1e-9 * s_ptp_s, 1e-14)
     levels: list[tuple[float, list[int]]] = []
     for idx_r in order:
         val = float(score_arr[idx_r])
-        if not levels or abs(val - levels[-1][0]) > 1e-9 * max(1.0, abs(levels[-1][0])):
+        if not levels or abs((val / s_mag) - (levels[-1][0] / s_mag)) > level_tol_s:
             levels.append((val, [idx_r]))
             if len(levels) > int(max_distinct_levels):
                 return None
@@ -1000,42 +1290,129 @@ def extract_native_discrete_pocket_sites(
 
     ca = np.asarray(structure.ca_coords, dtype=np.float64)
     dmat = np.asarray(structure.ca_dmat, dtype=np.float64)
-    raw_pockets: list[tuple[float, int, str, list[int]]] = []
+    prot_centroid = ca.mean(axis=0) if ca.shape[0] > 0 else np.zeros(3, dtype=np.float64)
+    cap_per_level = max(1, int(max_components_per_level))
+    sites: list[ProjectedSite] = []
+
     for level_score, member_indices in levels:
+        if len(sites) >= int(top_k_sites):
+            break
         if len(member_indices) < int(min_pocket_size):
             continue
         sub_idx = np.asarray(member_indices, dtype=np.int64)
         sub_d = dmat[np.ix_(sub_idx, sub_idx)]
         adj = (sub_d > 0.0) & (sub_d <= float(component_cutoff_A))
         n_comp, labels = connected_components(csr_matrix(adj), directed=False)
+        level_comps: list[tuple[int, float, str, list[int]]] = []
         for comp_id in range(n_comp):
             comp_local = np.flatnonzero(labels == comp_id)
             if comp_local.size < int(min_pocket_size):
                 continue
-            comp_global = sorted(
-                (int(sub_idx[u]) for u in comp_local),
-                key=lambda i: str(structure.residues[i].key),
+            raw_comp = [int(sub_idx[u]) for u in comp_local]
+            comp_global = _order_tied_block_per_chain_medoid(
+                raw_comp,
+                ca,
+                residue_keys,
+                component_cutoff_A=component_cutoff_A,
             )
-            lead_key = str(structure.residues[comp_global[0]].key)
-            raw_pockets.append((float(level_score), len(comp_global), lead_key, comp_global))
+            cent = ca[comp_global].mean(axis=0)
+            dist_prot = float(np.linalg.norm(cent - prot_centroid))
+            lead_key = residue_keys[comp_global[0]]
+            level_comps.append((-len(comp_global), round(dist_prot, 6), lead_key, comp_global))
 
-    raw_pockets.sort(key=lambda item: (-item[0], -item[1], item[2]))
-    sites: list[ProjectedSite] = []
-    for level_score, n_mem, _lead_key, comp_global in raw_pockets[: int(top_k_sites)]:
-        centroid = ca[comp_global].mean(axis=0)
-        sub_d = dmat[np.ix_(comp_global, comp_global)]
-        max_diam = float(sub_d.max()) if sub_d.size > 0 else 0.0
-        sites.append(
-            ProjectedSite(
-                rank=len(sites) + 1,
-                score=level_score,
-                centroid_xyz=(float(centroid[0]), float(centroid[1]), float(centroid[2])),
-                residue_keys=[str(structure.residues[i].key) for i in comp_global],
-                n_residues=n_mem,
-                max_diameter_A=max_diam,
+        level_comps.sort(key=lambda item: (item[0], item[1], item[2]))
+        for _, _, _, comp_global in level_comps[:cap_per_level]:
+            if len(sites) >= int(top_k_sites):
+                break
+            centroid = ca[comp_global].mean(axis=0)
+            sd = dmat[np.ix_(comp_global, comp_global)]
+            max_diam = float(sd.max()) if sd.size > 0 else 0.0
+            sites.append(
+                ProjectedSite(
+                    rank=len(sites) + 1,
+                    score=float(level_score),
+                    centroid_xyz=(float(centroid[0]), float(centroid[1]), float(centroid[2])),
+                    residue_keys=[residue_keys[i] for i in comp_global],
+                    n_residues=len(comp_global),
+                    max_diameter_A=max_diam,
+                )
             )
-        )
     return sites
+
+
+def compute_coarse_block_diagnostics(
+    structure: CleanedStructure,
+    scores: np.ndarray | Sequence[float],
+    block_assignments: Sequence[int],
+    allo_keys: Sequence[str] | set[str],
+    ortho_keys: Sequence[str] | set[str] = (),
+    *,
+    exclude_keys: Sequence[str] | set[str] = (),
+    top_k_blocks: int = 5,
+) -> tuple[float | None, float | None]:
+    """Compute ``(coarse_oracle_ceiling_pr_auc, block_rank_recall_at_5)`` for coarse-grained solvers.
+
+    Decouples block-level dynamics ranking accuracy from residue-level prolongation loss
+    without altering primary residue-level ``PR-AUC`` or ``max-JI@Top-5``.
+    """
+    top_k_blocks = _validate_strict_int(top_k_blocks, "top_k_blocks", min_value=1)
+    n = len(structure.residues)
+    if n == 0 or len(block_assignments) != n:
+        return None, None
+
+    scores_checked = _reject_bool_values(scores, "compute_coarse_block_diagnostics(scores)")
+    score_arr = _sanitize_finite(np.asarray(scores_checked, dtype=np.float64).reshape(n))
+    checked_blocks = validate_strict_int_sequence(
+        block_assignments if isinstance(block_assignments, (np.ndarray, list, tuple)) else list(block_assignments),
+        "block_assignments",
+        int64_bounds=True,
+    )
+    blocks = np.asarray(checked_blocks, dtype=np.int64).reshape(n)
+    ortho_indices = [structure.key_to_idx[k] for k in ortho_keys if k in structure.key_to_idx]
+    exclude_indices = [structure.key_to_idx[k] for k in exclude_keys if k in structure.key_to_idx]
+    distal_mask, _, _ = build_surface_and_distal_mask(
+        ca_coords=structure.ca_coords,
+        heavy_atoms_by_idx=structure.heavy_atoms_by_idx,
+        rsasa=structure.rsasa_array,
+        ca_neighbors_10a=structure.ca_neighbors_10a_array,
+        ortho_indices=ortho_indices,
+        exclude_indices=exclude_indices,
+    )
+    d_idx = np.flatnonzero(distal_mask)
+    if d_idx.size == 0:
+        return None, None
+
+    allo_set = set(allo_keys)
+    labels_all = np.asarray([1 if r.key in allo_set else 0 for r in structure.residues], dtype=np.int8)
+    d_labels = labels_all[d_idx]
+    n_allo_distal = int(d_labels.sum())
+    if n_allo_distal == 0:
+        return None, None
+
+    d_blocks = blocks[d_idx]
+    unique_blocks = np.unique(d_blocks)
+    ca = np.asarray(structure.ca_coords, dtype=np.float64)
+    prot_centroid = ca.mean(axis=0)
+
+    oracle_scores = np.zeros(d_idx.size, dtype=np.float64)
+    block_rankings: list[tuple[float, float, str, int, int]] = []
+    for b_id in unique_blocks.tolist():
+        local_m = d_blocks == b_id
+        global_m = d_idx[local_m]
+        allo_frac = float(np.mean(d_labels[local_m]))
+        oracle_scores[local_m] = allo_frac
+        mean_sc = _safe_mean_1d(score_arr[global_m])
+        b_cent = ca[global_m].mean(axis=0)
+        b_dist = float(np.linalg.norm(b_cent - prot_centroid))
+        min_key = min(str(structure.residues[int(i)].key) for i in global_m)
+        allo_in_b = int(d_labels[local_m].sum())
+        block_rankings.append((-mean_sc, round(b_dist, 6), min_key, int(b_id), allo_in_b))
+
+    coarse_oracle_pr_auc = compute_pr_auc(oracle_scores, d_labels)
+    block_rankings.sort(key=lambda item: (item[0], item[1], item[2]))
+    top_allo = sum(item[4] for item in block_rankings[:top_k_blocks])
+    block_recall = float(top_allo) / float(n_allo_distal)
+    return float(coarse_oracle_pr_auc), float(np.clip(block_recall, 0.0, 1.0))
 
 
 def compute_oracle_ceiling_max_ji(

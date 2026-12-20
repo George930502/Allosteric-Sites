@@ -4,13 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "allosteric-sites"
-version = "0.7.0"
+version = "0.8.0"
 description = "Scientific-neutral benchmark, evaluation harness, and quantum-biophysical research framework for allosteric site discovery."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = [
-    "httpx>=0.27.0",
     "pydantic>=2.7.0",
     "typer>=0.12.3",
     "rich>=13.7.1",
@@ -19,8 +18,18 @@ dependencies = [
     "networkx>=3.3",
 ]
 
+[project.optional-dependencies]
+scripts = [
+    "httpx>=0.27.0",
+]
+quantum = [
+    "qiskit>=2.0",
+    "qiskit-aer>=0.17",
+]
+
 [dependency-groups]
 dev = [
+    "httpx>=0.27.0",
     "pytest>=8.2.0",
     "ruff>=0.8.0",
 ]
@@ -30,6 +39,43 @@ evalpipe = "evalpipe.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/evalpipe", "src/allostery"]
+artifacts = ["src/allostery/data/*.json"]
+
+[tool.hatch.build.targets.sdist]
+artifacts = ["src/allostery/data/*.json"]
+exclude = [
+    "/.local",
+    "/.agents",
+    "/.tools",
+    "/.licenses",
+    "/.internal",
+    "/.venv",
+    "/docs_zh",
+    "/outputs/*",
+    "!/outputs/.gitkeep",
+    "/data/cache",
+    "/data/downloads",
+    "/data/corpus*",
+    "/data/benchmarks/structures/*",
+    "!/data/benchmarks/structures/.gitkeep",
+    "/data/structures/alphafold/*",
+    "!/data/structures/alphafold/.gitkeep",
+    "/AGENTS.md",
+    "/src/*/AGENTS.md",
+    "AGENTS.md",
+    "*.cif",
+    "*.cif.gz",
+    "*.cif.tmp",
+    "*.pdb",
+    "*.pdb.gz",
+    "*.pdf",
+    "*.sqlite",
+    "*.sqlite3",
+    "*.db",
+    ".env",
+    ".env.*",
+    "!/README.md",
+]
 
 [tool.ruff]
 line-length = 120
@@ -51,13 +97,9 @@ ignore = [
     "RUF005",
 ]
 
-[tool.ruff.lint.per-file-ignores]
-"scripts/**/*.py" = ["E402"]
-"tests/scripts/*.py" = ["E402"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests", "submissions"]
-addopts = "-q"
+addopts = "-q --import-mode=importlib"
 markers = [
     "requires_structures: tests requiring fetched local mmCIF structures",
 ]

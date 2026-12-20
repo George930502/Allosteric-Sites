@@ -41,7 +41,7 @@ def _build_synthetic_structure(
         ch = chain_id
         if multichain and i >= max(1, n_residues // 2):
             ch = "B" if chain_id == "A" else f"{chain_id}-2"
-        seq_id = (100 if (with_icodes and i in (0, 1)) else i + 10)
+        seq_id = 100 if (with_icodes and i in (0, 1)) else i + 10
         icode = "A" if (with_icodes and i == 1) else ""
 
         ca = np.array([2.3 * np.cos(theta), 2.3 * np.sin(theta), 1.5 * i], dtype=np.float64)

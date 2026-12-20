@@ -1,6 +1,6 @@
 """Negative controls (Control 1, Universal Control 2A, Control 2B) and 5-Null-Model Engine (N1-N5).
 
-Implements §6.2 and §6.2B of Evaluation Protocol v3.4:
+Implements §6.2 and §6.2B of Evaluation Protocol v3.5:
 - Negative Control 1: Random background (Mann-Whitney U + 10,000-draw permutation z-score)
 - Universal Negative Control 2A: Geometry-independent matched BFS surface patches
   (20 deterministic non-overlapping patches + 10,000-draw BFS permutation null,
@@ -19,6 +19,7 @@ import math
 import shutil
 import subprocess
 import tempfile
+import warnings
 from collections import deque
 from collections.abc import Sequence
 from pathlib import Path
@@ -27,9 +28,26 @@ from typing import Any
 import numpy as np
 from scipy import linalg, stats
 
+from evalpipe._validation import (
+    DBL_MAX as _DBL_MAX,
+)
+from evalpipe._validation import (
+    as_real_float_array as _as_real_float_array,
+)
+from evalpipe._validation import (
+    validate_finite_float as _validate_finite_float,
+)
+from evalpipe._validation import (
+    validate_strict_int as _validate_strict_int,
+)
 from evalpipe.metrics import jaccard_index
 from evalpipe.projection import compute_ortho_exclusion_mask
-from evalpipe.stats import cliffs_delta
+from evalpipe.stats import (
+    _pow2_scale,
+    _rescale_finite,
+    _safe_mean_1d,
+    cliffs_delta,
+)
 
 
 def _safe_pvalue(p: float) -> float:
@@ -42,6 +60,97 @@ def _safe_stat(val: float) -> float:
     """Return finite float statistic, defaulting to 0.0 if NaN/Inf."""
     f = float(val)
     return 0.0 if not math.isfinite(f) else f
+
+
+def _safe_null_mean_sd_z(
+    obs_val: float,
+    null_vals: np.ndarray,
+) -> tuple[float, float, float]:
+    """Scale-safe ``(mean, sample_sd, z_score)`` preventing underflow collapse and square overflow.
+
+    Preserves exact float64 arithmetic on normal-scale inputs (``1e-100 <= scale <= 1e100``)
+    while scale-normalizing extreme inputs (e.g. ``1e-13`` or ``1e200``), testing null
+    degeneracy strictly against ``val_scale = max(|null_vals|)`` (never ``abs(obs_val)``),
+    and capping extreme z-ratio overflow at ``±DBL_MAX``.
+    """
+    vals = np.asarray(null_vals, dtype=np.float64).ravel()
+    n_vals = vals.size
+    if n_vals == 0:
+        return 0.0, 0.0, 0.0
+
+    val_scale = float(np.max(np.abs(vals)))
+    if not math.isfinite(val_scale) or val_scale == 0.0:
+        return 0.0, 0.0, 0.0
+
+    mean_s = 0.0
+    sd_s = 0.0
+    if 1e-100 <= val_scale <= 1e100:
+        null_mean = float(np.mean(vals))
+        mean_s = null_mean / val_scale
+        if n_vals > 1:
+            dev = vals - null_mean
+            dev_scale = float(np.max(np.abs(dev)))
+            if dev_scale == 0.0:
+                null_sd = 0.0
+                sd_s = 0.0
+            elif 1e-100 <= dev_scale <= 1e100:
+                null_sd = float(np.std(vals, ddof=1))
+                sd_s = null_sd / val_scale
+            else:
+                null_sd = float(dev_scale * float(np.std(dev / dev_scale, ddof=1)))
+                sd_s = null_sd / val_scale
+        else:
+            null_sd = 0.0
+            sd_s = 0.0
+    else:
+        vals_s = vals / val_scale
+        mean_s = float(np.mean(vals_s))
+        null_mean = mean_s * val_scale
+        if n_vals > 1:
+            dev_s = vals_s - mean_s
+            dev_scale = float(np.max(np.abs(dev_s)))
+            if dev_scale > 0.0 and math.isfinite(dev_scale):
+                sd_s = dev_scale * float(np.std(dev_s / dev_scale, ddof=1))
+                with np.errstate(over="ignore", invalid="ignore"):
+                    raw_null_sd = sd_s * val_scale
+                null_sd = float(raw_null_sd) if math.isfinite(raw_null_sd) else _DBL_MAX
+            else:
+                null_sd = 0.0
+                sd_s = 0.0
+        else:
+            null_sd = 0.0
+            sd_s = 0.0
+
+    obs_f = float(obs_val)
+    if not (math.isfinite(obs_f) and math.isfinite(sd_s) and sd_s > 1e-12):
+        return float(null_mean), float(null_sd), 0.0
+
+    score_scale = max(abs(obs_f), val_scale)
+    if not (score_scale > 0.0 and math.isfinite(score_scale)):
+        return float(null_mean), float(null_sd), 0.0
+
+    if 1e-100 <= val_scale <= 1e100 and 1e-100 <= score_scale <= 1e100 and math.isfinite(null_sd) and null_sd > 0.0:
+        diff = obs_f - null_mean
+        if diff == 0.0:
+            z_score = 0.0
+        else:
+            with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+                z_val = float(diff / null_sd)
+            z_score = z_val if math.isfinite(z_val) else math.copysign(_DBL_MAX, diff)
+    else:
+        val_to_score = val_scale / score_scale
+        diff_r = (obs_f / score_scale) - (mean_s * val_to_score)
+        sd_r = sd_s * val_to_score
+        if diff_r == 0.0:
+            z_score = 0.0
+        elif sd_r > 0.0 and math.isfinite(sd_r):
+            with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+                z_val = float(diff_r / sd_r)
+            z_score = z_val if math.isfinite(z_val) else math.copysign(_DBL_MAX, diff_r)
+        else:
+            z_score = math.copysign(_DBL_MAX, diff_r)
+
+    return float(null_mean), float(null_sd), float(z_score)
 
 
 def _canonical_sort_keys(
@@ -82,7 +191,11 @@ def negative_control_1_random_background(
     Compares ``P_allo`` against all non-orthosteric, non-allosteric residues via
     Mann-Whitney U and a 10,000-draw empirical permutation null (``seed=42``).
     """
-    arr = np.asarray(scores, dtype=float).ravel()
+    if isinstance(n_draws, (bool, np.bool_)) or not isinstance(n_draws, (int, np.integer)) or int(n_draws) <= 0:
+        raise ValueError(f"n_draws must be a positive integer, got {n_draws!r}")
+    n_draws = int(n_draws)
+
+    arr = _as_real_float_array(scores, "scores", reject_bool=True).ravel()
     n = arr.size
     if n == 0 or not np.all(np.isfinite(arr)):
         raise ValueError("scores must be non-empty and finite")
@@ -103,18 +216,30 @@ def negative_control_1_random_background(
     if bg_arr.size == 0:
         raise ValueError("No background residues remain after excluding orthosteric and allosteric")
 
-    allo_scores = arr[allo_arr]
-    bg_scores = arr[bg_arr]
-    obs_mean = float(np.mean(allo_scores))
-    bg_mean = float(np.mean(bg_scores))
-
-    mwu_gt = stats.mannwhitneyu(allo_scores, bg_scores, alternative="greater")
-    mwu_two = stats.mannwhitneyu(allo_scores, bg_scores, alternative="two-sided")
-    delta = cliffs_delta(allo_scores, bg_scores)
-
     # Permutation pool: all non-orthosteric residues (allo ∪ bg).
     pool_arr = np.concatenate([allo_arr, bg_arr])
-    pool_scores = arr[pool_arr]
+    raw_allo_scores = arr[allo_arr]
+    raw_bg_scores = arr[bg_arr]
+    raw_pool_scores = arr[pool_arr]
+    pool_scale = float(np.max(np.abs(raw_pool_scores))) if raw_pool_scores.size > 0 else 0.0
+    use_scale = pool_scale > 0.0 and math.isfinite(pool_scale) and not (1e-100 <= pool_scale <= 1e100)
+    if use_scale:
+        scale_out = _pow2_scale(pool_scale)
+        allo_scores = raw_allo_scores / scale_out
+        pool_scores = raw_pool_scores / scale_out
+    else:
+        scale_out = 1.0
+        allo_scores = raw_allo_scores
+        pool_scores = raw_pool_scores
+
+    obs_mean_w = float(np.mean(allo_scores))
+
+    # Rank-based statistics never overflow on finite float64 inputs; always compute on
+    # raw unscaled scores so extreme dynamic range (e.g. 1e200 vs 1e-130) never underflows ties.
+    mwu_gt = stats.mannwhitneyu(raw_allo_scores, raw_bg_scores, alternative="greater")
+    mwu_two = stats.mannwhitneyu(raw_allo_scores, raw_bg_scores, alternative="two-sided")
+    delta = cliffs_delta(raw_allo_scores, raw_bg_scores)
+
     m_pool = pool_scores.size
     k = allo_arr.size
 
@@ -131,10 +256,20 @@ def negative_control_1_random_background(
             chosen = np.argpartition(rand_keys, k, axis=1)[:, :k]
             null_means[start:end] = pool_scores[chosen].mean(axis=1)
 
-    null_mean = float(np.mean(null_means))
-    null_sd = float(np.std(null_means, ddof=1)) if n_draws > 1 else 0.0
-    z_score = float((obs_mean - null_mean) / null_sd) if null_sd > 1e-12 else 0.0
-    p_emp = float((1 + int(np.sum(null_means >= obs_mean))) / (n_draws + 1))
+    null_mean_w, null_sd_w, z_score = _safe_null_mean_sd_z(
+        obs_mean_w,
+        null_means,
+    )
+    p_emp = float((1 + int(np.sum(null_means >= obs_mean_w))) / (n_draws + 1))
+
+    obs_mean = _safe_mean_1d(raw_allo_scores)
+    bg_mean = _safe_mean_1d(raw_bg_scores)
+    if use_scale:
+        null_mean = _rescale_finite(null_mean_w, scale_out)
+        null_sd = _rescale_finite(null_sd_w, scale_out)
+    else:
+        null_mean = null_mean_w
+        null_sd = null_sd_w
 
     return {
         "obs_mean": obs_mean,
@@ -210,10 +345,6 @@ def grow_bfs_patch_deterministic(
     return patch
 
 
-_build_surface_adjacency = build_surface_adjacency
-_grow_bfs_patch_deterministic = grow_bfs_patch_deterministic
-
-
 def _grow_bfs_patch_random(
     seed_local: int,
     patch_size: int,
@@ -286,14 +417,14 @@ def negative_control_2a_matched_surface_patches(
     n_patch_draws: int | None = None,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Universal Negative Control 2A: Geometry-independent matched surface patches (§6.2, Protocol v3.4).
+    """Universal Negative Control 2A: Geometry-independent matched surface patches (§6.2, Protocol v3.5).
 
     Masks orthosteric residues directly (with default ``ortho_buffer_A = 0.0``; an
     optional positive ``ortho_buffer_A`` applies strictly around ``ortho_partner_coords``
     when provided) plus an 8.0 Å Cα buffer around ``P_allo`` for the 20-patch matched
     BFS bank.
 
-    Protocol v3.4 statistical calibration:
+    Protocol v3.5 statistical calibration:
     - Primary p-value (``p_primary``): ``p_empirical_contiguous_patch``, the
       single-patch symmetry-preserving contiguous BFS surface-patch permutation null.
     - Residue-level Mann-Whitney U (``mwu_p_greater`` / ``mwu_p_two_sided``) comparing
@@ -305,14 +436,25 @@ def negative_control_2a_matched_surface_patches(
     - Sets ``relaxation_warning = True`` whenever the 20-patch bank relaxes beyond
       ``{"exact", "dist_strict_burial_rel", "dist_strict_overlap_rel"}`` or requires padding.
     """
-    arr_scores = np.asarray(scores, dtype=float).ravel()
-    coords = np.asarray(ca_coords, dtype=float)
-    arr_burial = np.asarray(burial, dtype=float).ravel()
+    n_draws = _validate_strict_int(n_draws, "n_draws", min_value=1)
+    if n_patch_draws is not None:
+        n_patch_draws = _validate_strict_int(n_patch_draws, "n_patch_draws", min_value=1)
+    n_bank = _validate_strict_int(n_bank, "n_bank", min_value=1)
+    ortho_buffer_A = _validate_finite_float(ortho_buffer_A, "ortho_buffer_A", min_value=0.0)
+    allo_buffer_A = _validate_finite_float(allo_buffer_A, "allo_buffer_A", min_value=0.0)
+    contact_cutoff_A = _validate_finite_float(contact_cutoff_A, "contact_cutoff_A", min_value=0.0)
+    burial_tol_frac = _validate_finite_float(burial_tol_frac, "burial_tol_frac", min_value=0.0)
+    dist_tol_A = _validate_finite_float(dist_tol_A, "dist_tol_A", min_value=0.0)
+    max_bank_ji = _validate_finite_float(max_bank_ji, "max_bank_ji", min_value=0.0, max_value=1.0)
+
+    arr_scores = _as_real_float_array(scores, "scores", reject_bool=True).ravel()
+    coords = _as_real_float_array(ca_coords, "ca_coords", reject_bool=True)
+    arr_burial = _as_real_float_array(burial, "burial", reject_bool=True).ravel()
     n = arr_scores.size
     if coords.shape != (n, 3) or arr_burial.size != n:
         raise ValueError("Shape mismatch among scores, ca_coords, and burial")
-    if not (np.all(np.isfinite(arr_scores)) and np.all(np.isfinite(arr_burial))):
-        raise ValueError("scores and burial must be finite")
+    if not (np.all(np.isfinite(arr_scores)) and np.all(np.isfinite(coords)) and np.all(np.isfinite(arr_burial))):
+        raise ValueError("scores, ca_coords, and burial must be finite")
 
     canon_keys = _canonical_sort_keys(n, coords, residue_keys=residue_keys)
     canon_order = sorted(range(n), key=lambda i: canon_keys[i])
@@ -320,7 +462,14 @@ def negative_control_2a_matched_surface_patches(
     for r, idx in enumerate(canon_order):
         canon_rank[idx] = r
 
-    dmat = _pairwise_dmat(coords) if ca_dmat is None else np.asarray(ca_dmat, dtype=float)
+    if ca_dmat is None:
+        dmat = _pairwise_dmat(coords)
+    else:
+        dmat = _as_real_float_array(ca_dmat, "ca_dmat", reject_bool=True)
+        if dmat.shape != (n, n):
+            raise ValueError(f"ca_dmat shape {dmat.shape} != {(n, n)}")
+    if not np.all(np.isfinite(dmat)):
+        raise ValueError("ca_dmat must be finite")
     allo_arr = np.asarray(
         sorted({int(i) for i in allo_indices if 0 <= int(i) < n}, key=lambda i: int(canon_rank[i])),
         dtype=int,
@@ -550,8 +699,7 @@ def negative_control_2a_matched_surface_patches(
             candidates,
             key=lambda item: (
                 round(
-                    3.0 * (abs(item[4] - target_dist) / dist_denom)
-                    + abs(item[3] - target_burial) / burial_denom,
+                    3.0 * (abs(item[4] - target_dist) / dist_denom) + abs(item[3] - target_burial) / burial_denom,
                     12,
                 ),
                 item[1],
@@ -563,16 +711,10 @@ def negative_control_2a_matched_surface_patches(
                 bank_sets.append(c_set)
                 if len(bank_patches) >= min_pad_target:
                     break
-        relaxation_log.append(
-            f"padded bank to {len(bank_patches)} patches from best-matched BFS candidates"
-        )
+        relaxation_log.append(f"padded bank to {len(bank_patches)} patches from best-matched BFS candidates")
 
     relaxation_warning = bool(
-        padded_bank
-        or (
-            tolerance_level_used
-            not in {"exact", "dist_strict_burial_rel", "dist_strict_overlap_rel"}
-        )
+        padded_bank or (tolerance_level_used not in {"exact", "dist_strict_burial_rel", "dist_strict_overlap_rel"})
     )
 
     bank_patch_dists = [float(np.mean(dist_to_ortho[p])) for p in bank_patches]
@@ -580,7 +722,7 @@ def negative_control_2a_matched_surface_patches(
     mean_dist_gap_A = float(target_dist - bank_mean_dist_A)
     distance_matched_valid = bool(abs(mean_dist_gap_A) <= 3.0)
 
-    # Distance-Shell Residue Null (Protocol v3.4): exact zero-distance-bias residue-level Control 2A test.
+    # Distance-Shell Residue Null (Protocol v3.5): exact zero-distance-bias residue-level Control 2A test.
     # Compares P_allo directly against non-orthosteric eligible surface residues within target_dist +/- 3.0 A
     # (expanding to +/- 5.0 A only if < 20 residues, else all eligible surface).
     shell_3 = eligible_indices[np.abs(elig_dist - target_dist) <= 3.0]
@@ -595,36 +737,55 @@ def negative_control_2a_matched_surface_patches(
         else:
             dist_shell_idx = eligible_indices
             dist_shell_tol_A = None
-    dist_shell_scores = arr_scores[dist_shell_idx]
-    dist_shell_mwu = stats.mannwhitneyu(
-        arr_scores[allo_arr], dist_shell_scores, alternative="greater"
-    )
-    dist_shell_mwu_p_greater = _safe_pvalue(dist_shell_mwu.pvalue)
-    dist_shell_n_residues = int(dist_shell_idx.size)
-
-    # Compute residue-level Mann-Whitney U on 20-patch bank (uncalibrated diagnostic).
-    obs_scores = arr_scores[allo_arr]
-    obs_mean = float(np.mean(obs_scores))
-    bank_patch_means = np.asarray(
-        [float(np.mean(arr_scores[p])) for p in bank_patches], dtype=float
-    )
-    bank_union_residues = sorted(
-        {idx for p in bank_patches for idx in p}, key=lambda i: int(canon_rank[i])
-    )
-    bank_res_scores = arr_scores[bank_union_residues]
-
-    mwu_res_gt = stats.mannwhitneyu(obs_scores, bank_res_scores, alternative="greater")
-    mwu_res_two = stats.mannwhitneyu(obs_scores, bank_res_scores, alternative="two-sided")
-
-    # 10,000-draw pool-inclusive surface score permutation null (seed=seed+1000).
-    # Exchangeable pool = all non-orthosteric, non-secondary surface residues (including P_allo + eligible pool).
+    # Build permutation pool and bank union first so score scale normalization covers
+    # strictly the used non-orthosteric residues (ignoring excluded orthosteric outliers).
+    bank_union_residues = sorted({idx for p in bank_patches for idx in p}, key=lambda i: int(canon_rank[i]))
     perm_pool_mask = ((surf_mask & (~ortho_excl)) | eligible_mask) & (~sec_excl)
     perm_pool_mask[allo_arr] = True
     perm_pool_indices = np.asarray(
         [i for i in canon_order if perm_pool_mask[i]],
         dtype=int,
     )
-    pool_scores = arr_scores[perm_pool_indices]
+    used_score_idx = np.unique(
+        np.concatenate(
+            [
+                perm_pool_indices,
+                allo_arr,
+                dist_shell_idx,
+                np.asarray(bank_union_residues, dtype=int),
+            ]
+        )
+    )
+    score_scale = float(np.max(np.abs(arr_scores[used_score_idx]))) if used_score_idx.size > 0 else 0.0
+    use_scale = score_scale > 0.0 and math.isfinite(score_scale) and not (1e-100 <= score_scale <= 1e100)
+    if use_scale:
+        scale_out = _pow2_scale(score_scale)
+        work_scores = np.zeros_like(arr_scores, dtype=np.float64)
+        work_scores[used_score_idx] = arr_scores[used_score_idx] / scale_out
+    else:
+        scale_out = 1.0
+        work_scores = arr_scores
+
+    raw_obs_scores = arr_scores[allo_arr]
+    raw_dist_shell_scores = arr_scores[dist_shell_idx]
+    dist_shell_mwu = stats.mannwhitneyu(raw_obs_scores, raw_dist_shell_scores, alternative="greater")
+    dist_shell_mwu_p_greater = _safe_pvalue(dist_shell_mwu.pvalue)
+    dist_shell_n_residues = int(dist_shell_idx.size)
+
+    # Compute residue-level Mann-Whitney U and Cliff's delta on raw unscaled finite scores
+    # so cross-scale peaks (e.g. 1e200 vs 1e-130) never collapse sub-peak ranks into 0.0 ties.
+    obs_scores = work_scores[allo_arr]
+    obs_mean_w = float(np.mean(obs_scores))
+    bank_patch_means = np.asarray([_safe_mean_1d(arr_scores[p]) for p in bank_patches], dtype=float)
+    raw_bank_res_scores = arr_scores[bank_union_residues]
+
+    mwu_res_gt = stats.mannwhitneyu(raw_obs_scores, raw_bank_res_scores, alternative="greater")
+    mwu_res_two = stats.mannwhitneyu(raw_obs_scores, raw_bank_res_scores, alternative="two-sided")
+    res_cliffs_delta = float(cliffs_delta(raw_obs_scores, raw_bank_res_scores))
+
+    # 10,000-draw pool-inclusive surface score permutation null (seed=seed+1000).
+    # Exchangeable pool = all non-orthosteric, non-secondary surface residues (including P_allo + eligible pool).
+    pool_scores = work_scores[perm_pool_indices]
     m_pool = int(pool_scores.size)
     k_perm = min(k_total, m_pool)
 
@@ -641,20 +802,19 @@ def negative_control_2a_matched_surface_patches(
             chosen = np.argpartition(rand_keys, k_perm, axis=1)[:, :k_perm]
             null_means[start:end] = pool_scores[chosen].mean(axis=1)
 
-    null_mean = float(np.mean(null_means))
-    null_sd = float(np.std(null_means, ddof=1)) if n_draws > 1 else 0.0
-    z_score = float((obs_mean - null_mean) / null_sd) if null_sd > 1e-12 else 0.0
-    p_emp = float((1 + int(np.sum(null_means >= obs_mean))) / (n_draws + 1))
+    null_mean_w, null_sd_w, z_score = _safe_null_mean_sd_z(
+        obs_mean_w,
+        null_means,
+    )
+    p_emp = float((1 + int(np.sum(null_means >= obs_mean_w))) / (n_draws + 1))
 
-    # Contiguous surface-patch empirical permutation null (Protocol v3.4):
+    # Contiguous surface-patch empirical permutation null (Protocol v3.5):
     # ALWAYS sample 1 contiguous BFS patch of representative single-site size per null draw,
     # even on multi-site symmetric homo-oligomers (K >= 2). For symmetric SE(3)-invariant
     # solvers, the K copies of the true site have correlation rho = 1.0, so obs_mean has the
     # variance of 1 patch — NOT K independent patches (averaging K independent patches shrank
     # patch_null_sd by sqrt(K), inflating patch_z_score up to 2.45x on hexamers).
-    n_patch_null_draws = (
-        max(1, min(int(n_draws), 2000)) if n_patch_draws is None else max(1, int(n_patch_draws))
-    )
+    n_patch_null_draws = max(1, min(int(n_draws), 2000)) if n_patch_draws is None else max(1, int(n_patch_draws))
     pool_adj, pool_dmat = build_surface_adjacency(perm_pool_indices, dmat, contact_cutoff_A)
     pool_dists = dist_to_ortho[perm_pool_indices]
     single_site_k = min(k, m_pool)
@@ -671,14 +831,23 @@ def negative_control_2a_matched_surface_patches(
             local_patch = _grow_bfs_patch_random(u_seed, single_site_k, pool_adj, pool_dmat, patch_rng)
             patch_null_means[draw_idx] = float(np.mean(pool_scores[local_patch]))
 
-    patch_null_mean = float(np.mean(patch_null_means))
-    patch_null_sd = float(np.std(patch_null_means, ddof=1)) if n_patch_null_draws > 1 else 0.0
-    patch_z_score = (
-        float((obs_mean - patch_null_mean) / patch_null_sd) if patch_null_sd > 1e-12 else 0.0
+    patch_null_mean_w, patch_null_sd_w, patch_z_score = _safe_null_mean_sd_z(
+        obs_mean_w,
+        patch_null_means,
     )
-    p_emp_contiguous = float(
-        (1 + int(np.sum(patch_null_means >= obs_mean))) / (n_patch_null_draws + 1)
-    )
+    p_emp_contiguous = float((1 + int(np.sum(patch_null_means >= obs_mean_w))) / (n_patch_null_draws + 1))
+
+    obs_mean = _safe_mean_1d(raw_obs_scores)
+    if use_scale:
+        null_mean = _rescale_finite(null_mean_w, scale_out)
+        null_sd = _rescale_finite(null_sd_w, scale_out)
+        patch_null_mean = _rescale_finite(patch_null_mean_w, scale_out)
+        patch_null_sd = _rescale_finite(patch_null_sd_w, scale_out)
+    else:
+        null_mean = null_mean_w
+        null_sd = null_sd_w
+        patch_null_mean = patch_null_mean_w
+        patch_null_sd = patch_null_sd_w
 
     # Verify max pairwise JI in the emitted bank.
     max_observed_ji = 0.0
@@ -705,7 +874,7 @@ def negative_control_2a_matched_surface_patches(
         "mwu_p_greater": _safe_pvalue(mwu_res_gt.pvalue),
         "mwu_p_two_sided": _safe_pvalue(mwu_res_two.pvalue),
         "mwu_residue_statistic": _safe_stat(mwu_res_gt.statistic),
-        "cliffs_delta": float(cliffs_delta(obs_scores, bank_res_scores)),
+        "cliffs_delta": res_cliffs_delta,
         "bank_patches": bank_patches,
         "bank_patch_means": [float(v) for v in bank_patch_means],
         "n_bank_patches": len(bank_patches),
@@ -745,22 +914,35 @@ def _parse_fpocket_pocket_pdb(
     coords: list[list[float]] = []
     with pocket_pdb.open("r", encoding="utf-8", errors="ignore") as fh:
         for line in fh:
-            if not line.startswith("ATOM"):
+            raw_line = line.rstrip("\r\n")
+            if raw_line[:6] not in ("ATOM  ", "HETATM"):
                 continue
-            chain = line[21].strip()
-            resseq_str = line[22:26].strip()
-            icode = line[26].strip()
+            if len(raw_line) < 54:
+                continue
+            chain = raw_line[21].strip()
+            resseq_str = raw_line[22:26].strip()
+            icode = raw_line[26].strip()
             try:
-                x = float(line[30:38])
-                y = float(line[38:46])
-                z = float(line[46:54])
-                coords.append([x, y, z])
+                x = float(raw_line[30:38])
+                y = float(raw_line[38:46])
+                z = float(raw_line[46:54])
             except ValueError:
-                pass
+                continue
+            if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                continue
+            coords.append([x, y, z])
             key = f"{chain}:{resseq_str}{icode}"
             if key in key_to_idx:
                 res_indices.add(key_to_idx[key])
-    centroid = np.mean(np.asarray(coords, dtype=float), axis=0) if coords else None
+    if not coords:
+        return sorted(res_indices), None
+    arr_coords = np.asarray(coords, dtype=float)
+    if not bool(np.all(np.isfinite(arr_coords))):
+        return sorted(res_indices), None
+    with np.errstate(over="ignore", invalid="ignore"):
+        centroid = np.mean(arr_coords, axis=0)
+    if not bool(np.all(np.isfinite(centroid))):
+        return sorted(res_indices), None
     return sorted(res_indices), centroid
 
 
@@ -782,6 +964,21 @@ def negative_control_2b_fpocket(
     cleanly returns ``fpocket_insufficient=True, n_fpocket_decoys=0, p_value=None``
     without raising or emitting ``NaN``.
     """
+    min_decoys = _validate_strict_int(min_decoys, "min_decoys", min_value=1)
+    min_centroid_sep_A = _validate_finite_float(min_centroid_sep_A, "min_centroid_sep_A", min_value=0.0)
+    timeout_sec = _validate_finite_float(timeout_sec, "timeout_sec", min_value=0.0, strict_low=True)
+    arr_scores = _as_real_float_array(scores, "scores", reject_bool=True).ravel()
+    coords = _as_real_float_array(ca_coords, "ca_coords", reject_bool=True)
+    n = arr_scores.size
+    if coords.shape != (n, 3):
+        raise ValueError(f"Shape mismatch between scores ({arr_scores.shape}) and ca_coords ({coords.shape})")
+    if not (np.all(np.isfinite(arr_scores)) and np.all(np.isfinite(coords))):
+        raise ValueError("scores and ca_coords must be finite")
+    allo_set = {int(i) for i in allo_indices if 0 <= int(i) < n}
+    ortho_set = {int(i) for i in ortho_indices if 0 <= int(i) < n}
+    if not allo_set:
+        raise ValueError("allo_indices must be non-empty")
+
     fpocket_bin = shutil.which("fpocket")
     if fpocket_bin is None:
         return {
@@ -809,10 +1006,6 @@ def negative_control_2b_fpocket(
             "reason": "pdb_path not provided or does not exist; falling back to Control 2A",
         }
 
-    arr_scores = np.asarray(scores, dtype=float).ravel()
-    coords = np.asarray(ca_coords, dtype=float)
-    allo_set = {int(i) for i in allo_indices}
-    ortho_set = {int(i) for i in ortho_indices}
     allo_centroid = np.mean(coords[sorted(allo_set)], axis=0)
 
     try:
@@ -858,12 +1051,13 @@ def negative_control_2b_fpocket(
             valid_decoys: list[list[int]] = []
             for p_file in sorted(out_dir.glob("pocket*_atm.pdb")):
                 res_idx, centroid = _parse_fpocket_pocket_pdb(p_file, key_to_idx)
-                if not res_idx or centroid is None:
+                if not res_idx or centroid is None or not bool(np.all(np.isfinite(centroid))):
                     continue
                 res_set = set(res_idx)
                 if (res_set & allo_set) or (res_set & ortho_set):
                     continue
-                if float(np.linalg.norm(centroid - allo_centroid)) <= min_centroid_sep_A:
+                sep_dist = float(np.linalg.norm(centroid - allo_centroid))
+                if not math.isfinite(sep_dist) or not (sep_dist > float(min_centroid_sep_A)):
                     continue
                 valid_decoys.append(res_idx)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -892,14 +1086,15 @@ def negative_control_2b_fpocket(
             "reason": f"only {len(valid_decoys)} valid non-overlapping cavities (< {min_decoys})",
         }
 
-    obs_scores = arr_scores[sorted(allo_set)]
-    obs_mean = float(np.mean(obs_scores))
-    decoy_means = np.asarray([float(np.mean(arr_scores[p])) for p in valid_decoys], dtype=float)
+    allo_sorted = sorted(allo_set)
     decoy_union = sorted({idx for p in valid_decoys for idx in p})
-    mwu_gt = stats.mannwhitneyu(obs_scores, arr_scores[decoy_union], alternative="greater")
-    mwu_two = stats.mannwhitneyu(obs_scores, arr_scores[decoy_union], alternative="two-sided")
-    sd = float(np.std(decoy_means, ddof=1)) if decoy_means.size > 1 else 0.0
-    z_score = float((obs_mean - float(np.mean(decoy_means))) / sd) if sd > 1e-12 else 0.0
+    raw_obs_scores = arr_scores[allo_sorted]
+    raw_decoy_scores = arr_scores[decoy_union]
+    obs_mean = _safe_mean_1d(raw_obs_scores)
+    decoy_means = np.asarray([_safe_mean_1d(arr_scores[p]) for p in valid_decoys], dtype=np.float64)
+    mwu_gt = stats.mannwhitneyu(raw_obs_scores, raw_decoy_scores, alternative="greater")
+    mwu_two = stats.mannwhitneyu(raw_obs_scores, raw_decoy_scores, alternative="two-sided")
+    _, _, z_score = _safe_null_mean_sd_z(obs_mean, decoy_means)
 
     return {
         "protocol_role": "optional_diagnostic",
@@ -926,20 +1121,22 @@ def null_n1_maslov_sneppen(
     Preserves the EXACT unweighted degree sequence ``{k_i}`` of every node and
     keeps all covalent backbone edges (``backbone_mask``) completely intact.
     """
-    w = np.asarray(adj_weights, dtype=float)
+    n_replicates = _validate_strict_int(n_replicates, "n_replicates", min_value=1)
+    swaps_per_edge = _validate_strict_int(swaps_per_edge, "swaps_per_edge", min_value=0)
+    w = _as_real_float_array(adj_weights, "adj_weights", reject_bool=True)
     bb = np.asarray(backbone_mask, dtype=bool)
     n = w.shape[0]
     if w.shape != (n, n) or bb.shape != (n, n):
         raise ValueError("adj_weights and backbone_mask must be square (N, N)")
+    if not np.all(np.isfinite(w)):
+        raise ValueError("adj_weights must contain only finite values.")
 
     # Symmetrize upper triangle as canonical undirected graph.
     w_sym = np.triu(w, k=1)
     bb_sym = np.triu(bb, k=1)
 
     bb_edges_i, bb_edges_j = np.where(bb_sym & (w_sym > 0.0))
-    fixed_set: set[tuple[int, int]] = {
-        (int(i), int(j)) for i, j in zip(bb_edges_i, bb_edges_j, strict=True)
-    }
+    fixed_set: set[tuple[int, int]] = {(int(i), int(j)) for i, j in zip(bb_edges_i, bb_edges_j, strict=True)}
 
     nb_i, nb_j = np.where((~bb_sym) & (w_sym > 0.0))
     base_edges: list[tuple[int, int, float]] = [
@@ -1069,27 +1266,41 @@ def null_n2_distance_shell_shuffle(
     Keeps 3D contact adjacency and covalent backbone fixed; permutes non-backbone
     edge weights strictly within ``shell_width`` (1.0 Å) Cα-distance shells.
     """
-    w = np.asarray(weights, dtype=float)
-    dmat = np.asarray(ca_dmat, dtype=float)
+    n_replicates = _validate_strict_int(n_replicates, "n_replicates", min_value=1)
+    shell_width = _validate_finite_float(shell_width, "shell_width", min_value=0.0, strict_low=True)
+    w = _as_real_float_array(weights, "weights", reject_bool=True)
+    dmat = _as_real_float_array(ca_dmat, "ca_dmat", reject_bool=True)
     bb = np.asarray(backbone_mask, dtype=bool)
     n = w.shape[0]
     if w.shape != (n, n) or dmat.shape != (n, n) or bb.shape != (n, n):
         raise ValueError("weights, ca_dmat, and backbone_mask must be square (N, N)")
-    if shell_width <= 0.0:
-        raise ValueError(f"shell_width must be > 0, got {shell_width}")
+    if not np.all(np.isfinite(w)):
+        raise ValueError("weights must contain only finite values.")
+    if not np.all(np.isfinite(dmat)):
+        raise ValueError("ca_dmat must contain only finite values.")
 
     w_upper = np.triu(w, k=1)
     bb_upper = np.triu(bb, k=1)
     nb_i, nb_j = np.where((~bb_upper) & (w_upper > 0.0))
 
-    shells: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    shells: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     if nb_i.size > 0:
-        shell_ids = np.floor(dmat[nb_i, nb_j] / float(shell_width)).astype(int)
-        for sid in np.unique(shell_ids):
-            sel = shell_ids == sid
+        d_nb = dmat[nb_i, nb_j]
+        with np.errstate(over="ignore", invalid="ignore"):
+            ratios = d_nb / float(shell_width)
+        if not bool(np.all(np.isfinite(ratios))) or float(np.max(np.abs(ratios))) > float(1 << 53):
+            raise ValueError(
+                "dmat / shell_width exceeds exact float64 integer resolution (2^53) or overflows; "
+                f"use a larger shell_width (got shell_width={shell_width!r})."
+            )
+        shell_keys = np.floor(ratios)
+        _, inv = np.unique(shell_keys, return_inverse=True)
+        n_shells = int(inv.max()) + 1
+        for g_idx in range(n_shells):
+            sel = inv == g_idx
             si = nb_i[sel]
             sj = nb_j[sel]
-            shells[int(sid)] = (si, sj, w_upper[si, sj].copy())
+            shells.append((si, sj, w_upper[si, sj].copy()))
 
     base = np.zeros((n, n), dtype=float)
     bb_i, bb_j = np.where(bb_upper & (w_upper > 0.0))
@@ -1098,12 +1309,10 @@ def null_n2_distance_shell_shuffle(
 
     rng = np.random.default_rng(seed)
     replicates: list[np.ndarray] = []
-    sorted_sids = sorted(shells.keys())
 
     for _ in range(n_replicates):
         mat = base.copy()
-        for sid in sorted_sids:
-            si, sj, vals = shells[sid]
+        for si, sj, vals in shells:
             perm = rng.permutation(vals) if vals.size > 1 else vals
             mat[si, sj] = perm
             mat[sj, si] = perm
@@ -1121,17 +1330,20 @@ def null_n3_chemical_label_permutation(
     *,
     return_metadata: bool = False,
 ) -> list[np.ndarray] | dict[str, Any]:
-    """Null N3: Chemical-label ε_ij permutation across non-covalent edges (§6.2B; optional_diagnostic in Protocol v3.4).
+    """Null N3: Chemical-label ε_ij permutation across non-covalent edges (§6.2B; optional_diagnostic in Protocol v3.5).
 
     Keeps the contact graph and covalent backbone fixed while permuting
     non-covalent interaction energies ``ε_ij`` across non-covalent edges.
     """
-    eps = np.asarray(eps_matrix, dtype=float)
+    n_replicates = _validate_strict_int(n_replicates, "n_replicates", min_value=1)
+    eps = _as_real_float_array(eps_matrix, "eps_matrix", reject_bool=True)
     nc = np.asarray(noncov_mask, dtype=bool)
     bb = np.asarray(backbone_mask, dtype=bool)
     n = eps.shape[0]
     if eps.shape != (n, n) or nc.shape != (n, n) or bb.shape != (n, n):
         raise ValueError("eps_matrix, noncov_mask, and backbone_mask must be square (N, N)")
+    if not np.all(np.isfinite(eps)):
+        raise ValueError("eps_matrix must contain only finite values.")
 
     upper_nc = np.triu(nc & (~bb), k=1)
     nc_i, nc_j = np.where(upper_nc)
@@ -1179,11 +1391,16 @@ def null_n4_random_seed_patches(
     ``ortho_indices ∪ allo_indices``, matched in ``|A|`` and mean burial (±15%),
     with logged stepped tolerance relaxation if geometry is extreme.
     """
-    coords = np.asarray(ca_coords, dtype=float)
-    arr_burial = np.asarray(burial, dtype=float).ravel()
+    n_replicates = _validate_strict_int(n_replicates, "n_replicates", min_value=1)
+    burial_tol_frac = _validate_finite_float(burial_tol_frac, "burial_tol_frac", min_value=0.0)
+    contact_cutoff_A = _validate_finite_float(contact_cutoff_A, "contact_cutoff_A", min_value=0.0)
+    coords = _as_real_float_array(ca_coords, "ca_coords", reject_bool=True)
+    arr_burial = _as_real_float_array(burial, "burial", reject_bool=True).ravel()
     n = coords.shape[0]
     if coords.shape != (n, 3) or arr_burial.size != n:
         raise ValueError("ca_coords and burial shape mismatch")
+    if not (np.all(np.isfinite(coords)) and np.all(np.isfinite(arr_burial))):
+        raise ValueError("ca_coords and burial must be finite.")
 
     ortho_set = {int(i) for i in ortho_indices if 0 <= int(i) < n}
     allo_set = {int(i) for i in allo_indices if 0 <= int(i) < n}
@@ -1202,8 +1419,7 @@ def null_n4_random_seed_patches(
     relaxation_log: list[str] = []
     if eligible.size < target_size:
         relaxation_log.append(
-            f"surface_eligible={eligible.size} < |A|={target_size}; "
-            "expanding to all residues disjoint from A ∪ X"
+            f"surface_eligible={eligible.size} < |A|={target_size}; expanding to all residues disjoint from A ∪ X"
         )
         eligible = np.asarray([i for i in range(n) if i not in forbidden], dtype=int)
 
@@ -1238,9 +1454,7 @@ def null_n4_random_seed_patches(
                     patches.append(g_patch)
         if len(patches) >= n_replicates:
             break
-        relaxation_log.append(
-            f"burial_tol={b_tol} produced {len(patches)}/{n_replicates} patches; relaxing"
-        )
+        relaxation_log.append(f"burial_tol={b_tol} produced {len(patches)}/{n_replicates} patches; relaxing")
 
     return {
         "patches": patches[:n_replicates],
@@ -1273,18 +1487,24 @@ def _orthosteric_free_energy_shift(
     q_a = np.eye(k_a) - np.ones((k_a, k_a)) / float(k_a)
     c0 = q_a @ g0_aa @ q_a
     cp = q_a @ gp_aa @ q_a
-    c0 = 0.5 * (c0 + c0.T)
-    cp = 0.5 * (cp + cp.T)
+    c0 = 0.5 * c0 + 0.5 * c0.T
+    cp = 0.5 * cp + 0.5 * cp.T
 
     evals0 = linalg.eigvalsh(c0)
     evalsp = linalg.eigvalsh(cp)
-    pos0 = evals0[evals0 > eps_eig]
-    posp = evalsp[evalsp > eps_eig]
+    max_eig = max(
+        float(np.max(evals0)) if evals0.size > 0 else 0.0,
+        float(np.max(evalsp)) if evalsp.size > 0 else 0.0,
+        0.0,
+    )
+    eig_tol0 = eps_eig * max_eig if (max_eig > 0.0 and math.isfinite(max_eig)) else eps_eig
+    pos0 = evals0[evals0 > eig_tol0]
+    posp = evalsp[evalsp > eig_tol0]
     m = min(pos0.size, posp.size)
     if m == 0:
         return 0.0
     # Compare top-m internal variance modes (both sorted ascending).
-    ratios = pos0[-m:] / np.maximum(posp[-m:], eps_eig)
+    ratios = pos0[-m:] / np.maximum(posp[-m:], eig_tol0)
     delta_f = 0.5 * float(np.sum(np.log(np.maximum(ratios, 1.0))))
     return float(max(0.0, delta_f))
 
@@ -1307,7 +1527,8 @@ def _clamped_ortho_block_woodbury(
     intra-patch harmonic clamping ``+ harmonic_alpha`` when ``mode == "elastic"``.
     """
     p_set = {int(i) for i in patch_indices}
-    exp_factor = math.exp(float(beta) * float(clamp_delta_eps)) - 1.0
+    exp_arg = min(float(beta) * float(clamp_delta_eps), 700.0)
+    exp_factor = math.exp(exp_arg) - 1.0
 
     # Collect perturbed undirected edges (i < j) and their positive stiffness increments Δk > 0.
     edges_u: list[int] = []
@@ -1324,11 +1545,7 @@ def _clamped_ortho_block_woodbury(
             exp_inc = w_uv * exp_factor
             if v in p_set:
                 if u < v:
-                    inc = (
-                        float(exp_inc + harmonic_alpha)
-                        if mode == "elastic"
-                        else float(exp_inc)
-                    )
+                    inc = float(exp_inc + harmonic_alpha) if mode == "elastic" else float(exp_inc)
                     if inc > 0.0:
                         edges_u.append(u)
                         edges_v.append(v)
@@ -1351,19 +1568,18 @@ def _clamped_ortho_block_woodbury(
     # Compute G_0 @ B_P without materializing (N, m_e): (G_0 @ B_P)[:, e] = G_0[:, u] - G_0[:, v].
     g0_a_b = g0[ortho_arr][:, u_idx] - g0[ortho_arr][:, v_idx]  # (|A|, m_e)
     # B_P^T G_0 B_P (m_e, m_e):
-    bt_g0_b = (
-        g0[np.ix_(u_idx, u_idx)]
-        - g0[np.ix_(u_idx, v_idx)]
-        - g0[np.ix_(v_idx, u_idx)]
-        + g0[np.ix_(v_idx, v_idx)]
-    )
-    cap_mat = bt_g0_b + np.diag(1.0 / dk_arr)
+    bt_g0_b = g0[np.ix_(u_idx, u_idx)] - g0[np.ix_(u_idx, v_idx)] - g0[np.ix_(v_idx, u_idx)] + g0[np.ix_(v_idx, v_idx)]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        inv_dk = np.where(np.isfinite(dk_arr) & (dk_arr > 0.0), 1.0 / dk_arr, 0.0)
+    cap_mat = bt_g0_b + np.diag(inv_dk)
     cap_mat = 0.5 * (cap_mat + cap_mat.T)
 
-    try:
-        solved = linalg.solve(cap_mat, g0_a_b.T, assume_a="pos")
-    except linalg.LinAlgError:
-        solved = linalg.lstsq(cap_mat, g0_a_b.T)[0]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", linalg.LinAlgWarning)
+        try:
+            solved = linalg.solve(cap_mat, g0_a_b.T, assume_a="pos")
+        except (linalg.LinAlgError, linalg.LinAlgWarning):
+            solved = linalg.lstsq(cap_mat, g0_a_b.T)[0]
 
     gp_aa = g0[np.ix_(ortho_arr, ortho_arr)] - g0_a_b @ solved
     return 0.5 * (gp_aa + gp_aa.T)
@@ -1392,16 +1608,44 @@ def null_n5_virtual_clamping(
     if mode not in {"elastic", "kirchhoff"}:
         raise ValueError(f"mode must be 'elastic' or 'kirchhoff', got {mode!r}")
 
-    w = np.asarray(weight_matrix, dtype=float)
+    for pname, pval in (
+        ("beta", beta),
+        ("clamp_delta_eps", clamp_delta_eps),
+        ("harmonic_alpha", harmonic_alpha),
+    ):
+        if isinstance(pval, (bool, np.bool_)):
+            raise ValueError(f"{pname} must be a finite non-negative float, not bool.")
+        try:
+            pf = float(pval)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{pname} must be a finite non-negative float, got {pval!r}") from exc
+        if not math.isfinite(pf) or pf < 0.0:
+            raise ValueError(f"{pname} must be a finite non-negative float, got {pval!r}")
+    beta = float(beta)
+    clamp_delta_eps = float(clamp_delta_eps)
+    harmonic_alpha = float(harmonic_alpha)
+
+    w = _as_real_float_array(weight_matrix, "weight_matrix", reject_bool=True)
     n = w.shape[0]
     if w.shape != (n, n):
         raise ValueError(f"weight_matrix must be square, got {w.shape}")
     if not np.all(np.isfinite(w)):
         raise ValueError("weight_matrix contains non-finite values")
 
-    w_sym = 0.5 * (w + w.T)
+    # Symmetrize overflow-safely FIRST, zero diagonal, and clamp negatives BEFORE
+    # computing w_max so unrelated negative entries (e.g. -1e200) cannot poison scaling.
+    w_sym = 0.5 * w + 0.5 * w.T
     np.fill_diagonal(w_sym, 0.0)
     w_sym = np.maximum(w_sym, 0.0)
+
+    w_max = float(np.max(w_sym)) if w_sym.size > 0 else 0.0
+    if w_max > 0.0 and math.isfinite(w_max):
+        w_sym = w_sym / w_max
+        with np.errstate(over="ignore", invalid="ignore"):
+            scaled_alpha = float(harmonic_alpha) / w_max
+        eff_harmonic_alpha = float(scaled_alpha) if math.isfinite(scaled_alpha) else _DBL_MAX
+    else:
+        eff_harmonic_alpha = float(harmonic_alpha)
 
     ortho_arr = np.asarray(sorted({int(i) for i in ortho_indices if 0 <= int(i) < n}), dtype=int)
     site_arr = np.asarray(sorted({int(i) for i in site_indices if 0 <= int(i) < n}), dtype=int)
@@ -1412,13 +1656,15 @@ def null_n5_virtual_clamping(
     deg = np.sum(w_sym, axis=1)
     lap0 = np.diag(deg) - w_sym
     evals, evecs = linalg.eigh(lap0)
-    inv_evals = np.where(evals > 1e-10, 1.0 / np.maximum(evals, 1e-10), 0.0)
+    max_eval = float(np.max(evals)) if evals.size > 0 else 0.0
+    eig_tol = 1e-10 * max_eval if (max_eval > 0.0 and math.isfinite(max_eval)) else 1e-10
+    inv_evals = np.where(evals > eig_tol, 1.0 / np.maximum(evals, eig_tol), 0.0)
     g0 = (evecs * inv_evals[None, :]) @ evecs.T
     g0 = 0.5 * (g0 + g0.T)
     g0_aa = g0[np.ix_(ortho_arr, ortho_arr)]
 
     gp_site = _clamped_ortho_block_woodbury(
-        g0, w_sym, site_arr, ortho_arr, clamp_delta_eps, harmonic_alpha, mode, beta=beta
+        g0, w_sym, site_arr, ortho_arr, clamp_delta_eps, eff_harmonic_alpha, mode, beta=beta
     )
     obs_delta_f = _orthosteric_free_energy_shift(g0_aa, gp_site)
 
@@ -1429,22 +1675,16 @@ def null_n5_virtual_clamping(
             decoy_vals[idx_d] = 0.0
             continue
         gp_dec = _clamped_ortho_block_woodbury(
-            g0, w_sym, valid_p, ortho_arr, clamp_delta_eps, harmonic_alpha, mode, beta=beta
+            g0, w_sym, valid_p, ortho_arr, clamp_delta_eps, eff_harmonic_alpha, mode, beta=beta
         )
         decoy_vals[idx_d] = _orthosteric_free_energy_shift(g0_aa, gp_dec)
 
     n_decoys = decoy_vals.size
     if n_decoys > 0:
-        decoy_mean = float(np.mean(decoy_vals))
-        decoy_sd = float(np.std(decoy_vals, ddof=1)) if n_decoys > 1 else 0.0
-        z_score = float((obs_delta_f - decoy_mean) / decoy_sd) if decoy_sd > 1e-12 else 0.0
+        decoy_mean, decoy_sd, z_score = _safe_null_mean_sd_z(obs_delta_f, decoy_vals)
         p_emp = float((1 + int(np.sum(decoy_vals >= obs_delta_f))) / (n_decoys + 1))
-        mwu_gt = stats.mannwhitneyu(
-            np.array([obs_delta_f]), decoy_vals, alternative="greater"
-        )
-        mwu_two = stats.mannwhitneyu(
-            np.array([obs_delta_f]), decoy_vals, alternative="two-sided"
-        )
+        mwu_gt = stats.mannwhitneyu(np.array([obs_delta_f]), decoy_vals, alternative="greater")
+        mwu_two = stats.mannwhitneyu(np.array([obs_delta_f]), decoy_vals, alternative="two-sided")
         mwu_p_gt = _safe_pvalue(mwu_gt.pvalue)
         mwu_p_two = _safe_pvalue(mwu_two.pvalue)
     else:

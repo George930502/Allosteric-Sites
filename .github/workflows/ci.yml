@@ -16,6 +16,10 @@ concurrency:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,16 +29,19 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Set up Python
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
 
       - name: Sync locked dependencies
         run: uv sync --dev --frozen
 
-      - name: Lint (ruff)
+      - name: Lint (ruff check)
         run: uv run ruff check src tests scripts submissions
+
+      - name: Formatting check (ruff format)
+        run: uv run ruff format --check src tests scripts submissions
 
       - name: Verify locked benchmark manifests
         run: uv run evalpipe verify-manifests
@@ -43,4 +50,79 @@ jobs:
         run: uv run python scripts/repo_hygiene_check.py
 
       - name: Run structure-free unit tests
-        run: uv run pytest -v -m "not requires_structures" tests submissions
+        run: uv run pytest -v -m "not requires_structures" -W error::RuntimeWarning tests submissions
+
+      - name: Verify wheel and sdist builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_dist="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dist"' EXIT
+          uv build --wheel --sdist --out-dir "$tmp_dist"
+          uv run python -c '
+          import glob, posixpath, sys, tarfile, zipfile
+          wheels = sorted(glob.glob(sys.argv[1] + "/*.whl"))
+          assert len(wheels) == 1, f"Expected 1 wheel, found {wheels}"
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = set(zf.namelist())
+          required = "allostery/data/solver_provenance_catalog.json"
+          assert required in names, f"Missing {required} in {wheels[0]}"
+          stray_src = [n for n in names if n.startswith("src/")]
+          assert not stray_src, f"Unexpected src/ prefix entries in wheel: {stray_src[:5]}"
+          print(f"Verified wheel {wheels[0]} ({len(names)} files, includes {required})")
+
+          sdists = sorted(glob.glob(sys.argv[1] + "/*.tar.gz"))
+          assert len(sdists) == 1, f"Expected 1 sdist, found {sdists}"
+          forbidden_prefixes = (".local/", ".agents/", ".tools/", ".licenses/", ".internal/", "docs_zh/")
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              members = [m.name for m in tf.getmembers() if m.isfile()]
+          rel_members = [m.split("/", 1)[1] if "/" in m else m for m in members]
+          leaks = []
+          for rel in rel_members:
+              low = rel.lower()
+              base = posixpath.basename(low)
+              if (
+                  low.startswith(forbidden_prefixes)
+                  or base == "agents.md"
+                  or base == ".env"
+                  or base.startswith(".env.")
+              ):
+                  leaks.append(rel)
+          assert not leaks, f"Forbidden files leaked into sdist {sdists[0]}: {leaks[:10]}"
+          rel_set = set(rel_members)
+          for req in ("pyproject.toml", "README.md", "LICENSE", "CITATION.cff", "src/allostery/data/solver_provenance_catalog.json"):
+              assert req in rel_set, f"Missing required file {req} in sdist {sdists[0]}"
+          print(f"Verified sdist {sdists[0]} ({len(rel_members)} files, 0 leaks)")
+          ' "$tmp_dist"
+
+  quantum-circuit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Sync locked dependencies with quantum extra
+        run: uv sync --dev --extra quantum --frozen
+
+      - name: Verify Qiskit and Qiskit Aer availability
+        run: uv run python -c "import qiskit, qiskit_aer; print(qiskit.__version__, qiskit_aer.__version__)"
+
+      - name: Run quantum circuit equivalence tests (zero skips)
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run pytest -v -m "not requires_structures" -W error::RuntimeWarning tests/allostery/test_quantum_quantum_walks.py | tee /tmp/pytest_quantum.log
+          if grep -Eq "[0-9]+ skipped" /tmp/pytest_quantum.log; then
+            echo "ERROR: Expected 0 skipped Qiskit/Aer circuit equivalence tests!" >&2
+            exit 1
+          fi

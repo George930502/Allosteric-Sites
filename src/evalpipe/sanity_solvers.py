@@ -3,13 +3,15 @@
 Both solvers implement ``evalpipe.contract.AllostericSolver`` and serve as
 zero-parameter scientific controls:
 - ``RandomNoiseSolver``: seeded i.i.d. N(0, 1) noise (chance-level baseline).
-- ``NaiveProximitySolver``: negative Euclidean distance to orthosteric centroid
-  plus a pure distance-decay ``N x N`` matrix ``exp(-d_ij / 10.0)`` (zero diagonal),
+- ``NaiveProximitySolver``: negative Euclidean distance to the nearest orthosteric
+  residue (preventing homo-oligomer multi-copy centroid collapse) plus a pure
+  distance-decay ``N x N`` matrix ``exp(-d_ij / 10.0)`` (zero diagonal),
   demonstrating anti-proximity & Control 2A rejection.
 """
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Sequence
 
@@ -68,10 +70,15 @@ class RandomNoiseSolver:
 
 
 class NaiveProximitySolver:
-    """Proximity-bias control scoring ``-dist_to_orthosteric_centroid`` + distance-decay ``C``."""
+    """Proximity-bias control scoring ``-min_dist_to_orthosteric`` + distance-decay ``C``."""
 
     def __init__(self, decay_length_A: float = 10.0) -> None:
-        self.decay_length_A = float(decay_length_A)
+        if isinstance(decay_length_A, (bool, np.bool_)):
+            raise ValueError(f"decay_length_A must be positive and finite (non-bool), got {decay_length_A!r}.")
+        decay = float(decay_length_A)
+        if not math.isfinite(decay) or decay <= 0.0:
+            raise ValueError(f"decay_length_A must be positive and finite, got {decay_length_A!r}.")
+        self.decay_length_A = decay
         self.metadata = SolverMetadata(
             solver_name="naive_proximity",
             family="sanity_control",
@@ -82,7 +89,7 @@ class NaiveProximitySolver:
             uses_custom_graph=False,
             uses_external_ml=False,
             hyperparameters={"decay_length_A": self.decay_length_A},
-            version="0.1.0",
+            version="0.2.0",
         )
 
     def solve(
@@ -93,23 +100,22 @@ class NaiveProximitySolver:
         *,
         seed: int = 42,
     ) -> SolverOutput:
-        """Score residues by negative distance to orthosteric Cα centroid."""
+        """Score residues by negative Cα distance to the nearest orthosteric residue."""
         t0 = time.perf_counter()
         keys = [r.key for r in structure.residues]
         coords = np.asarray(structure.ca_coords, dtype=np.float64)
+        dmat = np.asarray(structure.ca_dmat, dtype=np.float64)
 
-        ortho_idx = [
-            structure.key_to_idx[k] for k in orthosteric_keys if k in structure.key_to_idx
-        ]
-        if ortho_idx:
-            centroid = np.mean(coords[ortho_idx], axis=0)
-        else:
+        unique_ortho = sorted({structure.key_to_idx[k] for k in orthosteric_keys if k in structure.key_to_idx})
+        if unique_ortho:
+            dists = np.min(dmat[:, unique_ortho], axis=1)
+        elif coords.shape[0] > 0:
             centroid = np.mean(coords, axis=0)
-
-        dists = np.linalg.norm(coords - centroid, axis=1)
+            dists = np.linalg.norm(coords - centroid, axis=1)
+        else:
+            dists = np.zeros(0, dtype=np.float64)
         scores = -dists
 
-        dmat = np.asarray(structure.ca_dmat, dtype=np.float64)
         c_mat = np.exp(-dmat / self.decay_length_A)
         np.fill_diagonal(c_mat, 0.0)
 

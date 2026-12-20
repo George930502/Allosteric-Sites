@@ -2,8 +2,8 @@ cff-version: 1.2.0
 type: software
 message: "If you use this benchmark, evaluation harness, or biophysical analysis in your research, please cite it using the metadata below."
 title: "Allosteric Sites: Scientific-Neutral Benchmark, Evaluation Harness, and Quantum-Biophysical Research Framework"
-version: "0.7.0"
-date-released: "2026-12-16"
+version: "0.8.0"
+date-released: "2026-12-20"
 license: MIT
 repository-code: "https://github.com/George930502/Allosteric-Sites"
 url: "https://github.com/George930502/Allosteric-Sites"
@@ -21,14 +21,18 @@ keywords:
   - scientific benchmark
 abstract: >-
   Allosteric Sites is a scientific-neutral benchmark, blind evaluation harness
-  (evalpipe 0.5.1 / Protocol v3.4), and modular biophysical research framework
+  (evalpipe 0.6.0 / Protocol v3.5), and modular biophysical research framework
   for allosteric site discovery. It provides the SHA-256 locked,
-  homology-partitioned v1.2 71-target benchmark suite (25 tier1_dev, 25
-  tier2_holdout, 7 tier3_challenge, and 14 size-matched aux_rigid_negatives),
-  Dual-Track representation parity enforcement, CPU-progress and remote-QPU
-  wall-clock liveness controls, adversarially audited statistical controls with
-  Within-Protein Z_spatial specificity, and 50 active certified baselines across
-  4 paradigms (classical physics, traditional ML, deep learning, and hybrid,
-  with Full and Zero-Leakage L2/L3 + Strict-L0 co-reporting), establishing
-  reproducible ceilings for quantum-biophysical solvers. Primary literature
-  references are maintained in docs/references.bib.
+  homology-partitioned v1.3 89-target 5-manifest benchmark suite (27 tier1_dev,
+  26 tier2_holdout, 7 tier3_challenge, 11 resolution- and size-matched
+  aux_rigid_negatives, and 18 aux_kinase_allostery), Track A/B/C representation
+  parity enforcement, 3-mode liveness controls (cpu_progress, gpu_simulator,
+  wall_clock), Two-Stage Quantum Invariance with connectivity_matrix
+  verification, adversarially audited statistical controls with Within-Protein
+  Z_spatial and Studentized Annular Contrast H*_ann specificity, and 44 active
+  certified baselines (m_global = 42 non-control baselines + 2 sanity controls,
+  plus 6 quarantined PAVA ablations) across 5 MECE paradigms (classical physics,
+  traditional ML, deep learning, hybrid across the 12-subtype lattice, and pure
+  quantum, with Full and Zero-Leakage L2/L3 + Strict-L0 co-reporting),
+  establishing reproducible ceilings for quantum-biophysical solvers. Primary
+  literature references are maintained in docs/references.bib.

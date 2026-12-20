@@ -2,37 +2,44 @@
 
 <!-- Briefly describe your solver/method or change and the scientific hypothesis being tested. -->
 
-- **Submission / Module Path:** `submissions/<your_method>/` or `src/allostery/<classical|ml|dl|hybrid>/`
-- **Solver Class & Version:** `<ClassName>` (`0.1.0`)
-- **4-Paradigm Taxonomy Group:** `classical` | `traditional_ml` | `deep_learning` | `hybrid` (`H-CC` / `H-CM` / `H-CD` / `H-MD`) | `quantum_propagator` | `coarse_grained` | `hardware_nisq` | `infrastructure`
+- **Change Type:** `Solver Submission` | `Core Research` | `Exploratory Note (experiments/research/)` | `Infrastructure / Docs`
+- **Target Path & Class *(if solver)*:** `submissions/<your_method>/` or `src/allostery/<paradigm>/` (`<ClassName>`)
+- **Track & Taxonomy *(if solver)*:** Track `A` | `B` | `C` — `classical` | `traditional_ml` | `deep_learning` | `hybrid (<subtype>)` | `quantum` *(see `src/evalpipe/contract.py`)*
 
 ---
 
-## Track Declaration
+## Core Integrity & CI Checklist
 
-- [ ] **Track A (Strict Representation Parity):** Uses ONLY the canonical `GraphBundle` (`uses_custom_graph=False`, `uses_external_ml=False`).
-- [ ] **Track B (Custom Representation / ML / DL / Hybrid):** Builds a custom graph/representation from `CleanedStructure` or uses external ML/priors (`uses_custom_graph=True` and/or `uses_external_ml=True`).
-- [ ] **Not a Solver PR** (documentation, tooling, or governance change).
-
----
-
-## Benchmark Integrity & Holdout Sanctity
-
-- [ ] **Zero Harness / Manifest Edits:** I confirm that `src/evalpipe/` and locked benchmark manifests were **NOT** modified in this PR (or this is an explicitly scoped infrastructure PR with full `make check-ci` and `make test` passing).
-- [ ] **Zero Ground-Truth Leakage:** My solver consumes ONLY `CleanedStructure`, `GraphBundle`, `orthosteric_keys`, and `seed`—no holo structures, no `allosteric_residues`, and no target-ID hardcoding.
-- [ ] **Holdout Anti-Peeking:** All development and hyperparameter tuning were performed strictly on `tier1_dev` (`n = 25`), with specificity calibration optionally on `aux_rigid_negatives` (`n = 14`). I did NOT inspect or tune on `tier2_holdout` (`n = 25`) or `tier3_challenge` (`n = 7`).
-- [ ] **Day-1 Fidelity Proof:** Equations, signs, default parameters, and `SE(3)` + residue-permutation invariance (`max |delta| <= 1e-6`, monomer + oligomer) are verified against primary literature/upstream reference; solver respects `structure.resolution_tier` (`R1`/`R2`/`R3`), declares `r3_policy`, and checks `structure.b_factor_valid`.
-- [ ] **ML/DL/Hybrid Leakage Audit *(if `uses_external_ml=True`)*:** Declared `training_source`, `taxonomy_group` (plus `hybrid_subtype` if `hybrid`), and `leakage_clean_targets` in `SolverMetadata` and co-reported Full `tier1_dev` (`n = 25`) alongside Zero-Leakage (`L2/L3` and `Strict-L0` via `evalpipe compare --target-ids`) metrics.
+- [ ] **`make check-ci` passes locally** (`ruff check`, `ruff format --check`, `evalpipe verify-manifests` `5/5 OK`, `scripts/repo_hygiene_check.py`, offline `pytest`).
+- [ ] **Holdout Sanctity & Harness Isolation:** `src/evalpipe/` and `data/benchmarks/*.json` were NOT modified (unless this is a dedicated infrastructure PR); all development and tuning used strictly `tier1_dev` (`n = 27`), `aux_rigid_negatives` (`n = 11`), or `aux_kinase_allostery` (`n = 18`) with zero inspection of `tier2_holdout` or `tier3_challenge`.
+- [ ] **Semantic Naming, Private-API Isolation & Tests:** Permanent scientific filenames only (zero process scars or versioned stems), zero `evalpipe._*`/`allostery._*` imports in `scripts/` or `submissions/`, and 1-to-1 mirrored structure-free unit tests included (`submissions/<method>/test_solver.py` via `evalpipe.testing`).
+- [ ] **Day-1 Fidelity & Invariance *(if solver)*:** Verified equations/defaults against primary paper or upstream code, verified `SE(3)` + permutation invariance (`--verify-invariance`), respected `R1`/`R2`/`R3` + `b_factor_valid`, and disclosed `uses_se3_canonicalization` + `raw_native_se3_drift`.
+- [ ] **SSOT & `250 KiB` Boundary:** Committed files under `experiments/` are strictly `<= 250 KiB (256,000 bytes)` (schema `v4.0.0` JSONs with zero MD-vs-JSON drift), bulky raw runs stay in gitignored `outputs/runs/`, and all Markdown links are repo-relative (zero `file://` URIs).
 
 ---
 
-## Engineering, Naming & Hygiene Checklist
+<details>
+<summary><strong>ML / DL / Learned Hybrid Checklist</strong> (expand & complete if <code>uses_external_ml=True</code>)</summary>
 
-- [ ] **`make check-ci` passes locally** (`ruff`, `evalpipe verify-manifests` 4/4 OK, `scripts/repo_hygiene_check.py` 0 violations, structure-free `pytest` pass).
-- [ ] **Semantic Naming & 1-to-1 Test Mirroring:** Permanent scientific module/test names only (no temporal/phase prefixes); structure-free unit test included verifying `isinstance(solver, AllostericSolver)`, finite `SolverOutput`, and seed determinism.
-- [ ] **Compact JSON & Living-Document Compliance:** Any committed summary JSONs under `experiments/results/` are strictly `<= 250 KiB` (`256,000` bytes), raw `evalpipe` JSONs remain in gitignored `outputs/runs/`, and narrative updates live in the single paradigm report under `experiments/benchmarks/{classical_physics,traditional_ml,deep_learning,hybrid_methods}.md` (plus `experiments/README.md` or `experiments/negative_results.md`).
-- [ ] **Repository Hygiene Confirmation:** No tracked binary/structural/cache/local-harness artifacts, no `file://` URI links, and no forbidden cross-package imports (see `ARCHITECTURE.md` and `make check-ci`).
-- [ ] *(Optional for solver PRs)* Paste `tier1_dev` `evalpipe compare` summary table below:
+- [ ] Declared non-empty `training_source` and explicit `taxonomy_group` (plus 12-value `hybrid_subtype` if `hybrid`) in `SolverMetadata`.
+- [ ] Audited training corpus for PDB ID, UniProt, and homology overlap against `v1.3` `tier1_dev` and populated `leakage_clean_targets` (updating `src/allostery/data/solver_provenance_catalog.json` if promoted to `src/allostery/`).
+- [ ] Co-reported Full `tier1_dev` (`n = 27`) alongside `L2/L3`-clean and `Strict-L0` zero-leakage subsets (`evalpipe compare --target-ids`).
+- [ ] External model checkpoints stay in gitignored `.tools/` and run inside `tempfile.TemporaryDirectory()` (`cwd=tmpdir`).
+
+</details>
+
+<details>
+<summary><strong>Quantum / Coarsened Hardware Checklist</strong> (expand & complete if <code>quantum</code> or <code>H-*Q</code>)</summary>
+
+- [ ] Declared explicit `hardware_tier`, `quantum_execution_mode`, `coarsening_regime` / `coarsening_k_blocks`, `liveness_mode`, and `invariance_mode` (`strict_deterministic <= 1e-6`, or `hardware_two_stage` at `shots >= 1000` with `QuantumPreMeasurementAuditable`).
+- [ ] Reported elementary `hardware_provenance` separating `data_loading_2q_gates` vs. `evolution_2q_gates` with `opaque_multi_qubit_unitary = False`.
+- [ ] Verified circuit equivalence tests pass under `uv sync --dev --extra quantum` (where gate-based circuits are implemented).
+
+</details>
+
+---
+
+### Optional `tier1_dev` Comparison Summary
 
 ```text
 <!-- Paste `evalpipe compare` output here if applicable -->

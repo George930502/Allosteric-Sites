@@ -1,6 +1,6 @@
-"""Shared classical physics utilities for allosteric baseline solvers.
+"""Classical physics mathematical utilities for allosteric baseline solvers.
 
-Provides classical-physics mathematical and toolchain helpers:
+Provides classical-physics linear-algebra, spectral, detrending, and toolchain helpers:
 - Symmetric weight cleaning and orthosteric seed aggregation
   (``clean_symmetric_weights``, ``aggregate_seed_scores``).
 - Exact symmetric Moore-Penrose graph Laplacian pseudoinverse with canonical
@@ -10,12 +10,10 @@ Provides classical-physics mathematical and toolchain helpers:
   (``isotonic_distance_detrend_scores``, ``isotonic_distance_detrend_matrix``).
 - Exact Amor & Barahona (2016) Eq. (13)-(14) conditional quantile regression
   scoring (``conditional_quantile_score``).
-- Anisotropic harmonic Hessian assembly and lowest-mode extraction
-  (``build_anm_hessian``, ``lowest_nonzero_modes``).
-- Classical external toolchain paths (``adfr_tool_path``, ``proflex_home_path``).
-
-Cross-paradigm structural/runtime utilities are re-exported from
-``allostery._shared`` for backward compatibility.
+- Anisotropic harmonic Hessian assembly, degenerate-multiplet grouping, and
+  lowest-mode extraction (``build_anm_hessian``, ``group_degenerate_modes``,
+  ``complete_degenerate_cutoff``, ``lowest_nonzero_modes``).
+- Classical external toolchain paths (``adfr_tool_path``).
 """
 
 from __future__ import annotations
@@ -29,19 +27,9 @@ from scipy.optimize import linprog
 from scipy.sparse import csc_matrix, eye, hstack
 
 from allostery._shared import (
-    DEFAULT_SOLVER_TIMEOUT_SEC,
-    REPO_ROOT,
-    biophys_python_path,
-    build_pdb_residue_lookup,
     canonical_permutation,
-    canonicalize_se3_structure,
-    degrade_structure_to_r3,
-    resolve_orthosteric_indices,
-    resolve_solver_timeout_sec,
     resolve_tool,
-    structure_coord_hash,
     tools_root,
-    write_cleaned_pdb,
 )
 
 
@@ -51,11 +39,6 @@ def adfr_tool_path(name: str) -> Path:
     if cand.exists() and cand.is_file():
         return cand
     return resolve_tool(name)
-
-
-def proflex_home_path() -> Path:
-    """Return the ``PROFLEX_HOME`` directory required by MSU ProFlex."""
-    return tools_root() / "repos" / "proflex" / "proflex" / "prog"
 
 
 def clean_symmetric_weights(W: np.ndarray) -> np.ndarray:
@@ -75,33 +58,47 @@ def aggregate_seed_scores(
     source_is_row: bool = True,
 ) -> np.ndarray:
     """Aggregate pairwise coupling from orthosteric seed residues, excluding self-pairs."""
-    n = pair_matrix.shape[0]
+    pair = np.asarray(pair_matrix, dtype=np.float64)
+    if pair.ndim != 2 or pair.shape[0] != pair.shape[1]:
+        raise ValueError(f"pair_matrix must be a square 2D array, got shape {pair.shape}")
+    n = pair.shape[0]
     if n == 0:
         return np.zeros(0, dtype=np.float64)
-    if not ortho_idx:
+
+    unique_ortho: list[int] = []
+    ortho_set: set[int] = set()
+    for raw_idx in ortho_idx:
+        idx = int(raw_idx)
+        if idx < 0:
+            idx += n
+        if idx < 0 or idx >= n:
+            raise IndexError(f"ortho_idx entry {raw_idx} out of bounds for size {n}")
+        if idx not in ortho_set:
+            ortho_set.add(idx)
+            unique_ortho.append(idx)
+
+    if not unique_ortho:
         if n == 1:
             return np.zeros(1, dtype=np.float64)
-        return np.sum(pair_matrix, axis=0 if source_is_row else 1) / float(n - 1)
+        off_diag = pair.copy()
+        np.fill_diagonal(off_diag, 0.0)
+        return np.sum(off_diag, axis=0 if source_is_row else 1) / float(n - 1)
 
-    ortho_arr = np.asarray(ortho_idx, dtype=np.int64)
-    ortho_set = {int(i) for i in ortho_idx}
-    scores = np.zeros(n, dtype=np.float64)
-
-    sub = pair_matrix[ortho_arr, :] if source_is_row else pair_matrix[:, ortho_arr].T
+    ortho_arr = np.asarray(unique_ortho, dtype=np.int64)
+    m = len(unique_ortho)
+    sub = (pair[ortho_arr, :] if source_is_row else pair[:, ortho_arr].T).copy()
+    sub[np.arange(m), ortho_arr] = 0.0
 
     col_sum = np.sum(sub, axis=0)
-    m = len(ortho_idx)
+    scores = np.zeros(n, dtype=np.float64)
     for i in range(n):
         if i in ortho_set:
-            if m > 1:
-                scores[i] = (col_sum[i] - pair_matrix[i, i]) / float(m - 1)
-            else:
-                scores[i] = 0.0
+            scores[i] = col_sum[i] / float(m - 1) if m > 1 else 0.0
         else:
             scores[i] = col_sum[i] / float(m)
 
     if m == 1 and n > 1:
-        o = int(ortho_idx[0])
+        o = unique_ortho[0]
         other_max = float(np.max(np.delete(scores, o)))
         scores[o] = other_max
     return scores
@@ -376,54 +373,119 @@ def build_anm_hessian(
     return 0.5 * (H + H.T)
 
 
+def _relative_eigval_gap(lam_lo: float, lam_hi: float) -> float:
+    """Scale-free relative gap ``|lam_hi - lam_lo| / max(|lam_lo|, |lam_hi|, 1e-12)``."""
+    return abs(lam_hi - lam_lo) / max(abs(lam_lo), abs(lam_hi), 1e-12)
+
+
+def group_degenerate_modes(
+    eigvals: np.ndarray,
+    *,
+    degeneracy_tol: float = 1e-5,
+) -> list[tuple[int, int]]:
+    """Partition ascending eigenvalues into contiguous ``[start, end)`` degenerate multiplets.
+
+    Two consecutive modes belong to the same multiplet when their scale-free relative
+    gap satisfies ``|lam[i] - lam[i - 1]| / max(|lam[i - 1]|, |lam[i]|, 1e-12) <= degeneracy_tol``.
+    """
+    vals = np.asarray(eigvals, dtype=np.float64).ravel()
+    m = int(vals.size)
+    if m == 0:
+        return []
+    tol = max(0.0, float(degeneracy_tol))
+    multiplets: list[tuple[int, int]] = []
+    start = 0
+    for idx in range(1, m):
+        if _relative_eigval_gap(float(vals[idx - 1]), float(vals[idx])) > tol:
+            multiplets.append((start, idx))
+            start = idx
+    multiplets.append((start, m))
+    return multiplets
+
+
+def complete_degenerate_cutoff(
+    eigvals: np.ndarray,
+    n_modes: int,
+    *,
+    degeneracy_tol: float = 1e-5,
+) -> int:
+    """Return cutoff index ``k_end >= min(n_modes, len(eigvals))`` completing any straddling multiplet.
+
+    Never truncates inside a degenerate eigenspace (consecutive relative eigenvalue gap
+    ``<= degeneracy_tol``), preserving exact ``O(d)`` subspace invariance on ``C_n``/``D_n``
+    symmetric homo-oligomers.
+    """
+    vals = np.asarray(eigvals, dtype=np.float64).ravel()
+    m = int(vals.size)
+    target = int(n_modes)
+    if m == 0 or target <= 0:
+        return 0
+    k_end = min(target, m)
+    tol = max(0.0, float(degeneracy_tol))
+    while k_end < m and _relative_eigval_gap(float(vals[k_end - 1]), float(vals[k_end])) <= tol:
+        k_end += 1
+    return k_end
+
+
 def lowest_nonzero_modes(
     H: np.ndarray,
     n_modes: int,
     n_components: int,
     zero_tol: float = 1e-8,
+    *,
+    complete_degenerate: bool = True,
+    degeneracy_tol: float = 1e-5,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Extract the lowest ``n_modes`` non-zero eigenmodes ``(eigvals, eigvecs)`` of 3N x 3N ``H``."""
-    dim = H.shape[0]
-    if dim <= 6:
+    """Extract the lowest ``n_modes`` non-zero eigenmodes ``(eigvals, eigvecs)`` of 3N x 3N ``H``.
+
+    Uses a path-independent, SE(3)- and permutation-invariant spectral noise floor
+    ``max(zero_tol, 1e-12 * ||H||_F)`` so partial and full ``eigh`` decompositions
+    reject float64 rigid-body zero-mode rounding noise without discontinuously dropping
+    genuine slow elastic modes on stiff Hessians.
+    When ``complete_degenerate=True``, extends the selection past ``n_modes`` to
+    complete any degenerate multiplet straddling the cutoff (relative gap ``<= degeneracy_tol``).
+    """
+    H_arr = np.asarray(H, dtype=np.float64)
+    dim = H_arr.shape[0]
+    if dim <= 6 or n_modes <= 0:
         return np.zeros(0, dtype=np.float64), np.zeros((dim, 0), dtype=np.float64)
 
-    k_req = min(dim, max(6 * n_components + n_modes + 6, n_modes + 12))
-    eigvals, eigvecs = eigh(H, subset_by_index=(0, k_req - 1))
-    scale = float(np.max(np.abs(eigvals))) if eigvals.size > 0 else 1.0
-    tol = max(zero_tol, zero_tol * max(scale, 1.0))
+    h_scale = float(np.linalg.norm(H_arr))
+    tol = max(float(zero_tol), 1e-12 * (h_scale if np.isfinite(h_scale) else 0.0))
+
+    k_req = min(dim, max(6 * n_components + n_modes + 8, n_modes + 16))
+    eigvals, eigvecs = eigh(H_arr, subset_by_index=(0, k_req - 1))
     nz = np.where(eigvals > tol)[0]
 
-    if nz.size < n_modes and k_req < dim:
-        eigvals, eigvecs = eigh(H)
-        scale = float(np.max(np.abs(eigvals))) if eigvals.size > 0 else 1.0
-        tol = max(zero_tol, zero_tol * max(scale, 1.0))
+    k_end = (
+        complete_degenerate_cutoff(eigvals[nz], n_modes, degeneracy_tol=degeneracy_tol)
+        if complete_degenerate
+        else min(n_modes, nz.size)
+    )
+    needs_full = nz.size < n_modes or (complete_degenerate and nz.size >= n_modes and k_end == nz.size)
+    if needs_full and k_req < dim:
+        eigvals, eigvecs = eigh(H_arr)
         nz = np.where(eigvals > tol)[0]
+        k_end = (
+            complete_degenerate_cutoff(eigvals[nz], n_modes, degeneracy_tol=degeneracy_tol)
+            if complete_degenerate
+            else min(n_modes, nz.size)
+        )
 
-    sel = nz[: min(n_modes, nz.size)]
+    sel = nz[:k_end]
     return eigvals[sel], eigvecs[:, sel]
 
 
 __all__ = [
-    "DEFAULT_SOLVER_TIMEOUT_SEC",
-    "REPO_ROOT",
     "adfr_tool_path",
     "aggregate_seed_scores",
-    "biophys_python_path",
     "build_anm_hessian",
-    "build_pdb_residue_lookup",
-    "canonical_permutation",
-    "canonicalize_se3_structure",
     "clean_symmetric_weights",
+    "complete_degenerate_cutoff",
     "compute_laplacian_pinv",
     "conditional_quantile_score",
-    "degrade_structure_to_r3",
+    "group_degenerate_modes",
     "isotonic_distance_detrend_matrix",
     "isotonic_distance_detrend_scores",
     "lowest_nonzero_modes",
-    "proflex_home_path",
-    "resolve_orthosteric_indices",
-    "resolve_solver_timeout_sec",
-    "resolve_tool",
-    "structure_coord_hash",
-    "write_cleaned_pdb",
 ]

@@ -1,6 +1,6 @@
 # System Architecture
 
-> **Design Objective:** Provide a domain-bounded, scientifically isolated, plug-and-play, and reproducible research software architecture for allosteric site discovery (`v0.7.0`). Every solver—classical physics, traditional ML, deep learning, hybrid, future Stage 2+ quantum propagator, or collaborator submission—plugs into a single immutable evaluation harness (`evalpipe 0.5.1` / `Protocol v3.4`) with AST-enforced one-way dependencies, Dual-Track & 4-Paradigm Taxonomy parity, and automated repository hygiene.
+> **Design Objective:** Provide a domain-bounded, scientifically isolated, plug-and-play, and reproducible research software architecture for allosteric site discovery (`v0.8.0`). Every solver—classical physics, traditional ML, deep learning, hybrid, pure quantum, or collaborator submission—plugs into a single immutable evaluation harness (`evalpipe 0.6.0` / `Protocol v3.5`) governed by AST-enforced dependency isolation and 10-Factor Policy-as-Code automation.
 
 ---
 
@@ -10,135 +10,164 @@ The repository separates frozen evaluation infrastructure, validated core method
 
 ```text
 src/
-├── evalpipe/                 # Layer 1: Frozen 16-Module Evaluation Harness (evalpipe 0.5.1 / Protocol v3.4)
-│   ├── cli.py                # Typer CLI (verify-manifests | inspect-structure | evaluate | compare | specificity | init-solver | export-inputs | evaluate-predictions)
-│   ├── contract.py           # Canonical AllostericSolver Protocol, SolverMetadata/SolverOutput, HybridSubtype, LivenessMode & report schemas
-│   ├── runner.py             # Dynamic importlib solver loader, holdout-guarded evaluator, SE(3)+permutation invariance & Nulls N1-N4 orchestration
-│   ├── watchdog.py           # Thread-safe contextvars liveness watchdog (cpu_progress + Stage-2+ wall_clock remote-QPU mode), os.wait4 & Docker polling/teardown
-│   ├── specificity.py        # Native Within-Protein Z_spatial calibration & co-primary log(N_surf)-residualized separation AUROC
-│   ├── exporter.py           # Ground-truth-free export-inputs (full structural/chemical/energetic parity + --unseeded) & offline evaluate-predictions
-│   ├── scaffold.py           # Canonical evalpipe init-solver starter solver & test_solver.py generator aligned with submissions/_template/
-│   ├── compare.py            # Fairness-guarded comparator, 4-Paradigm Taxonomy & Track A/B parity guard, SEED_REGIME_UNCOMPARABLE, one-sided dual Holm
-│   ├── sanity_solvers.py     # Built-in RandomNoiseSolver & NaiveProximitySolver sanity controls
-│   ├── models.py             # BenchmarkEntry, TierManifest, ResidueInfo & ProjectionResult Pydantic schemas (v1.2 4-tier)
-│   ├── manifests.py          # SHA-256 verification, Needleman-Wunsch alignment & multi-seed TM-score leakage audit
-│   ├── hygiene.py            # mmCIF parser (altLoc tie-breaking, MSE->MET), _asm1.cif fallback resolution, R1/R2/R3 guardrails, synthetic R1->R2/R3 & 300-pt rSASA
-│   ├── projection.py         # Hazen-probit Projection Layer (score_cohesion_sigma = 1.4), symmetry-collapsed Top-5 & native discrete pocket extraction
-│   ├── controls.py           # Control 1, single-patch symmetry-preserving Control 2A null, Within-Protein Z_spatial helpers & Nulls N1-N4
-│   ├── metrics.py            # Tie-averaged PR-AUC, AUROC, EF@5%/10%, max-JI@Top-K (JI>=0.25), per-instance multi-ligand DCA/DCC
-│   └── stats.py              # Dual-scale Holm-Bonferroni, one-sided Wilcoxon, order-invariant BCa, TOST, tolerance-aware anti-cancellation & nonparametric prevalence neutrality
+├── evalpipe/                 # Layer 1: Frozen 21-Module Evaluation Harness (evalpipe 0.6.0 / Protocol v3.5)
+│   ├── _version.py           # Canonical single source for HARNESS_VERSION, PROTOCOL_VERSION, DATASET_VERSION, DISTILLED_SCHEMA_VERSION
+│   ├── _validation.py        # Strict real-float, non-bool, int64, constant-array, duplicate-JSON-key & target_ids validators
+│   ├── cli.py                # Typer CLI wrapper (10 subcommands; see submissions/README.md)
+│   ├── contract.py           # AllostericSolver Protocol, SolverMetadata/SolverOutput, 5-Paradigm/Quantum enums & schema v4.0.0 Distilled* models
+│   ├── runner.py             # Dynamic importlib solver loader, holdout-guarded evaluator, target_ids subsetting & Nulls N1-N4
+│   ├── connectivity.py       # 5-axis N x N connectivity validation, Kirchhoff CFB, Rice R^2, distance-stratified & residualized Axis 3, Axis 5 comparison
+│   ├── invariance.py         # SE(3) + residue-permutation invariance (scores + connectivity_matrix), Two-Stage Quantum verification & overflow-safe Spearman
+│   ├── testing.py            # Public collaborator test kit (build_synthetic_test_structure, assert_solver_contract, assert_se3_permutation_invariance)
+│   ├── watchdog.py           # Thread-safe contextvars 3-mode liveness watchdog (cpu_progress | gpu_simulator | wall_clock; legacy optional Docker fallback)
+│   ├── specificity.py        # Within-Protein Z_spatial & Studentized Annular Contrast H*_ann calibration with log(N_surf) residualization
+│   ├── exporter.py           # Ground-truth-free export-inputs (--unseeded, invariance probes) & offline evaluate-predictions
+│   ├── scaffold.py           # Canonical evalpipe init-solver generator emitting solver.py + test_solver.py (using evalpipe.testing)
+│   ├── compare.py            # Fairness-guarded comparator, 5-Paradigm & Track A/B/C parity guard, SEED_REGIME_UNCOMPARABLE & dual-scale Holm
+│   ├── sanity_solvers.py     # Built-in RandomNoiseSolver & NaiveProximitySolver (deduplicated min orthosteric distance)
+│   ├── models.py             # BenchmarkEntry, TierManifest, ResidueInfo, ResolutionTier, ProjectedSite & ProjectionResult
+│   ├── manifests.py          # SHA-256 verification (5/5 manifests), entry_seq_bounds, Needleman-Wunsch & Kabsch/TM-score utilities
+│   ├── hygiene.py            # mmCIF parser (altLoc tie-breaking, modified-residue remapping), _asm1 fallback, R1/R2/R3 guardrails (attractive R3 eps_nc) & 300-pt rSASA
+│   ├── projection.py         # Hazen-probit Projection Layer (score_cohesion_sigma = 1.4, block-tie medoid fix), symmetry-collapsed Top-5 & discrete pockets
+│   ├── controls.py           # Control 1, single-patch symmetry-preserving Control 2A null, Z_spatial / H*_ann helpers & Nulls N1-N4
+│   ├── metrics.py            # Tie-averaged PR-AUC, AUROC, EF@5%/10%, max-JI@Top-K (JI>=0.25), multi-ligand DCA/DCC & connectivity re-exports
+│   └── stats.py              # Dual-scale Holm-Bonferroni, one-sided Wilcoxon (clamped r_rb), order-invariant BCa, TOST, anti-cancellation & prevalence neutrality
 │
-└── allostery/                # Layer 2: Validated Core Research Library (Symmetric 4-Paradigm Layout)
+└── allostery/                # Layer 2: Validated Core Research Library (16 Modules + Packaged Data Catalog; __version__ = "0.8.0")
     ├── interface.py          # Re-export of canonical evalpipe.contract symbols
-    ├── _shared.py            # Shared cross-paradigm helpers (SE(3) canonicalization, hashing, subprocess/tempdir helpers, .tools/ resolution)
-    ├── _learned_shared.py    # Shared learned-solver utilities (v1.2 L2/L3 + Strict-L0 leakage registry, dual SE(3) drift, runtime adapters)
-    ├── registry.py           # Centralized canonical solver registry & metadata lookup across all 50 active v1.2 baselines
-    ├── classical/            # Pure Classical Physics (25 active zero-ML solvers + 2 sanity controls; 4 semantic modules + _shared.py)
-    │   ├── _shared.py              # Classical-specific coordinate, graph & binary utilities
-    │   ├── graph_diffusion.py      # STT/Kirchhoff resistance & compliance, GNM-Markov, Bond-to-Bond (Track A & BagPype), RIN Betweenness
-    │   ├── elastic_networks.py     # GNM/ANM PRS, ESSA (Track A & ProDy), SBSMMA, GNM Transfer Entropy
-    │   ├── percolation_rigidity.py # Ohm stochastic percolation, ProFlex/FIRST rigidity percolation, AWSEM Frustratometer
+    ├── _shared.py            # Shared cross-paradigm helpers (SE(3) canonicalization, hashing, tempdir subprocess helpers, .tools/ resolution)
+    ├── _ml_runtime.py        # Shared learned-solver runtime & provenance loader reading packaged solver_provenance_catalog.json via importlib.resources
+    ├── registry.py           # Single-source active registry (get_solver_registry, list_solvers, get_solvers) + ablation_registry + public provenance accessors
+    ├── data/
+    │   └── solver_provenance_catalog.json  # Packaged v1.3 L2/L3 + Strict-L0 clean target lists & verified checkpoint SHA-256 digests
+    ├── classical/            # Pure Classical Physics & Quantum-Inspired (5 modules; uses_external_ml=False)
+    │   ├── _physics_math.py        # Classical coordinate, graph, spectral & binary utilities
+    │   ├── graph_diffusion.py      # STT/Kirchhoff, GNM-Markov, Bond-to-Bond (Track A & BagPype), RIN Betweenness, QDGP (Saarinen 2024)
+    │   ├── elastic_networks.py     # GNM/ANM PRS, ESSA (Track A & ProDy), SBSMMA (Hinsen 2000 springs), GNM Transfer Entropy
+    │   ├── percolation_rigidity.py # Ohm stochastic percolation, AWSEM Frustratometer
     │   └── cavity_geometry.py      # Zero-ML FPocket Volume (HEADER 10), GHECOM, pyKVFinder, AutoSite/AutoGrid4
-    ├── ml/                   # Pure Traditional Machine Learning (3 solvers; uses_external_ml=True)
-    │   └── pocket_descriptors.py   # FPocket Pocket Score (HEADER 0 PLS), FPocket Drug Score (GLM), P2Rank v2.5.1 (RF)
-    ├── dl/                   # Pure Deep Learning (13 solvers across 3 architectural modules; uses_external_ml=True)
+    ├── ml/                   # Pure Traditional Machine Learning (1 module; uses_external_ml=True)
+    │   └── pocket_descriptors.py   # FPocket Pocket Score (HEADER 0), FPocket Drug Score (HEADER 1), P2Rank v2.5.1
+    ├── dl/                   # Pure Deep Learning (3 modules; uses_external_ml=True)
     │   ├── voxel_cnn.py            # 3D Voxel CNNs: Kalasanty, PUResNet v1
-    │   ├── geometric_gnn.py        # 3D Geometric GNNs/Transformers: PocketMiner, PeSTo, GrASP, VN-EGNN, UniSite-3D
-    │   └── plm_foundation.py       # PLM & Foundation Probes: BindEmbed21, CryptoBench, UniSite-1D, Seq2Pocket, Seq2Pocket-CBS, AF2BIND
-    └── hybrid/               # Formal 4th Paradigm: Hybrid Solvers (7 active solvers across H-CC / H-CM / H-CD / H-MD)
-        ├── classical_hybrid.py     # Zero-ML H-CC hybrids: APOP, ESSA+FPocket
-        └── learned_hybrid.py       # Learned H-CM / H-CD / H-MD hybrids: AlloPred, DeepPocket, DeepAllo, MEF-AlloSite, IFSite
+    │   ├── geometric_gnn.py        # 3D Geometric GNNs/Transformers: PocketMiner, PeSTo, GrASP, VN-EGNN, UniSite-3D (R3-native)
+    │   └── foundation_models.py    # PLM & Foundation Probes: BindEmbed21, CryptoBench, UniSite-1D, Seq2Pocket, Seq2Pocket-CBS, AF2BIND
+    ├── hybrid/               # Formal 4th Paradigm: Hybrid Solvers (2 modules; H-CC..H-CMDQ)
+    │   ├── classical_hybrid.py     # Zero-ML H-CC hybrids: APOP, ESSA+FPocket
+    │   └── learned_hybrid.py       # Learned H-CM/H-CD/H-MD/H-CMD hybrids: AlloPred, DeepPocket, IFSite, DeepAllo, MEF-AlloSite
+    └── quantum/              # Formal 5th Paradigm: Pure Quantum Solvers (1 module; uses_external_ml=False)
+        └── quantum_walks.py        # CTQW-RIN (Mohtashim, Sajjan & Kais 2026; Eq. 17/30 pinching + K<=16 Qiskit/Aer equivalence + 2q gate accounting)
 
 submissions/                  # Layer 3: Collaborator & Experimental Method Sandbox
-├── README.md                 # Fixed-vs-Flexible Dual-Track guide, Python & JSON workflows, holdout rules
-└── _template/                # Reference Track A/B solver.py + structure-free unit test
+├── README.md                 # 3-step quickstart, evalpipe CLI reference, native Linux setup & Track A/B/C reference
+└── _template/                # Reference solver.py + structure-free test_solver.py (via public evalpipe.testing)
 
-experiments/                  # Layer 4: Committed Research Progress Ledger (SSOT)
-├── README.md                 # Executive 4-paradigm leaderboard, active roadmap & Stage 2+ extension contract
-├── benchmarks/               # Single living report per paradigm (classical_physics.md, traditional_ml.md, deep_learning.md, hybrid_methods.md)
-├── results/                  # Compact summary JSONs (<= 250 KB each; *_tier1_*.json, deep_learning_tier1_leakage_comparisons.json, cross_paradigm_champions.json)
-└── negative_results.md       # Permanent falsification & negative-results ledger (NR-000-NR-007)
+experiments/                  # Layer 4: Committed Research Progress Ledger (SSOT, every file <= 250 KiB)
+├── README.md                 # Executive 5-paradigm leaderboard, cross-platform parity gate & research hub index
+├── benchmarks/               # 5 strictly required living paradigm reports (classical_physics, traditional_ml, deep_learning, hybrid_methods, quantum)
+├── results/                  # 29 Pydantic-validated schema v4.0.0 panel-separated JSONs (<= 250 KiB = 256,000 bytes each)
+├── research/                 # Active Stage 2+ exploratory proposals, sweeps & quantum_solution_roadmap.md
+└── negative_results.md       # Permanent falsification & negative-results ledger (NR-000-NR-008)
+
+docs/                         # Evergreen Scientific & Engineering Documentation
+├── background/               # Challenge scope & locked v1.3 benchmark target catalog
+├── theory/                   # Biophysical foundations, tier1_dev atlas, literature survey & open problems
+├── protocol/                 # Locked evaluation_protocol.md (Protocol v3.5) & benchmark_design_sop.md
+├── adr/                      # Architecture Decision Records (ADR-0001..ADR-0005)
+└── references.bib            # Canonical BibTeX bibliography (100% DOI coverage of benchmark_target_catalog.md)
 ```
 
-*(Empty Stage 2+ placeholder packages are intentionally omitted until implementation begins; disqualified/retired dead code is permanently documented in [experiments/negative_results.md](experiments/negative_results.md).)*
+*(Disqualified and retired solvers are permanently documented in [experiments/negative_results.md](experiments/negative_results.md) and guarded in [scripts/repo_hygiene_check.py](scripts/repo_hygiene_check.py).)*
 
-### Strict One-Way Dependency Rules (AST-Enforced)
+### Strict One-Way & Private-API Dependency Rules (AST-Enforced)
 
 ```mermaid
 flowchart LR
-    EVAL["src/evalpipe/<br/>(Frozen Harness + evalpipe.contract)"]
-    ALLO["src/allostery/<br/>(Core Validated Solvers)"]
-    SUB["submissions/<br/>(Teammate & Prototype Solvers)"]
+    EVAL["src/evalpipe/<br/>(Frozen Harness + Public APIs)"]
+    ALLO["src/allostery/<br/>(Core 5-Paradigm Solvers)"]
+    SUB["submissions/ & scripts/<br/>(Collaborators & Automation)"]
 
-    ALLO -- "static import: evalpipe.contract,<br/>CleanedStructure, GraphBundle" --> EVAL
-    SUB -- "static import: evalpipe.contract,<br/>CleanedStructure, GraphBundle" --> EVAL
+    ALLO -- "static import: evalpipe.contract,<br/>hygiene, manifests" --> EVAL
+    SUB -- "public APIs only<br/>(ZERO evalpipe._* / allostery._*)" --> EVAL
+    SUB -- "public registry/accessors only" --> ALLO
     EVAL -. "dynamic importlib load only<br/>(ZERO static imports of solvers)" .-> ALLO
     EVAL -. "dynamic importlib load only<br/>(ZERO static imports of solvers)" .-> SUB
 ```
 
-1. **`evalpipe` never statically imports `allostery` or `submissions`.** `evalpipe.runner` loads solvers dynamically via `importlib` at runtime so metrics, nulls, projection, and comparisons cannot inspect solver internals.
-2. **`allostery` and `submissions` depend one-way on `evalpipe.contract` and `evalpipe.hygiene`**, guaranteeing identical structure cleaning and resolution guardrails (`R1`/`R2`/`R3`).
-3. **`src/*` never imports `scripts/` or `tests/`.** Sibling paradigm packages under `src/allostery/{classical,ml,dl,hybrid}` stay cleanly decoupled via `_shared.py` and `_learned_shared.py`.
-4. **Automated Enforcement:** [scripts/repo_hygiene_check.py](scripts/repo_hygiene_check.py) parses the Python AST of every file under `src/` on every `make hygiene` and `make check-ci` run.
+1. **`src/evalpipe/` never statically imports `allostery` or `submissions`.** `evalpipe.runner.load_solver` loads solvers dynamically at runtime so metrics, nulls, projection, and comparisons remain blind to solver internals.
+2. **`src/*` never imports `scripts/` or `tests/`.** Subpackage registries under `src/allostery/{classical,ml,dl,hybrid,quantum}` are derived dynamically from the single-source `allostery.registry` (`get_solver_registry()`, `list_solvers()`, `get_solvers()`, and `ablation_registry`).
+3. **`scripts/` and `submissions/` never import private `evalpipe._*` or `allostery._*` modules or single-underscore symbols** (allowing only `__version__`). Collaborator tests use public `evalpipe.testing`, and scripts read provenance via public `allostery.registry.{get_tier1_leakage_clean_targets,get_tier1_strict_l0_clean_targets,get_verified_checkpoint_sha256}`.
+4. **Automated Enforcement:** [scripts/repo_hygiene_check.py](scripts/repo_hygiene_check.py) verifies all AST import and private-API boundaries on every `make hygiene` and `make check-ci` run.
 
 ---
 
-## 2. `evalpipe 0.5.1` (`Protocol v3.4`) Contract & Data Flow
+## 2. `evalpipe 0.6.0` (`Protocol v3.5`) Contract & Data Flow
 
 ```mermaid
 flowchart LR
-    MAN["data/benchmarks/<br/>4 SHA-256 Locked v1.2 Tiers"]
+    MAN["data/benchmarks/<br/>5 SHA-256 Locked v1.3 Tiers"]
     HYG["evalpipe.hygiene<br/>_asm1 Fallback + R1/R2/R3<br/>+ GraphBundle + Covariates"]
-    SOL["AllostericSolver<br/>(allostery/* or submissions/*)<br/>evalpipe.watchdog (cpu_progress / wall_clock)"]
+    SOL["AllostericSolver<br/>(allostery/* or submissions/*)<br/>evalpipe.watchdog (cpu / gpu / wall_clock)"]
     PROJ["evalpipe.projection<br/>Hazen Probit + Symmetry-Collapsed Top-5"]
-    MET["evalpipe.{metrics,controls,specificity,stats,compare}<br/>Tie-Avg PR-AUC, AUROC, Nonparametric Neutrality,<br/>Size-Residualized Z_spatial, One-Sided Dual Holm"]
+    MET["evalpipe.{metrics,connectivity,invariance,controls,specificity,stats,compare}<br/>Tie-Avg PR-AUC, AUROC, Axis 1-5 Connectivity,<br/>Z_spatial & H*_ann Specificity, One-Sided Dual Holm"]
 
     MAN --> HYG --> SOL --> PROJ --> MET
 ```
 
-- **Canonical `AllostericSolver` Contract ([src/evalpipe/contract.py](src/evalpipe/contract.py)):**
-  - `SolverMetadata`: immutable declaration of `solver_name`, `family`, `paradigm`, `taxonomy_group`, optional `hybrid_subtype` (`H-CC`/`H-CM`/`H-CD`/`H-MD`), `track` (`A`/`B`/`C`), `r3_policy`, `liveness_mode` (`"cpu_progress"` default or `"wall_clock"` for remote QPU queues), `uses_orthosteric_seed`, `uses_custom_graph`, `uses_external_ml`, optional `training_source` & `leakage_clean_targets`, `hyperparameters`, and `version`.
-  - `SolverOutput`: validated per-residue scores (`residue_keys`, `residue_scores`), optional symmetric $N \times N$ `connectivity_matrix`, `metadata`, and `runtime_sec`; constant/non-finite distal outputs are flagged `failed_degenerate`.
-  - `AllostericSolver.solve(structure, graph, orthosteric_keys, *, seed=42) -> SolverOutput`.
-- **Protocol `v3.4` Safeguards (full mathematical spec in [docs/protocol/evaluation_protocol.md](docs/protocol/evaluation_protocol.md)):**
-  - **4-Paradigm Taxonomy & Parity:** Symmetrical evaluation of `classical`, `traditional_ml`, `deep_learning`, and `hybrid` under single static apo parity, runtime blind seed stripping (`effective_ortho = []` when `uses_orthosteric_seed = False`), `SEED_REGIME_UNCOMPARABLE` guard, and native `--target-ids` / `--exclude-targets` Zero-Leakage subset comparisons.
-  - **Statistical Decision Contract:** One-sided superiority step-down Holm–Bonferroni (`m_paradigm` + `m_global = 48`) on tie-averaged `PR-AUC`, directional `AUROC` non-regression, **nonparametric prevalence-neutrality co-gate** (`prevalence_neutrality_nonparametric_check`), order-invariant BCa bootstrap (`n_resamples = 4000`), tolerance-aware anti-cancellation, 50/50 IPW non-regression, and stratum-pure cluster collapsing.
-  - **Holdout Anti-Peeking & Export Parity:** `tier2_holdout` and `tier3_challenge` raise `PermissionError` without explicit unlock flags (`--confirm-one-shot-holdout`, `--unlock-tier3`). `evalpipe.exporter` exports complete ground-truth-free JSON bundles (`export-inputs`) and evaluates offline predictions (`evaluate-predictions --require-invariance`) identically to native Python runs.
+### Canonical `AllostericSolver` Contract ([src/evalpipe/contract.py](src/evalpipe/contract.py))
+
+Complete field definitions and Pydantic enum validators live in [src/evalpipe/contract.py](src/evalpipe/contract.py) and [docs/protocol/evaluation_protocol.md](docs/protocol/evaluation_protocol.md). At a glance:
+
+| Contract Component | Role | Key Fields / Guarantees |
+| :--- | :--- | :--- |
+| **`AllostericSolver`** | Runtime protocol | `metadata: SolverMetadata` and `solve(structure, graph, orthosteric_keys, *, seed=42) -> SolverOutput` |
+| **`SolverMetadata` (Taxonomy & Track)** | Scientific classification | `solver_name`, `family`, `paradigm`, `taxonomy_group` (5 MECE paradigms + `sanity_control`), `hybrid_subtype` (12-value lattice), `track` (`A` \| `B` \| `C`), `uses_orthosteric_seed`, `uses_custom_graph`, `consumes_canonical_graph` |
+| **`SolverMetadata` (ML & Leakage)** | External-training audit | `uses_external_ml`, `training_source`, `leakage_clean_targets` (backed by `src/allostery/data/solver_provenance_catalog.json` for core baselines) |
+| **`SolverMetadata` (Quantum & Execution)** | Realism & runtime guards | `r3_policy`, `liveness_mode`, `invariance_mode` (`strict_deterministic` \| `hardware_two_stage`), `quantum_execution_mode`, `hardware_tier`, `coarsening_regime`, `coarsening_k_blocks`, `hardware_provenance`, `uses_se3_canonicalization`, `raw_native_se3_drift` |
+| **`SolverOutput`** | Validated predictions | Finite `residue_keys` / `residue_scores`, optional symmetric $N \times N$ `connectivity_matrix` (Axis 1–5 + SE(3) invariance), optional `block_assignments`, `compute_breakdown`, `runtime_sec` |
+| **`Distilled*` (Schema `v4.0.0`)** | Compact JSON panels | Panel-separated models powering `experiments/results/*.json`: `*_tier1_summary`, `*_tier1_comparisons`, `*_tier1_leakage_comparisons`, `*_tier1_ablations`, `*_aux_rigid_specificity`, `*_aux_kinase_summary`, `cross_paradigm_tier1_champions` |
+
+### Protocol `v3.5` Runtime & Compute Safeguards
+- **Holdout Anti-Peeking & Export Parity:** `tier2_holdout` and `tier3_challenge` raise `PermissionError` without explicit CLI unlock flags (`--confirm-one-shot-holdout`, `--unlock-tier3`). `evalpipe.exporter` exports ground-truth-free JSON bundles and evaluates offline predictions with exact parity to native Python runs.
+- **Native Linux Compute (`uv + micromamba`):** External biophysical and ML/DL toolchains run natively on Linux inside `tempfile.TemporaryDirectory()` (`cwd=tmpdir`) using `.tools/` environments (`ALLOSTERY_TOOLS_DIR`). `evalpipe.watchdog` monitors process/descendant CPU (`cpu_progress`), GPU utilization (`gpu_simulator`), or cloud QPU wall time (`wall_clock`), retaining Docker polling solely as a legacy optional fallback when containers are used. See [ADR-0004](docs/adr/0004-native-linux-compute-and-zero-md-inference.md).
 
 ---
 
-## 3. Repository Directories, 1-to-1 Test Mirroring & Git Boundaries
-
-### Shared Tracked Directories
-
-| Directory | Purpose | Concrete Examples |
-| :--- | :--- | :--- |
-| **`src/evalpipe/`** | Frozen 16-module evaluation harness | `cli.py`, `contract.py`, `runner.py`, `watchdog.py`, `specificity.py`, `exporter.py`, `scaffold.py`, `compare.py`, `stats.py` |
-| **`src/allostery/`** | Core 4-paradigm discovery library | `_shared.py`, `_learned_shared.py`, `registry.py`, `interface.py`, `classical/*.py`, `ml/pocket_descriptors.py`, `dl/*.py`, `hybrid/*.py` |
-| **`submissions/<method>/`** | Collaborator & prototype solver sandboxes | `submissions/<method>/solver.py`, `submissions/<method>/test_solver.py` (scaffolded by `evalpipe init-solver`) |
-| **`experiments/`** | Committed research progress hub (4 living reports + `<= 250 KB` JSONs) | `experiments/README.md`, `experiments/benchmarks/*.md`, `experiments/results/{*_tier1_*.json,cross_paradigm_champions.json}`, `experiments/negative_results.md` |
-| **`data/benchmarks/`** | SHA-256 locked `v1.2` manifests & leakage audit | `tier1_dev.json`, `tier2_holdout.json`, `tier3_challenge.json`, `aux_rigid_negatives.json`, `manifest_hashes.json`, `leakage_audit.json` |
-| **`docs/`** | Living scientific docs & canonical BibTeX bibliography | `docs/background/`, `docs/theory/`, `docs/protocol/`, `docs/references.bib` |
-| **`tests/`** | **CI-enforced strict 1-to-1 semantic mirroring** | `tests/evalpipe/test_<mod>.py` (`16` files), `tests/allostery/test_[<domain>_]<mod>.py` (`14` files), `tests/scripts/test_<script>.py` (`6` files) |
-| **`scripts/`** | Operational data, unified benchmark & hygiene scripts | `fetch_structures.py`, `build_manifests.py`, `run_benchmarks.py`, `profile_tier1_allostery.py`, `reference_biochemistry_r1.py`, `repo_hygiene_check.py` |
+## 3. Repository Boundaries & 10-Factor Policy-as-Code Governance
 
 ### Git Commit Boundary vs. `.gitignore`
 
-- **Committed to Git:** `src/`, `submissions/`, `tests/`, `scripts/`, `docs/` (including `docs/references.bib`), `experiments/` (`README.md`, `benchmarks/*.md`, `results/*.json` `<= 250 KB` each, `negative_results.md`), deterministic JSON manifests & structural analyses under `data/benchmarks/*.json` and `data/structures/*.json`, and root governance/packaging files.
+- **Committed to Git:** `src/` (including `src/allostery/data/solver_provenance_catalog.json`), `submissions/`, `tests/`, `scripts/`, `docs/` (including `docs/adr/` and `docs/references.bib`), `experiments/` (every file `<= 250 KiB = 256,000 bytes`), deterministic JSON manifests and structural atlases under `data/benchmarks/*.json` and `data/structures/*.json`, and root packaging/governance files.
 - **Excluded via `.gitignore` (local artifacts & external toolchains):**
-  - Structural & binary formats globally: `*.cif`, `*.pdb`, `*.sqlite`, `*.db`, `*.pdf`, plus `data/structures/alphafold/*` (restored via `make fetch-structures`).
-  - Raw benchmark runs & caches: `outputs/` (except `.gitkeep`), `data/cache/`, `data/downloads/`, `data/corpus*/`.
-  - Local external solver binaries & pretrained checkpoints: `.tools/` (resolved by `src/allostery/_shared.py` and `src/allostery/_learned_shared.py`; wrappers execute external binaries inside `tempfile.TemporaryDirectory()` with `cwd=tmpdir` and skip cleanly in offline CI).
-  - Secrets, virtual environments & build/test caches: `.env`, `.venv/`, `dist/`, `build/`, `.coverage`, `htmlcov/`, `.pytest_cache/`, `.ruff_cache/`, `__pycache__/`.
+  - Structural & binary formats globally: `*.cif`, `*.pdb`, `*.sqlite`, `*.db`, `*.pdf`, plus `data/structures/alphafold/*` (preserving `.gitkeep`; reconstructed via `make fetch-structures`).
+  - Raw benchmark runs, caches & external toolchains: `outputs/*` (preserving `.gitkeep`), `data/cache/`, `data/downloads/`, `data/corpus*/`, `.tools/`, `.licenses/`.
+  - Local environments, caches & personal tooling: `.env`, `.venv/`, `.agents/`, `.local/`, `.internal/`, `docs_zh/`, `AGENTS.md`, `src/*/AGENTS.md`, build/test caches.
 
 Full data provenance and reconstruction commands live in [data/DATA_MANIFEST.md](data/DATA_MANIFEST.md).
 
+### 10-Factor Policy-as-Code Gatekeeper ([scripts/repo_hygiene_check.py](scripts/repo_hygiene_check.py))
+
+Every push and PR runs `make check-ci` (Python `3.11` & `3.13` plus a dedicated `quantum-circuit-tests` job in CI), which enforces the 10-Factor Policy-as-Code gates documented in [ADR-0005](docs/adr/0005-ten-factor-information-governance-and-policy-as-code.md):
+
+1. **AST One-Way & Private-API Isolation:** Enforces `src/evalpipe` independence, `src/*` isolation from `scripts/`/`tests/`, and zero private `_` imports in `scripts/` and `submissions/`.
+2. **Git Tracking & `250 KiB (256,000 bytes)` Size Cap:** Blocks forbidden prefixes/extensions from Git and caps every file under `experiments/` at `256,000` bytes.
+3. **Semantic Naming & Zero Process Scars:** Bans versioned/temporal filename stems (`_v\d+`, `expansion`, `hardening`, `audit`, `draft`, `final`, `stage\d+_`) and internal process-ticket IDs across evergreen code, docs, living reports, and `CHANGELOG.md >= 0.8.0`.
+4. **Portable Markdown Links & Stale/Host Guards:** Requires repo-relative links (zero `file://` URIs), verifies all link targets exist, and bans private workstation hostnames, local home paths, and retired solver identifiers.
+5. **Cross-File Version Sync:** Asserts `pyproject.toml` == `allostery.__version__` == `CITATION.cff` and matches `src/evalpipe/_version.py` constants against every `experiments/results/*.json`.
+6. **Schema `v4.0.0` Result JSON Provenance:** Enforces strict RFC-8259 JSON, panel-separated naming grammar, locked `manifest_sha256`, `schema_version == "4.0.0"`, and clean non-`-dirty` `git_commit_sha` on committed results.
+7. **Automated MD-vs-JSON Numeric SSOT Parity:** Cross-checks primary `tier1_dev` leaderboard rows in `experiments/benchmarks/*.md` and `experiments/README.md` directly against `experiments/results/*_tier1_summary.json` with zero numerical drift.
+8. **Canonical Bibliography & 100% DOI Coverage:** Validates `docs/references.bib` syntax, uniqueness, zero pruned orphan PDB keys, and 100% DOI traceability against [docs/background/benchmark_target_catalog.md](docs/background/benchmark_target_catalog.md).
+9. **Strict 1-to-1 Test Mirroring:** Mirrors all `21` `src/evalpipe/` modules, `16` `src/allostery/` modules, `6` `scripts/` modules, and every `submissions/<method>/solver.py` → `test_solver.py`.
+10. **Epistemic Lifecycle Tiering:** Enforces the 5 living paradigm reports under `experiments/benchmarks/`, while cleanly permitting exploratory Stage 2+ work under `experiments/research/` and architectural rationale under `docs/adr/`.
+
 ---
 
-## 4. Key Engineering Design Decisions
+## 4. Key Architectural Decisions
 
-1. **Domain-Bounded `src/{evalpipe,allostery}` Layout:** Keeps blind evaluation strictly decoupled from solver implementations, enabling fast structure-free CI without circular dependencies.
-2. **Modular 5-Component `evalpipe` Runtime + Centralized `allostery.registry`:** Decomposes solver execution, liveness monitoring (`watchdog.py`), specificity calibration (`specificity.py`), cross-environment export (`exporter.py`), and scaffolding (`scaffold.py`) into focused, independently testable units while exposing all 50 active baselines through one canonical registry.
-3. **CI-Enforced 1-to-1 Test Mirroring & Unified Runner:** Mirrors every module in `src/evalpipe/`, `src/allostery/`, and `scripts/` to its matching test module under `tests/` and consolidates all paradigm benchmark orchestration into `scripts/run_benchmarks.py`.
-4. **Single-Source-of-Truth Living Ledgers:** Volatile benchmark numbers live exclusively in `experiments/results/*.json` (`<= 250 KB`), `experiments/README.md`, and `experiments/benchmarks/*.md`, while `ARCHITECTURE.md` stays strictly structural.
-5. **Continuous Automated Hygiene in CI:** Enforces AST import isolation, Git tracking boundaries, compact JSON size caps, portable Markdown links, strict BibTeX compilation validity, retired-identifier bans, and 1-to-1 test mirroring on every push and PR via [scripts/repo_hygiene_check.py](scripts/repo_hygiene_check.py).
+Rationale, trade-offs, and consequences for core architectural choices are recorded as concise Architecture Decision Records under **[docs/adr/](docs/adr/README.md)**:
+
+- **[ADR-0001](docs/adr/0001-mece-five-paradigm-taxonomy-and-quantum-contract.md):** MECE 5-Paradigm Taxonomy, Track A/B/C Parity & Quantum Realism Contract.
+- **[ADR-0002](docs/adr/0002-holdout-sanctity-and-dual-zero-leakage-reporting.md):** Holdout Sanctity & Mandatory Dual Zero-Leakage (`L2/L3` + `Strict-L0`) Co-Reporting.
+- **[ADR-0003](docs/adr/0003-distance-stratified-axis3-and-two-stage-invariance.md):** Distance-Stratified Axis 3 Anti-Proximity Gate & Two-Stage Quantum Invariance.
+- **[ADR-0004](docs/adr/0004-native-linux-compute-and-zero-md-inference.md):** Native Linux Compute (`uv + micromamba`) & Zero-MD-at-Inference Parity.
+- **[ADR-0005](docs/adr/0005-ten-factor-information-governance-and-policy-as-code.md):** 10-Factor Information Governance & Policy-as-Code Enforcement.

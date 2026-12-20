@@ -1,7 +1,7 @@
-"""Zero-Leakage Empirical Allostery Atlas on v1.2 tier1_dev (n=25).
+"""Zero-Leakage Empirical Allostery Atlas on v1.3 tier1_dev.
 
-Strictly operates on ``data/benchmarks/tier1_dev.json`` (16 preformed + 9 cryptic;
-3 Cryo-EM + 22 X-ray; 100% superfamily-unique intact biological assemblies).
+Strictly operates on ``data/benchmarks/tier1_dev.json`` (preformed + cryptic;
+X-ray + Cryo-EM; 100% superfamily-unique intact biological assemblies).
 NEVER reads ``tier2_holdout.json`` or ``tier3_challenge.json``.
 
 Computes a 4-way comparative biophysical, chemical, structural, and dynamic atlas:
@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 import time
 from collections import Counter
 from datetime import UTC, datetime
@@ -44,6 +45,7 @@ import networkx as nx
 import numpy as np
 from scipy import stats
 
+from evalpipe import DATASET_VERSION
 from evalpipe.controls import negative_control_2a_matched_surface_patches
 from evalpipe.hygiene import (
     AA_AROMATIC_RESIDUES,
@@ -61,9 +63,8 @@ from evalpipe.hygiene import (
     build_structural_graph,
     load_and_clean_structure,
 )
-from evalpipe.manifests import AA3_TO_1, align_sequences_nw
+from evalpipe.manifests import AA3_TO_1, align_sequences_nw, entry_seq_bounds, kabsch_weighted
 from evalpipe.models import BenchmarkEntry
-from evalpipe.runner import _entry_seq_bounds
 from evalpipe.stats import cliffs_delta
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,7 +76,7 @@ USER_AGENT = "AllostericSites-Atlas/1.0 (https://github.com/allosteric-sites)"
 
 
 def _safe_float(val: Any) -> float | None:
-    if val is None:
+    if val is None or isinstance(val, bool):
         return None
     f = float(val)
     return f if math.isfinite(f) else None
@@ -96,18 +97,33 @@ def _zscore(arr: np.ndarray) -> np.ndarray:
     return (a - mu) / sd
 
 
-def _kabsch_align(mobile: np.ndarray, target: np.ndarray) -> np.ndarray:
-    """Align mobile (N,3) onto target (N,3) via Kabsch algorithm and return aligned coords."""
-    c_mob = mobile.mean(axis=0)
-    c_tgt = target.mean(axis=0)
-    p = mobile - c_mob
-    q = target - c_tgt
-    h = p.T @ q
-    u, _, vt = np.linalg.svd(h)
-    d = np.sign(np.linalg.det(vt.T @ u.T))
-    corr = np.diag([1.0, 1.0, float(d) if d != 0.0 else 1.0])
-    rot = vt.T @ corr @ u.T
-    return p @ rot.T + c_tgt
+def _round_payload_floats(obj: Any, *, digits: int = 6) -> Any:
+    """Recursively round floats to ``digits`` decimals (or significant digits for ``|x| < 1e-4``).
+
+    Preserves ``bool``, ``int``, ``None``, and string values verbatim and rejects
+    non-finite floats (``NaN`` / ``Inf``) with ``ValueError`` for strict RFC-8259 JSON.
+    """
+    if isinstance(obj, bool) or obj is None:
+        return obj
+    if isinstance(obj, (int, np.integer)):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        val = float(obj)
+        if not math.isfinite(val):
+            raise ValueError(f"Non-finite float encountered in atlas payload: {val!r}")
+        if val == 0.0:
+            return 0.0
+        if abs(val) < 1e-4:
+            return float(f"{val:.{digits}g}")
+        rounded = round(val, digits)
+        return 0.0 if rounded == 0.0 else rounded
+    if isinstance(obj, dict):
+        return {k: _round_payload_floats(v, digits=digits) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_round_payload_floats(v, digits=digits) for v in obj]
+    if isinstance(obj, tuple):
+        return [_round_payload_floats(v, digits=digits) for v in obj]
+    return obj
 
 
 def _classify_residue_bonds(struct: CleanedStructure, gbundle: GraphBundle) -> dict[str, np.ndarray]:
@@ -420,7 +436,8 @@ def _align_chain_pair(
     h_ids = [pair_map[a] for a in a_ids]
     ap = apo_coords[a_ids]
     hp = holo_coords[h_ids]
-    ha = _kabsch_align(hp, ap)
+    rot, trans = kabsch_weighted(hp, ap)
+    ha = hp @ rot.T + trans
     rmsd = float(np.sqrt(np.mean(np.sum((ha - ap) ** 2, axis=1))))
     return sid, rmsd, a_ids, h_ids
 
@@ -483,7 +500,8 @@ def _compute_apo_holo_remodeling(
         total_matched += len(matched_apo)
         apo_pts = apo_struct.ca_coords[matched_apo]
         holo_pts = holo_struct.ca_coords[matched_holo]
-        holo_aligned = _kabsch_align(holo_pts, apo_pts)
+        rot, trans = kabsch_weighted(holo_pts, apo_pts)
+        holo_aligned = holo_pts @ rot.T + trans
         disp = np.linalg.norm(holo_aligned - apo_pts, axis=1)
         all_disp.extend(float(x) for x in disp)
 
@@ -497,9 +515,7 @@ def _compute_apo_holo_remodeling(
 
             apo_nbrs = {int(x) for x in np.where(apo_gbundle.noncovalent_mask[a_idx])[0] if int(x) in apo_to_holo}
             holo_nbrs = {
-                holo_to_apo[int(y)]
-                for y in np.where(holo_gbundle.noncovalent_mask[h_idx])[0]
-                if int(y) in holo_to_apo
+                holo_to_apo[int(y)] for y in np.where(holo_gbundle.noncovalent_mask[h_idx])[0] if int(y) in holo_to_apo
             }
             gained = len(holo_nbrs - apo_nbrs)
             lost = len(apo_nbrs - holo_nbrs)
@@ -589,12 +605,7 @@ def _fetch_live_annotations(uniprot_id: str, apo_pdb: str, client: httpx.Client)
         r = client.get(f"https://rest.uniprot.org/uniprotkb/{uniprot_id}.json", timeout=HTTP_TIMEOUT)
         if r.status_code == 200:
             u = r.json()
-            rec_name = (
-                u.get("proteinDescription", {})
-                .get("recommendedName", {})
-                .get("fullName", {})
-                .get("value")
-            )
+            rec_name = u.get("proteinDescription", {}).get("recommendedName", {}).get("fullName", {}).get("value")
             if not rec_name:
                 sub = u.get("proteinDescription", {}).get("submissionNames", [])
                 if sub:
@@ -723,9 +734,7 @@ def _region_metrics(
 
     rsasa = struct.rsasa_array[idx]
     plddt_vals = [
-        plddt_by_seq[struct.residues[i].auth_seq_id]
-        for i in idx
-        if struct.residues[i].auth_seq_id in plddt_by_seq
+        plddt_by_seq[struct.residues[i].auth_seq_id] for i in idx if struct.residues[i].auth_seq_id in plddt_by_seq
     ]
 
     return {
@@ -789,7 +798,14 @@ def _paired_comparison(
         for row in rows:
             a = row["regions"].get(region_a, {}).get(m)
             b = row["regions"].get(region_b, {}).get(m)
-            if a is not None and b is not None and math.isfinite(a) and math.isfinite(b):
+            if (
+                a is not None
+                and b is not None
+                and not isinstance(a, bool)
+                and not isinstance(b, bool)
+                and math.isfinite(float(a))
+                and math.isfinite(float(b))
+            ):
                 va.append(float(a))
                 vb.append(float(b))
         n_pairs = len(va)
@@ -820,6 +836,19 @@ def _paired_comparison(
     return out
 
 
+def _finite_region_values(rows: list[dict[str, Any]], region: str, metric: str) -> list[float]:
+    """Extract finite numeric metric values for ``region`` across target rows."""
+    vals: list[float] = []
+    for row in rows:
+        raw = row["regions"].get(region, {}).get(metric)
+        if raw is None or isinstance(raw, bool):
+            continue
+        val = float(raw)
+        if math.isfinite(val):
+            vals.append(val)
+    return vals
+
+
 def _unpaired_strata_comparison(
     cryptic_rows: list[dict[str, Any]],
     preformed_rows: list[dict[str, Any]],
@@ -829,40 +858,81 @@ def _unpaired_strata_comparison(
     """Compare Cryptic vs Preformed strata on a given region via Mann-Whitney U + Cliff's delta."""
     out: dict[str, dict[str, float | int | None]] = {}
     for m in metrics:
-        vc = [
-            float(r["regions"][region][m])
-            for r in cryptic_rows
-            if r["regions"].get(region, {}).get(m) is not None
-        ]
-        vp = [
-            float(r["regions"][region][m])
-            for r in preformed_rows
-            if r["regions"].get(region, {}).get(m) is not None
-        ]
+        vc = _finite_region_values(cryptic_rows, region, m)
+        vp = _finite_region_values(preformed_rows, region, m)
         if len(vc) < 2 or len(vp) < 2:
             out[m] = {"n_cryptic": len(vc), "n_preformed": len(vp)}
             continue
         arr_c = np.asarray(vc, dtype=float)
         arr_p = np.asarray(vp, dtype=float)
-        p_val = float(stats.mannwhitneyu(arr_c, arr_p, alternative="two-sided").pvalue)
+        if np.all(arr_c == arr_c[0]) and np.all(arr_p == arr_c[0]):
+            raw_p = 1.0
+        else:
+            try:
+                raw_p = float(stats.mannwhitneyu(arr_c, arr_p, alternative="two-sided").pvalue)
+            except ValueError:
+                raw_p = float("nan")
+        p_val = _safe_float(raw_p)
+        cd_val = _safe_float(cliffs_delta(arr_c, arr_p))
         out[m] = {
             "n_cryptic": len(vc),
             "n_preformed": len(vp),
-            "cryptic_mean": float(np.mean(arr_c)),
-            "cryptic_median": float(np.median(arr_c)),
-            "preformed_mean": float(np.mean(arr_p)),
-            "preformed_median": float(np.median(arr_p)),
-            "mwu_p": _safe_float(p_val),
-            "cliffs_delta": _safe_float(cliffs_delta(arr_c, arr_p)),
+            "cryptic_mean": _safe_float(np.mean(arr_c)),
+            "cryptic_median": _safe_float(np.median(arr_c)),
+            "preformed_mean": _safe_float(np.mean(arr_p)),
+            "preformed_median": _safe_float(np.median(arr_p)),
+            "mwu_p": p_val,
+            "cliffs_delta": cd_val,
         }
+    valid_keys = [k for k, v in out.items() if v.get("mwu_p") is not None and math.isfinite(float(v["mwu_p"]))]
+    if valid_keys:
+        pvals = [float(out[k]["mwu_p"]) for k in valid_keys]
+        qvals = stats.false_discovery_control(pvals, method="bh")
+        for k, qv in zip(valid_keys, qvals):
+            out[k]["bh_fdr_q"] = _safe_float(float(qv))
     return out
+
+
+def _load_offline_cache(
+    output_json: Path,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, float | None]]]:
+    """Load cached annotations and per-region AlphaFold pLDDT means from an existing atlas JSON."""
+    live_cache: dict[str, dict[str, Any]] = {}
+    region_plddt_cache: dict[str, dict[str, float | None]] = {}
+    if not output_json.is_file():
+        return live_cache, region_plddt_cache
+    existing = json.loads(output_json.read_text(encoding="utf-8"))
+    for row in existing.get("targets", []):
+        uid = row.get("uniprot_id")
+        if uid and isinstance(row.get("annotations"), dict):
+            live_cache[uid] = dict(row["annotations"])
+        tid = row.get("target_id")
+        if tid and isinstance(row.get("regions"), dict):
+            region_plddt_cache[tid] = {
+                rname: _safe_float(rvals.get("alphafold_plddt"))
+                for rname, rvals in row["regions"].items()
+                if isinstance(rvals, dict) and rvals.get("alphafold_plddt") is not None
+            }
+    return live_cache, region_plddt_cache
+
+
+def _resolve_offline_cache_path(
+    output_json: Path,
+    *,
+    fallback_json: Path | None = None,
+) -> Path | None:
+    """Resolve the offline atlas cache path, falling back to default ``OUTPUT_JSON`` when ``output_json`` is new."""
+    if output_json.is_file():
+        return output_json
+    fb = OUTPUT_JSON if fallback_json is None else fallback_json
+    if fb.is_file():
+        return fb
+    return None
 
 
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI parser for the Tier 1 allostery atlas profiler."""
-    parser = argparse.ArgumentParser(
-        description="Compute the v1.2 tier1_dev empirical allostery atlas."
-    )
+    parser = argparse.ArgumentParser(description="Compute the v1.3 tier1_dev empirical allostery atlas.")
     parser.add_argument(
         "--output",
         type=Path,
@@ -872,7 +942,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--offline",
         action="store_true",
-        help="Reuse cached external annotations from existing output JSON instead of querying live APIs.",
+        help=(
+            "Reuse cached external annotations from existing output JSON "
+            "(falling back to default data/structures/tier1_allostery_atlas.json if output does not exist) "
+            "instead of querying live APIs."
+        ),
     )
     return parser
 
@@ -887,12 +961,19 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Loaded {len(entries)} entries from {TIER1_MANIFEST.name} (v{manifest.get('version')}, strictly tier1_dev).")
 
     live_cache: dict[str, dict[str, Any]] = {}
-    if args.offline and output_json.is_file():
-        existing = json.loads(output_json.read_text(encoding="utf-8"))
-        for row in existing.get("targets", []):
-            uid = row.get("uniprot_id")
-            if uid and isinstance(row.get("annotations"), dict):
-                live_cache[uid] = row["annotations"]
+    region_plddt_cache: dict[str, dict[str, float | None]] = {}
+    if args.offline:
+        cache_path = _resolve_offline_cache_path(output_json)
+        if cache_path is not None:
+            if cache_path.resolve() != output_json:
+                print(f"Offline cache fallback: loading cached annotations/pLDDT from {cache_path}.")
+            live_cache, region_plddt_cache = _load_offline_cache(cache_path)
+        else:
+            print(
+                f"Warning: --offline requested but neither {output_json} nor {OUTPUT_JSON} exists; "
+                "external annotations and AlphaFold pLDDT will be empty.",
+                file=sys.stderr,
+            )
     if not args.offline:
         with httpx.Client(headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
             for e in entries:
@@ -910,7 +991,7 @@ def main(argv: list[str] | None = None) -> int:
         apo_chains = e["apo_chains"]
         holo_chains = e["holo_chains"]
         entry_model = BenchmarkEntry.model_validate(e)
-        min_seq, max_seq = _entry_seq_bounds(entry_model)
+        min_seq, max_seq = entry_seq_bounds(entry_model)
         print(f"[{idx_e:2d}/{len(entries)}] Profiling {tid} ({e['stratum']}, {e['archetype']})...")
 
         apo_struct = load_and_clean_structure(
@@ -947,7 +1028,9 @@ def main(argv: list[str] | None = None) -> int:
 
         site_union = set(ortho_idx) | set(allo_idx)
         buried_core_idx = [
-            i for i in range(len(apo_struct.residues)) if i not in site_union and float(apo_struct.rsasa_array[i]) < 0.10
+            i
+            for i in range(len(apo_struct.residues))
+            if i not in site_union and float(apo_struct.rsasa_array[i]) < 0.10
         ]
         bg_all_idx = [i for i in range(len(apo_struct.residues)) if i not in site_union]
 
@@ -973,6 +1056,11 @@ def main(argv: list[str] | None = None) -> int:
             "buried_core": _region_metrics(buried_core_idx, apo_struct, bonds, co_frust, kirch, remod, plddt_map),
             "background": _region_metrics(bg_all_idx, apo_struct, bonds, co_frust, kirch, remod, plddt_map),
         }
+        if args.offline and not plddt_map and tid in region_plddt_cache:
+            cached_r = region_plddt_cache[tid]
+            for rname, rvals in regions.items():
+                if rvals.get("alphafold_plddt") is None and rname in cached_r:
+                    rvals["alphafold_plddt"] = cached_r[rname]
 
         ann_summary = {k: v for k, v in ann.items() if k != "alphafold_plddt_by_seq"}
         is_cryoem = "Cryo-EM" in (e.get("scope_note") or "")
@@ -1063,34 +1151,22 @@ def main(argv: list[str] | None = None) -> int:
             "allo_vs_control2a_decoys": _paired_comparison(
                 target_records, "allosteric_distal", "control2a_decoys", all_metrics
             ),
-            "allo_vs_orthosteric": _paired_comparison(
-                target_records, "allosteric_distal", "orthosteric", all_metrics
-            ),
-            "allo_vs_buried_core": _paired_comparison(
-                target_records, "allosteric_distal", "buried_core", all_metrics
-            ),
-            "allo_vs_background": _paired_comparison(
-                target_records, "allosteric_distal", "background", all_metrics
-            ),
-            "ortho_vs_background": _paired_comparison(
-                target_records, "orthosteric", "background", all_metrics
-            ),
+            "allo_vs_orthosteric": _paired_comparison(target_records, "allosteric_distal", "orthosteric", all_metrics),
+            "allo_vs_buried_core": _paired_comparison(target_records, "allosteric_distal", "buried_core", all_metrics),
+            "allo_vs_background": _paired_comparison(target_records, "allosteric_distal", "background", all_metrics),
+            "ortho_vs_background": _paired_comparison(target_records, "orthosteric", "background", all_metrics),
         },
         f"preformed_n{len(preformed_rows)}": {
             "allo_vs_control2a_decoys": _paired_comparison(
                 preformed_rows, "allosteric_distal", "control2a_decoys", all_metrics
             ),
-            "allo_vs_orthosteric": _paired_comparison(
-                preformed_rows, "allosteric_distal", "orthosteric", all_metrics
-            ),
+            "allo_vs_orthosteric": _paired_comparison(preformed_rows, "allosteric_distal", "orthosteric", all_metrics),
         },
         f"cryptic_n{len(cryptic_rows)}": {
             "allo_vs_control2a_decoys": _paired_comparison(
                 cryptic_rows, "allosteric_distal", "control2a_decoys", all_metrics
             ),
-            "allo_vs_orthosteric": _paired_comparison(
-                cryptic_rows, "allosteric_distal", "orthosteric", all_metrics
-            ),
+            "allo_vs_orthosteric": _paired_comparison(cryptic_rows, "allosteric_distal", "orthosteric", all_metrics),
         },
         "cryptic_vs_preformed_on_allosteric": _unpaired_strata_comparison(
             cryptic_rows, preformed_rows, "allosteric_distal", all_metrics
@@ -1163,11 +1239,12 @@ def main(argv: list[str] | None = None) -> int:
     ctrl2a_tol_counts = Counter(r["control2a_meta"]["tolerance_level_used"] for r in target_records)
 
     payload = {
-        "schema_version": "tier1_allostery_atlas_v1.2",
+        "schema_version": "tier1_allostery_atlas_v1.3",
+        "dataset_version": DATASET_VERSION,
         "generated_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "zero_leakage_attestation": {
             "manifest_used": "data/benchmarks/tier1_dev.json",
-            "manifest_version": str(manifest.get("version", "1.2")),
+            "manifest_version": str(manifest.get("version", DATASET_VERSION)),
             "n_targets": len(target_records),
             "tier2_holdout_read": False,
             "tier3_challenge_read": False,
@@ -1189,9 +1266,15 @@ def main(argv: list[str] | None = None) -> int:
         "targets": target_records,
     }
 
+    rounded_payload = _round_payload_floats(payload, digits=6)
     output_json.parent.mkdir(parents=True, exist_ok=True)
-    output_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    print(f"\nWrote empirical atlas to {output_json} ({len(target_records)} targets, AF coverage={af_avail}/{len(target_records)}).")
+    output_json.write_text(
+        json.dumps(rounded_payload, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    print(
+        f"\nWrote empirical atlas to {output_json} ({len(target_records)} targets, AF coverage={af_avail}/{len(target_records)})."
+    )
     print(f"Preformed exemplar: {exemplars['preformed_exemplar']['target_id']}")
     print(f"Cryptic exemplar:   {exemplars['cryptic_exemplar']['target_id']}")
     return 0

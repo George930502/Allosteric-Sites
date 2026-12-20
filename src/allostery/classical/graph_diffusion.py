@@ -4,15 +4,16 @@ Implements Track A (Fixed-Graph Parity on canonical ``GraphBundle``) and Track B
 (atomistic ``bagpype``) solvers conforming strictly to ``evalpipe.contract.AllostericSolver``:
 
 Track A:
-- ``STTKirchhoffSolver`` / ``STTKirchhoffDetrendedSolver`` / ``STTKirchhoffComplianceSolver`` (Ciftci & Erman 2026)
+- ``STTKirchhoffSolver`` / ``STTKirchhoffDetrendedSolver`` (Ciftci & Erman 2026)
 - ``GNMMarkovSolver`` / ``GNMMarkovDetrendedSolver`` (Chennubhotla & Bahar 2007)
 - ``BondToBondTrackASolver`` / ``BondToBondTrackADetrendedSolver`` (Amor & Barahona 2016)
-- ``RINBetweennessSolver`` (del Sol et al. 2006)
+- ``RINBetweennessSolver`` (weighted Brandes RIN betweenness; Amitai et al. 2004 / Sethi et al. 2009 / Rivalta et al. 2012)
+- ``QDGPSaarinenSolver`` (Saarinen et al. 2024, Bioinformatics, MIT ``markgolds/qdgp``; classical quantum-inspired seeded CTQW via ``expm_multiply``)
 
 Track B-Physics:
 - ``BondToBondBagPypeSolver`` (official ``bagpype`` atomistic Laplacian + weak-bond
   conditional quantile score via isolated ``biophys`` subprocess, SE(3)-canonicalized,
-  with explicit R3 Cα fallback)
+  Tier R1/R2 heavy-atom only, ``r3_policy="unsupported"``)
 """
 
 from __future__ import annotations
@@ -26,18 +27,21 @@ from pathlib import Path
 
 import networkx as nx
 import numpy as np
-from scipy.sparse import csr_matrix
+from scipy.linalg import eigh
+from scipy.sparse import csr_matrix, diags
 from scipy.sparse.csgraph import connected_components
+from scipy.sparse.linalg import expm_multiply
 
 from allostery._shared import (
     biophys_python_path,
     canonical_permutation,
     canonicalize_se3_structure,
+    is_ca_only_structure,
     resolve_orthosteric_indices,
     resolve_solver_timeout_sec,
     write_cleaned_pdb,
 )
-from allostery.classical._shared import (
+from allostery.classical._physics_math import (
     aggregate_seed_scores,
     clean_symmetric_weights,
     compute_laplacian_pinv,
@@ -47,7 +51,6 @@ from allostery.classical._shared import (
 )
 from allostery.interface import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
-from evalpipe.models import ResolutionTier
 
 
 def _component_labels(W_sym: np.ndarray) -> np.ndarray:
@@ -133,9 +136,7 @@ class STTKirchhoffSolver:
         del seed
         t0 = time.perf_counter()
         keys = [r.key for r in structure.residues]
-        scores, C = _compute_stt_kirchhoff(
-            structure, graph, orthosteric_keys, eps=self.eps, detrend=False
-        )
+        scores, C = _compute_stt_kirchhoff(structure, graph, orthosteric_keys, eps=self.eps, detrend=False)
         return SolverOutput(
             target_id=structure.pdb_id,
             residue_keys=keys,
@@ -178,85 +179,7 @@ class STTKirchhoffDetrendedSolver:
         del seed
         t0 = time.perf_counter()
         keys = [r.key for r in structure.residues]
-        scores, C = _compute_stt_kirchhoff(
-            structure, graph, orthosteric_keys, eps=self.eps, detrend=True
-        )
-        return SolverOutput(
-            target_id=structure.pdb_id,
-            residue_keys=keys,
-            residue_scores=[float(x) for x in scores],
-            connectivity_matrix=C.tolist(),
-            metadata=self.metadata,
-            runtime_sec=max(0.0, time.perf_counter() - t0),
-        )
-
-
-class STTKirchhoffComplianceSolver:
-    """Unconditioned 1-body Kirchhoff compliance ``L^+_ii`` on canonical graph (Track A).
-
-    Avoids orthosteric-distance proximity bias by scoring each residue directly by its
-    diagonal Moore-Penrose Laplacian pseudoinverse entry ``L^+_ii`` (mean effective
-    resistance to the rest of the protein, Ciftci & Erman 2026 Kirchhoff thermostatistics).
-    """
-
-    def __init__(self, eps: float = 1e-6) -> None:
-        self.eps = float(eps)
-        self.metadata = SolverMetadata(
-            solver_name="stt_kirchhoff_compliance",
-            family="kirchhoff_graph",
-            paradigm="classical_physics",
-            taxonomy_group="classical",
-            track="A",
-            uses_orthosteric_seed=False,
-            uses_custom_graph=False,
-            uses_external_ml=False,
-            r3_policy="native_ca",
-            uses_se3_canonicalization=False,
-            raw_native_se3_drift=0.0,
-            hyperparameters={
-                "eps": self.eps,
-                "score": "1body_Lpinv_diag",
-            },
-            version="0.2.0",
-        )
-
-    def solve(
-        self,
-        structure: CleanedStructure,
-        graph: GraphBundle,
-        orthosteric_keys: Sequence[str],
-        *,
-        seed: int = 42,
-    ) -> SolverOutput:
-        del orthosteric_keys, seed
-        t0 = time.perf_counter()
-        keys = [r.key for r in structure.residues]
-        n = len(keys)
-        if n == 0:
-            return SolverOutput(
-                target_id=structure.pdb_id,
-                residue_keys=[],
-                residue_scores=[],
-                connectivity_matrix=[],
-                metadata=self.metadata,
-                runtime_sec=max(0.0, time.perf_counter() - t0),
-            )
-
-        W_sym = clean_symmetric_weights(graph.weight_matrix)
-        L_pinv = compute_laplacian_pinv(W_sym, keys=keys)
-        labels = _component_labels(W_sym)
-
-        diag = np.diag(L_pinv)
-        scores = np.where(np.isfinite(diag), diag, 0.0)
-
-        R = np.maximum(0.0, diag[:, None] + diag[None, :] - 2.0 * L_pinv)
-        same_comp = labels[:, None] == labels[None, :]
-        denom_r = R + self.eps
-        valid_r = same_comp & (denom_r > 0.0)
-        C = np.where(valid_r, 1.0 / np.where(valid_r, denom_r, 1.0), 0.0)
-        np.fill_diagonal(C, 0.0)
-        C = 0.5 * (C + C.T)
-
+        scores, C = _compute_stt_kirchhoff(structure, graph, orthosteric_keys, eps=self.eps, detrend=True)
         return SolverOutput(
             target_id=structure.pdb_id,
             residue_keys=keys,
@@ -366,9 +289,7 @@ class GNMMarkovSolver:
         del seed
         t0 = time.perf_counter()
         keys = [r.key for r in structure.residues]
-        scores, C = _compute_gnm_markov(
-            structure, graph, orthosteric_keys, eps=self.eps, detrend=False
-        )
+        scores, C = _compute_gnm_markov(structure, graph, orthosteric_keys, eps=self.eps, detrend=False)
         return SolverOutput(
             target_id=structure.pdb_id,
             residue_keys=keys,
@@ -411,9 +332,7 @@ class GNMMarkovDetrendedSolver:
         del seed
         t0 = time.perf_counter()
         keys = [r.key for r in structure.residues]
-        scores, C = _compute_gnm_markov(
-            structure, graph, orthosteric_keys, eps=self.eps, detrend=True
-        )
+        scores, C = _compute_gnm_markov(structure, graph, orthosteric_keys, eps=self.eps, detrend=True)
         return SolverOutput(
             target_id=structure.pdb_id,
             residue_keys=keys,
@@ -467,9 +386,7 @@ def _compute_bond_to_bond_track_a(
     L_pinv_c = compute_laplacian_pinv(W_c)
 
     # Unweighted node degrees for connectivity matrix normalization
-    deg = np.bincount(u_all, minlength=n).astype(np.float64) + np.bincount(
-        v_all, minlength=n
-    ).astype(np.float64)
+    deg = np.bincount(u_all, minlength=n).astype(np.float64) + np.bincount(v_all, minlength=n).astype(np.float64)
 
     # Unsigned node-edge incidence matrix |B| of shape (N, E)
     edge_ids = np.arange(n_edges, dtype=np.int64)
@@ -490,9 +407,11 @@ def _compute_bond_to_bond_track_a(
         )
         src_edges = np.where(src_mask)[0]
     else:
+        src_mask = np.zeros(n_edges, dtype=bool)
         src_edges = np.empty(0, dtype=np.int64)
 
-    if src_edges.size == 0:
+    has_explicit_src = src_edges.size > 0
+    if not has_explicit_src:
         src_edges = edge_ids
 
     # Exact edge propensity from orthosteric edges: Pi_e = sum_{b in S} |M_{e, b}|
@@ -503,8 +422,13 @@ def _compute_bond_to_bond_track_a(
     diff_s = Y_s[u_all, :] - Y_s[v_all, :]  # (E, |S|)
     pi_edge = 0.5 * w_all * np.sum(np.abs(diff_s), axis=1)
 
-    # Amor & Barahona (2016) Eq. (8)-(9): score weak bonds only (when present), normalize, sum per residue
-    pi_score_edge = np.where(weak_mask, pi_edge, 0.0) if has_weak else pi_edge
+    # Amor & Barahona (2016) Eq. (7)-(9): exclude source edges (eliminating M_{s,s} self-propensity
+    # leak onto 1-hop non-orthosteric neighbors), score weak bonds when present, normalize, and sum per residue.
+    non_src_mask = (~src_mask) if has_explicit_src else np.ones(n_edges, dtype=bool)
+    score_mask = (weak_mask & non_src_mask) if has_weak else non_src_mask
+    if not np.any(score_mask):
+        score_mask = non_src_mask
+    pi_score_edge = np.where(score_mask, pi_edge, 0.0)
     pi_sum = float(np.sum(pi_score_edge))
     if pi_sum > 1e-12:
         pi_score_edge = pi_score_edge / pi_sum
@@ -586,9 +510,7 @@ class BondToBondTrackASolver:
         del seed
         t0 = time.perf_counter()
         keys = [r.key for r in structure.residues]
-        scores, C = _compute_bond_to_bond_track_a(
-            structure, graph, orthosteric_keys, use_qr=True, detrend=False
-        )
+        scores, C = _compute_bond_to_bond_track_a(structure, graph, orthosteric_keys, use_qr=True, detrend=False)
         return SolverOutput(
             target_id=structure.pdb_id,
             residue_keys=keys,
@@ -635,9 +557,7 @@ class BondToBondTrackADetrendedSolver:
         del seed
         t0 = time.perf_counter()
         keys = [r.key for r in structure.residues]
-        scores, C = _compute_bond_to_bond_track_a(
-            structure, graph, orthosteric_keys, use_qr=False, detrend=True
-        )
+        scores, C = _compute_bond_to_bond_track_a(structure, graph, orthosteric_keys, use_qr=False, detrend=True)
         return SolverOutput(
             target_id=structure.pdb_id,
             residue_keys=keys,
@@ -649,12 +569,19 @@ class BondToBondTrackADetrendedSolver:
 
 
 # ---------------------------------------------------------------------------
-# 4. RIN Weighted Shortest-Path Betweenness (del Sol et al. 2006) — Track A
+# 4. RIN Weighted Shortest-Path Betweenness (Amitai 2004 / Sethi 2009 / Rivalta 2012) — Track A
 # ---------------------------------------------------------------------------
 
 
 class RINBetweennessSolver:
-    """del Sol et al. (2006) unconditioned Brandes weighted betweenness centrality (Track A)."""
+    """Unconditioned Brandes weighted shortest-path betweenness centrality on RINs (Track A).
+
+    Computes normalized Brandes betweenness centrality with edge lengths ``1 / w_ij`` on
+    the canonical ``GraphBundle`` (Amitai et al. 2004; Sethi et al. 2009; Rivalta et al.
+    2012). Note: distinct from del Sol et al. (2006), which defined residue centrality as
+    characteristic path-length change ``Delta L_k`` upon node removal on an unweighted
+    5.0 A all-atom contact network.
+    """
 
     def __init__(self, eps: float = 1e-6) -> None:
         self.eps = float(eps)
@@ -674,8 +601,9 @@ class RINBetweennessSolver:
                 "edge_length": "1/w_ij",
                 "eps": self.eps,
                 "variant": "track_a_weighted_brandes_betweenness",
+                "citation_note": "Weighted RIN Brandes betweenness (Amitai 2004 / Sethi 2009 / Rivalta 2012), distinct from del Sol 2006 unweighted Delta L_k",
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -740,11 +668,137 @@ class RINBetweennessSolver:
 
 
 # ---------------------------------------------------------------------------
-# 5. Track B-Physics: Official BagPype Atomistic Bond-to-Bond Propensity
+# 5. Track A: Saarinen et al. (2024) Quantum-Inspired Seeded CTQW (markgolds/qdgp)
+# ---------------------------------------------------------------------------
+
+
+class QDGPSaarinenSolver:
+    """Saarinen et al. (2024, Bioinformatics) quantum-inspired seeded CTQW baseline (Track A).
+
+    Faithful port of MIT-licensed ``markgolds/qdgp`` (``qdgp/models.py:qa_score``) onto
+    the canonical ``GraphBundle``:
+    - Hamiltonian ``A_S = A + alpha * diag(v_S)`` (Eq. 2; default ``alpha = 5.0``,
+      ``t = 0.45``), built on a fresh sparse matrix without mutating ``A`` in place.
+    - Scores ``L_t(v) = sum_{s in S} |<v| exp(-i t A_S) |s>|^2`` via
+      ``scipy.sparse.linalg.expm_multiply`` (Eq. 3).
+    - Emits exact symmetric transition-probability matrix ``P_uv(t) = |<v| exp(-i t A_S) |u>|^2``
+      (zero diagonal) with ``<= 1e-6`` SE(3)+permutation invariance on both ``scores`` and ``C``.
+    - Classified strictly as ``classical`` (quantum-inspired CPU propagator per Saarinen 2024 §1).
+    """
+
+    def __init__(self, *, t: float = 0.45, alpha: float = 5.0) -> None:
+        self.t = float(t)
+        self.alpha = float(alpha)
+        self.metadata = SolverMetadata(
+            solver_name="qdgp_saarinen",
+            family="quantum_inspired_walk",
+            paradigm="classical_physics",
+            taxonomy_group="classical",
+            track="A",
+            uses_orthosteric_seed=True,
+            uses_custom_graph=False,
+            consumes_canonical_graph=True,
+            uses_external_ml=False,
+            r3_policy="native_ca",
+            hardware_tier="classical_cpu_gpu",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
+            hyperparameters={
+                "t": self.t,
+                "alpha": self.alpha,
+                "is_quantum_inspired": True,
+                "hamiltonian": "A_plus_alpha_diag_vS",
+                "propagator": "scipy.sparse.linalg.expm_multiply",
+                "reference": "Saarinen_et_al_2024_Bioinformatics_40_btae513",
+                "upstream_repo": "markgolds/qdgp (MIT)",
+                "emits_connectivity_matrix": True,
+            },
+            version="0.1.0",
+        )
+
+    def solve(
+        self,
+        structure: CleanedStructure,
+        graph: GraphBundle,
+        orthosteric_keys: Sequence[str],
+        *,
+        seed: int = 42,
+    ) -> SolverOutput:
+        del seed
+        t0 = time.perf_counter()
+        keys = [r.key for r in structure.residues]
+        n = len(keys)
+        if n == 0:
+            return SolverOutput(
+                target_id=structure.pdb_id,
+                residue_keys=[],
+                residue_scores=[],
+                connectivity_matrix=[],
+                metadata=self.metadata,
+                runtime_sec=max(0.0, time.perf_counter() - t0),
+            )
+
+        order, inv_order = canonical_permutation(keys)
+        W_sym = clean_symmetric_weights(graph.weight_matrix)
+        A_c = W_sym[np.ix_(order, order)]
+
+        ortho_orig = resolve_orthosteric_indices(structure, orthosteric_keys)
+        ortho_c = sorted(int(inv_order[i]) for i in ortho_orig)
+
+        # Fresh diagonal seed bias — NEVER mutate input A_c or graph.weight_matrix in place
+        seed_diag = np.zeros(n, dtype=np.float64)
+        if ortho_c:
+            seed_diag[ortho_c] = self.alpha
+
+        H_sparse = csr_matrix(A_c, dtype=np.float64) + diags(
+            seed_diag, offsets=0, shape=(n, n), format="csr", dtype=np.float64
+        )
+
+        # Exact symmetric transition-probability matrix P_uv(t) = |<v| exp(-i t A_S) |u>|^2
+        H_dense = A_c.copy()
+        H_dense[np.arange(n), np.arange(n)] += seed_diag
+        H_dense = 0.5 * (H_dense + H_dense.T)
+        eigvals, eigvecs = eigh(H_dense)
+        phases = np.exp(-1j * self.t * eigvals)
+        U_t = (eigvecs * phases[None, :]) @ eigvecs.T
+        C_c = np.abs(U_t) ** 2
+        C_c = 0.5 * (C_c + C_c.T)
+        np.fill_diagonal(C_c, 0.0)
+
+        if ortho_c:
+            # Official Saarinen et al. (2024) markgolds/qdgp expm_multiply seeded propagator
+            Z = np.zeros((n, len(ortho_c)), dtype=np.float64)
+            Z[ortho_c, np.arange(len(ortho_c))] = 1.0
+            psi_t = expm_multiply(-1j * self.t * H_sparse, Z)
+            scores_c = np.sum(np.abs(psi_t) ** 2, axis=1)
+        else:
+            scores_c = np.sum(C_c, axis=1) / float(max(n - 1, 1))
+
+        scores_c = np.where(np.isfinite(scores_c), scores_c, 0.0)
+        C_c = np.where(np.isfinite(C_c), C_c, 0.0)
+
+        scores = scores_c[inv_order]
+        C = C_c[np.ix_(inv_order, inv_order)]
+        C = 0.5 * (C + C.T)
+        np.fill_diagonal(C, 0.0)
+
+        return SolverOutput(
+            target_id=structure.pdb_id,
+            residue_keys=keys,
+            residue_scores=[float(x) for x in scores],
+            connectivity_matrix=C.tolist(),
+            metadata=self.metadata,
+            runtime_sec=max(0.0, time.perf_counter() - t0),
+        )
+
+
+# ---------------------------------------------------------------------------
+# 6. Track B-Physics: Official BagPype Atomistic Bond-to-Bond Propensity
 # ---------------------------------------------------------------------------
 
 _BAGPYPE_WORKER_SCRIPT = r"""
 import json
+import re
 import sys
 
 import networkx as nx
@@ -752,6 +806,8 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import factorized
+
+_RNUM_ICODE_RE = re.compile(r"^(-?\d+)([A-Za-z]?)$")
 
 if not hasattr(np, "asscalar"):
     np.asscalar = lambda a: np.asarray(a).item()
@@ -780,15 +836,26 @@ ggenerator.construct_graph(prot)
 G = prot.graph
 atoms_df = prot.atoms
 
-# Map atom graph node -> (chain, resseq, icode)
+# Map atom graph node -> (chain, resseq, icode).
+# BagPype concatenates insertion codes onto atom.res_num (e.g. '100A') with no ins_code attr.
 node_to_res = {}
 for idx, atom in enumerate(atoms_df):
     ch = str(getattr(atom, "chain", "")).strip()
-    rseq = int(getattr(atom, "res_num", getattr(atom, "resseq", 0)))
+    raw_rnum = str(getattr(atom, "res_num", getattr(atom, "resseq", "0"))).strip()
+    m = _RNUM_ICODE_RE.match(raw_rnum)
+    if m is not None:
+        rseq = int(m.group(1))
+        rnum_icode = m.group(2)
+    else:
+        digits = re.sub(r"[^0-9-]", "", raw_rnum)
+        rseq = int(digits) if digits else 0
+        rnum_icode = ""
     raw_ic = getattr(atom, "ins_code", getattr(atom, "icode", ""))
     icode = "" if raw_ic is None else str(raw_ic).strip()
     if icode in (".", "?", "nan", "None"):
         icode = ""
+    if not icode and rnum_icode:
+        icode = rnum_icode
     aid = int(getattr(atom, "id", idx))
     node_to_res[aid] = (ch, rseq, icode)
     if idx not in node_to_res:
@@ -855,11 +922,16 @@ for e_i in range(n_edges):
             src_weak_mask[e_i] = True
 
 src_edges = np.where(src_weak_mask)[0]
+has_explicit_src = True
 if src_edges.size == 0:
     src_edges = np.where(src_any_mask)[0]
 if src_edges.size == 0:
+    has_explicit_src = False
     weak_idx = np.where(weak_arr)[0]
     src_edges = weak_idx[:50] if weak_idx.size > 0 else np.arange(min(n_edges, 50))
+src_edge_mask = np.zeros(n_edges, dtype=bool)
+if has_explicit_src:
+    src_edge_mask[src_edges] = True
 
 # Group source edges by connected component and solve exact grounded Laplacian per component
 comp_to_src = {}
@@ -899,16 +971,21 @@ for c_id, c_src_edges in sorted(comp_to_src.items()):
         diff = full_x[u_c] - full_x[v_c]
         pi_edge[comp_edges] += 0.5 * w_c * np.abs(diff)
 
-# Amor & Barahona (2016) Eq. (8)-(9): report weak bonds only, normalize, sum per residue (no /deg)
+# Amor & Barahona (2016) Eq. (7)-(9): exclude source edges (eliminating M_{s,s} self-propensity
+# leak onto 1-hop non-orthosteric neighbors), report weak bonds only, normalize, sum per residue (no /deg)
 use_weak = bool(np.any(weak_arr))
-pi_weak = np.where(weak_arr, pi_edge, 0.0) if use_weak else pi_edge
+non_src_mask = (~src_edge_mask) if has_explicit_src else np.ones(n_edges, dtype=bool)
+score_mask = (weak_arr & non_src_mask) if use_weak else non_src_mask
+if not np.any(score_mask):
+    score_mask = non_src_mask
+pi_weak = np.where(score_mask, pi_edge, 0.0)
 pi_total = float(np.sum(pi_weak))
 if pi_total > 1e-12:
     pi_weak = pi_weak / pi_total
 
 res_pi = {}
 for e_i in range(n_edges):
-    if use_weak and not weak_arr[e_i]:
+    if not score_mask[e_i]:
         continue
     val = float(pi_weak[e_i])
     if val <= 0.0:
@@ -941,13 +1018,19 @@ class BondToBondBagPypeSolver:
     Canonicalizes coordinates via ``canonicalize_se3_structure`` for exact 0.0 SE(3) drift,
     invokes ``.tools/envs/biophys/bin/python`` lazily via subprocess (``cwd=tmpdir``) on a clean
     PDB written by ``write_cleaned_pdb``, solves ``L_w^+`` directly on the full atomistic bond
-    graph before residue aggregation, sums normalized weak-bond propensities per residue
-    (Amor & Barahona 2016 Eq. 8-9), and applies conditional quantile regression ``p_R`` (Eq. 13-14).
-    Falls back explicitly to Track A Cα bond-to-bond on ``ResolutionTier.R3`` structures.
+    graph before residue aggregation, excludes source edges before normalizing and summing
+    weak-bond propensities per residue (Amor & Barahona 2016 Eq. 7-9), and applies conditional
+    quantile regression ``p_R`` (Eq. 13-14). Tier R3 Cα-only structures are unsupported.
     """
 
-    def __init__(self, timeout_sec: float | None = None) -> None:
+    def __init__(
+        self,
+        timeout_sec: float | None = None,
+        *,
+        canonicalize_se3: bool = True,
+    ) -> None:
         self.timeout_sec = float(timeout_sec) if timeout_sec is not None else None
+        self._canonicalize = bool(canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="bond_to_bond_bagpype",
             family="kirchhoff_graph",
@@ -957,20 +1040,22 @@ class BondToBondBagPypeSolver:
             uses_orthosteric_seed=True,
             uses_custom_graph=True,
             uses_external_ml=False,
-            r3_policy="native_ca",
-            uses_se3_canonicalization=True,
+            r3_policy="unsupported",
+            uses_se3_canonicalization=self._canonicalize,
+            raw_native_se3_drift=0.69,
             hyperparameters={
                 "backend": "bagpype",
                 "atomistic_laplacian": True,
                 "weak_bonds_only": True,
+                "exclude_source_edges": True,
                 "degree_normalized": False,
                 "conditional_quantile": True,
-                "se3_canonicalized": True,
-                "r3_native": False,
-                "r3_fallback": "track_a_ca_bond_to_bond",
+                "se3_canonicalized": self._canonicalize,
+                "raw_native_se3_drift": {"1BTL": 0.69},
+                "r3_compatible": False,
                 "timeout_sec": resolve_solver_timeout_sec(self.timeout_sec),
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -981,8 +1066,14 @@ class BondToBondBagPypeSolver:
         *,
         seed: int = 42,
     ) -> SolverOutput:
-        del seed
+        del graph, seed
         t0 = time.perf_counter()
+        if is_ca_only_structure(structure):
+            raise RuntimeError(
+                "BondToBondBagPypeSolver requires heavy-atom coordinates (Tier R1/R2); "
+                "Tier R3 C-alpha-only structures are unsupported."
+            )
+
         keys = [r.key for r in structure.residues]
         n = len(keys)
         if n == 0:
@@ -995,28 +1086,6 @@ class BondToBondBagPypeSolver:
                 runtime_sec=max(0.0, time.perf_counter() - t0),
             )
 
-        # Tier R3 (Cα-only) has no heavy-atom side chains for BagPype -> explicit Track A fallback
-        if structure.resolution_tier == ResolutionTier.R3:
-            scores, C = _compute_bond_to_bond_track_a(
-                structure, graph, orthosteric_keys, use_qr=True, detrend=False
-            )
-            r3_meta = self.metadata.model_copy(
-                update={
-                    "hyperparameters": {
-                        **self.metadata.hyperparameters,
-                        "r3_fallback_triggered": True,
-                    }
-                }
-            )
-            return SolverOutput(
-                target_id=structure.pdb_id,
-                residue_keys=keys,
-                residue_scores=[float(x) for x in scores],
-                connectivity_matrix=C.tolist(),
-                metadata=r3_meta,
-                runtime_sec=max(0.0, time.perf_counter() - t0),
-            )
-
         py_exe = biophys_python_path()
         if not py_exe.exists():
             raise FileNotFoundError(
@@ -1024,7 +1093,7 @@ class BondToBondBagPypeSolver:
                 "Install the biophys environment before running BondToBondBagPypeSolver."
             )
 
-        canon_structure = canonicalize_se3_structure(structure)
+        work_structure = canonicalize_se3_structure(structure) if self._canonicalize else structure
         ortho_key_set = set(orthosteric_keys)
         with tempfile.TemporaryDirectory(prefix="bagpype_") as tmpdir:
             tmp = Path(tmpdir)
@@ -1033,7 +1102,11 @@ class BondToBondBagPypeSolver:
             out_json = tmp / "out.json"
             worker_py = tmp / "run_bagpype.py"
 
-            res_map = write_cleaned_pdb(canon_structure, pdb_path)
+            res_map = write_cleaned_pdb(
+                work_structure,
+                pdb_path,
+                preserve_order=not self._canonicalize,
+            )
             ortho_specs = [
                 {
                     "pdb_chain": entry["pdb_chain"],
@@ -1057,8 +1130,7 @@ class BondToBondBagPypeSolver:
             )
             if proc.returncode != 0 or not out_json.exists():
                 raise RuntimeError(
-                    f"BagPype subprocess failed (rc={proc.returncode}): "
-                    f"{proc.stderr.strip() or proc.stdout.strip()}"
+                    f"BagPype subprocess failed (rc={proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
                 )
 
             payload = json.loads(out_json.read_text(encoding="utf-8"))
@@ -1095,8 +1167,8 @@ __all__ = [
     "BondToBondTrackASolver",
     "GNMMarkovDetrendedSolver",
     "GNMMarkovSolver",
+    "QDGPSaarinenSolver",
     "RINBetweennessSolver",
-    "STTKirchhoffComplianceSolver",
     "STTKirchhoffDetrendedSolver",
     "STTKirchhoffSolver",
 ]

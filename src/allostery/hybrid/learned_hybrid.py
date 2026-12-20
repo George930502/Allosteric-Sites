@@ -1,22 +1,24 @@
 """Learned Hybrid Allosteric & Binding-Site Discovery Solvers.
 
-Implements five active learned-hybrid baselines under ``evalpipe 0.5.0``
+Implements five active learned-hybrid baselines under ``evalpipe 0.6.0``
 (``paradigm="hybrid_prior"``, ``taxonomy_group="hybrid"``) spanning subtypes
-``H-CM``, ``H-CD``, and ``H-MD``:
+``H-CM``, ``H-CD``, ``H-MD``, and ``H-CMD``:
 
 1. :class:`AlloPredSolver` (``allopred``, ``H-CM``; Greener & Sternberg 2015):
    FPocket + ProDy ANM perturbation + SVM-light classifier (requires orthosteric seed).
 2. :class:`DeepPocketSolver` (``deeppocket``, ``H-CD``; Aggarwal et al. 2021):
-   FPocket 4.x barycenters + ``libmolgrid`` 0.5 A 3D CNN pocket ranker + 3D U-Net
-   pocket segmenter (Zenodo ``10.5281/zenodo.13833813`` checkpoints).
-3. :class:`MEFAlloSiteSolver` (``mef_allosite``, ``H-MD`` 3-way; Ugurlu et al. 2024):
-   FPocket (with deterministic alpha-sphere volume) + Biopython/PyBioMed/MathFeature +
-   12 official AutoGluon 0.6.2 ``WeightedEnsemble_L2`` models (GBDT/RF/ET/KNN +
-   ``NeuralNetFastAI``/``NeuralNetTorch``).
-4. :class:`DeepAlloSolver` (``deepallo``, ``H-MD`` 3-way; Khokhar et al. 2025,
+   FPocket 4.2.3 barycenters + ``molgrid 0.5.5`` 0.5 A 3D CNN pocket ranker + 3D U-Net
+   pocket segmenter (Zenodo ``10.5281/zenodo.13833813`` checkpoints); runs natively on
+   Linux when ``envs/deeppocket/bin/python`` is provisioned (Docker fallback only if absent).
+3. :class:`MEFAlloSiteSolver` (``mef_allosite``, ``H-CMD``; Ugurlu et al. 2024):
+   FPocket 4.0.2 (with deterministic alpha-sphere volume) + Biopython/PyBioMed/MathFeature +
+   12 official AutoGluon 0.6.2 ``WeightedEnsemble_L2`` models (11/12 carry nonzero
+   ``NeuralNetFastAI``/``NeuralNetTorch`` weight, mean 0.2933); runs natively on Linux
+   when ``envs/mef_allosite/bin/python`` is provisioned (Docker fallback only if absent).
+4. :class:`DeepAlloSolver` (``deepallo``, ``H-CMD``; Khokhar et al. 2025,
    *Bioinformatics* ``10.1093/bioinformatics/btaf294``):
    FPocket 19 geometric descriptors + MTL-finetuned ``ProtBert-BFD`` + AutoGluon 1.1.1
-   ``WeightedEnsemble_L3`` trained on ASD2023.
+   ``WeightedEnsemble_L3`` trained on ``ASD_Release_201909``.
 5. :class:`IFSiteSolver` (``ifsite``, ``H-MD``; Carbery et al. 2024,
    *J. Cheminform.* ``10.1186/s13321-024-00821-4``):
    ``ESM-IF1`` structural encoder + 40-model LightGBM ensemble.
@@ -27,6 +29,7 @@ Every external subprocess runs strictly inside ``tempfile.TemporaryDirectory()``
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
@@ -39,13 +42,15 @@ from typing import Any
 
 import numpy as np
 
-from allostery._learned_shared import (
+from allostery._ml_runtime import (
     extract_canonical_chain_sequences,
     get_leakage_clean_targets,
     get_model_checkpoint_sha256,
     ml_cache_env,
     ml_env_python,
     ml_tool_path,
+    resolve_openbabel_datadir,
+    resolve_repo_path,
     run_python_worker,
 )
 from allostery._shared import (
@@ -60,8 +65,8 @@ from allostery._shared import (
     resolve_solver_timeout_sec,
     run_docker_worker,
     run_fpocket,
+    tools_root,
     write_cleaned_pdb,
-    write_sequential_cleaned_pdb,
 )
 from allostery.interface import SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
@@ -469,9 +474,7 @@ def map_allopred_pocket_scores(
     if not pocket_svm_scores:
         return np.zeros(n_residues, dtype=np.float64)
 
-    clean_pocket_scores = [
-        float(val) if math.isfinite(float(val)) else 0.0 for val in pocket_svm_scores
-    ]
+    clean_pocket_scores = [float(val) if math.isfinite(float(val)) else 0.0 for val in pocket_svm_scores]
     min_pocket = min(clean_pocket_scores)
     bg_score = 0.0 if min_pocket > 0.0 else min_pocket - 1.0
     scores = np.full(n_residues, bg_score, dtype=np.float64)
@@ -498,20 +501,20 @@ class AlloPredSolver:
         python_bin: Path | None = None,
         timeout_sec: float | None = None,
         canonicalize_se3: bool = True,
-        canonicalize: bool | None = None,
     ) -> None:
         self._fpocket_bin = fpocket_bin
         self._svm_classify_bin = svm_classify_bin
         self._allopred_repo = allopred_repo
         self._python_bin = python_bin
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
-        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
+        self._canonicalize = bool(canonicalize_se3)
         self.metadata = SolverMetadata(
             solver_name="allopred",
             family="physics_ml_hybrid",
             paradigm="hybrid_prior",
             taxonomy_group="hybrid",
             hybrid_subtype="H-CM",
+            hardware_tier="classical_cpu_gpu",
             track="B",
             uses_orthosteric_seed=True,
             uses_custom_graph=True,
@@ -529,11 +532,11 @@ class AlloPredSolver:
                 "svm_support_vectors": 1520,
                 "score_aggregation": "max_pocket_svm_decision",
                 "canonicalized_for_se3": self._canonicalize,
-                "raw_native_se3_drift": {"1BTL": 0.003862, "3CHY": 0.000468},
+                "raw_native_se3_drift_by_ref": {"1BTL": 0.003862, "3CHY": 0.000468},
                 "checkpoint_sha256": get_model_checkpoint_sha256("allopred"),
                 "r3_compatible": False,
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -568,16 +571,8 @@ class AlloPredSolver:
                 runtime_sec=time.perf_counter() - t0,
             )
 
-        svm_exe = (
-            self._svm_classify_bin
-            if self._svm_classify_bin is not None
-            else ml_tool_path("bin/svm_classify")
-        )
-        repo_dir = (
-            self._allopred_repo
-            if self._allopred_repo is not None
-            else ml_tool_path("repos/allopred")
-        )
+        svm_exe = self._svm_classify_bin if self._svm_classify_bin is not None else ml_tool_path("bin/svm_classify")
+        repo_dir = self._allopred_repo if self._allopred_repo is not None else ml_tool_path("repos/allopred")
         py_exe = self._python_bin if self._python_bin is not None else biophys_python_path()
 
         for label, path in (
@@ -592,7 +587,12 @@ class AlloPredSolver:
             tmp_path = Path(tmpdir)
             prefix = structure.pdb_id.lower() or "apo"
             pdb_path = tmp_path / f"{prefix}.pdb"
-            residue_map = write_cleaned_pdb(work_struct, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                sequential_resseq=True,
+                preserve_order=not self._canonicalize,
+            )
 
             # Build act_res.txt from cleaned PDB coordinates/chains matching ortho_indices
             idx_to_entry = {int(entry["idx"]): entry for entry in residue_map}
@@ -688,7 +688,6 @@ class AlloPredSolver:
             metadata=self.metadata,
             runtime_sec=time.perf_counter() - t0,
         )
-
 
 
 def parse_fpocket_19_features(info_txt: str) -> list[list[float]]:
@@ -954,7 +953,7 @@ if rows:
 out_path.write_text(json.dumps({"pocket_probs": pocket_probs}), encoding="utf-8")
 '''
 
-_IFSITE_WORKER_SCRIPT = r'''
+_IFSITE_WORKER_SCRIPT = r"""
 import gc
 import json
 import pickle
@@ -1004,7 +1003,7 @@ for emb in chain_embeddings:
     chain_probs.append([float(v) for v in mean_prob])
 
 out_path.write_text(json.dumps({"chain_probs": chain_probs}), encoding="utf-8")
-'''
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -1015,7 +1014,7 @@ out_path.write_text(json.dumps({"chain_probs": chain_probs}), encoding="utf-8")
 class DeepAlloSolver:
     """``DeepAllo`` fine-tuned ``ProtBert-BFD`` + ``fpocket`` + AutoGluon 1.1.1 solver.
 
-    Runs ``fpocket`` on the canonicalized (or raw, when ``canonicalize=False``) cleaned
+    Runs ``fpocket`` on the canonicalized (or raw, when ``canonicalize_se3=False``) cleaned
     multi-chain PDB, extracts the 19 official ``fpocket`` descriptors per pocket plus
     1024-dim mean pocket residue embeddings from ``deepallo-mtl``, scores each pocket
     with the exact AutoGluon 1.1.1 ``WeightedEnsemble_L3`` predictor, and projects
@@ -1028,34 +1027,41 @@ class DeepAlloSolver:
         self,
         *,
         canonicalize_se3: bool = True,
-        canonicalize: bool | None = None,
         timeout_sec: float | None = None,
-        timeout: float | None = None,
         raw_native_se3_drift: float = 0.011627,
     ) -> None:
-        eff_timeout = timeout_sec if timeout_sec is not None else timeout
-        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
-        self._timeout_sec = float(eff_timeout) if eff_timeout is not None else None
+        self._canonicalize = bool(canonicalize_se3)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="deepallo",
             family="learned_hybrid",
             paradigm="hybrid_prior",
             taxonomy_group="hybrid",
-            hybrid_subtype="H-MD",
+            hybrid_subtype="H-CMD",
+            hardware_tier="classical_cpu_gpu",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
             uses_external_ml=True,
-            training_source="ASD2023_ProtBert_BFD_AutoGluon",
+            training_source="ASD_Release_201909_ProtBert_BFD_AutoGluon",
             leakage_clean_targets=get_leakage_clean_targets("deepallo"),
             r3_policy="unsupported",
             uses_se3_canonicalization=self._canonicalize,
             raw_native_se3_drift=float(raw_native_se3_drift),
             hyperparameters={
                 "R3_ca_compatible": False,
-                "hybrid_composition": "3-way Classical(FPocket) + ML(AutoGluon) + DL(ProtBERT-BFD)",
+                "hybrid_composition": "3-way H-CMD: Classical(FPocket) + ML(AutoGluon) + DL(ProtBERT-BFD)",
                 "citation": "Khokhar, Keskin & Gursoy (2025), Bioinformatics 41(6):btaf294, DOI: 10.1093/bioinformatics/btaf294",
-                "training_corpus": "ASD2023 (207 proteins: 165 train / 42 test)",
+                "training_corpus": (
+                    "ASD_Release_201909 (2,029 PDBs / 350 UniProts shipped in official "
+                    "DeepAllo/source_data/ASD_Release_201909_AS.txt)"
+                ),
+                "training_source_discrepancy_note": (
+                    "Upstream Bioinformatics 2025 manuscript cites ASD2023 (207 proteins), "
+                    "whereas the official GitHub repository scripts and shipped data train on "
+                    "ASD_Release_201909; leakage_clean_targets is audited against the official "
+                    "ASD_Release_201909_AS.txt release."
+                ),
                 "plm_model_id": "Rostlab/prot_bert_bfd",
                 "mtl_weights": "prot-bert-deepallo-mtl.bin",
                 "automl_model": "WeightedEnsemble_L3",
@@ -1066,7 +1072,7 @@ class DeepAlloSolver:
                 "raw_native_se3_drift": float(raw_native_se3_drift),
                 "checkpoint_sha256": get_model_checkpoint_sha256("deepallo"),
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -1097,10 +1103,14 @@ class DeepAlloSolver:
         with tempfile.TemporaryDirectory(prefix="deepallo_fpocket_") as tmpdir:
             tmp = Path(tmpdir)
             pdb_path = tmp / "target.pdb"
-            residue_map = write_cleaned_pdb(work_struct, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                preserve_order=not self._canonicalize,
+            )
             residue_lookup = build_pdb_residue_lookup(residue_map)
 
-            out_dir = run_fpocket(pdb_path, timeout_sec=self._timeout_sec)
+            out_dir = run_fpocket(pdb_path, env=ml_cache_env(), timeout_sec=self._timeout_sec)
             info_path = out_dir / "target_info.txt"
             pockets_dir = out_dir / "pockets"
             if info_path.exists() and pockets_dir.exists():
@@ -1133,9 +1143,7 @@ class DeepAlloSolver:
                             if self._canonicalize:
                                 pqr_file = pockets_dir / f"pocket{p_num}_vert.pqr"
                                 if pqr_file.exists():
-                                    feats_19[6] = deterministic_fpocket_volume(
-                                        pqr_file.read_text(encoding="utf-8")
-                                    )
+                                    feats_19[6] = deterministic_fpocket_volume(pqr_file.read_text(encoding="utf-8"))
                             pockets_payload.append(
                                 {
                                     "pocket_id": p_num,
@@ -1152,9 +1160,7 @@ class DeepAlloSolver:
             payload = {
                 "n_residues": n,
                 "plm_model_id": "Rostlab/prot_bert_bfd",
-                "mtl_weights_path": str(
-                    ml_tool_path("models/deepallo/mtl/prot-bert-deepallo-mtl.bin")
-                ),
+                "mtl_weights_path": str(ml_tool_path("models/deepallo/mtl/prot-bert-deepallo-mtl.bin")),
                 "automl_dir": str(ml_tool_path("models/deepallo/automl")),
                 "chains": chains,
                 "pockets": pockets_payload,
@@ -1198,20 +1204,18 @@ class IFSiteSolver:
         self,
         *,
         canonicalize_se3: bool = True,
-        canonicalize: bool | None = None,
         timeout_sec: float | None = None,
-        timeout: float | None = None,
         raw_native_se3_drift: float = 0.116378,
     ) -> None:
-        eff_timeout = timeout_sec if timeout_sec is not None else timeout
-        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
-        self._timeout_sec = float(eff_timeout) if eff_timeout is not None else None
+        self._canonicalize = bool(canonicalize_se3)
+        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
         self.metadata = SolverMetadata(
             solver_name="ifsite",
             family="learned_hybrid",
             paradigm="hybrid_prior",
             taxonomy_group="hybrid",
             hybrid_subtype="H-MD",
+            hardware_tier="classical_cpu_gpu",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
@@ -1237,7 +1241,7 @@ class IFSiteSolver:
                 "raw_native_se3_drift": float(raw_native_se3_drift),
                 "checkpoint_sha256": get_model_checkpoint_sha256("ifsite"),
             },
-            version="0.2.0",
+            version="0.3.0",
         )
 
     def solve(
@@ -1268,7 +1272,7 @@ class IFSiteSolver:
                 "found zero complete backbone residues."
             )
         payload = {
-            "models_dir": str(ml_tool_path("repos/binding-sites/models")),
+            "models_dir": str(resolve_repo_path("binding-sites") / "models"),
             "chains": [{"coords": ch["coords"]} for ch in chains],
         }
         result = run_python_worker(
@@ -1297,8 +1301,6 @@ class IFSiteSolver:
             metadata=self.metadata,
             runtime_sec=float(time.perf_counter() - t0),
         )
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -1550,6 +1552,44 @@ def parse_deeppocket_payload(
     return np.where(np.isfinite(scores), scores, 0.0)
 
 
+def _resolve_native_env_python(
+    env_name: str,
+    env_var: str,
+    explicit_python: Path | None,
+    remote_root: Path,
+) -> Path:
+    """Resolve native Linux Python interpreter under ``<root>/envs/<env_name>/bin/python``."""
+    if explicit_python is not None:
+        return Path(explicit_python)
+    raw_override = os.environ.get(env_var, "").strip()
+    if raw_override:
+        return Path(raw_override).expanduser()
+    cand_remote = ml_env_python(env_name, root=remote_root)
+    if cand_remote.exists():
+        return cand_remote
+    cand_local = ml_env_python(env_name, root=tools_root())
+    if cand_local.exists():
+        return cand_local
+    return cand_remote
+
+
+def _resolve_provisioned_repo(
+    repo_name: str,
+    explicit_dir: Path | None,
+    remote_root: Path,
+) -> Path:
+    """Resolve upstream repo under ``repos/<name>`` or ``tools/<name>`` across remote/local roots."""
+    if explicit_dir is not None:
+        return Path(explicit_dir)
+    cand_remote = resolve_repo_path(repo_name, root=remote_root)
+    if cand_remote.exists():
+        return cand_remote
+    cand_local = resolve_repo_path(repo_name, root=tools_root())
+    if cand_local.exists():
+        return cand_local
+    return cand_remote
+
+
 class DeepPocketSolver:
     """Official ``devalab/DeepPocket`` Hybrid ``H-CD`` solver (Aggarwal et al., *JCIM* 2021)."""
 
@@ -1557,32 +1597,47 @@ class DeepPocketSolver:
         self,
         *,
         docker_image: str | None = None,
+        native_python: Path | None = None,
         repo_dir: Path | None = None,
         checkpoints_dir: Path | None = None,
         seg_top_k: int = 5,
         seg_threshold: float = 0.5,
         mask_dist: float = 3.5,
         canonicalize_se3: bool = True,
-        canonicalize: bool | None = None,
         timeout_sec: float | None = None,
+        raw_native_se3_drift: float = 0.073980,
     ) -> None:
-        self._docker_image = docker_image or os.environ.get(
-            "DEEPPOCKET_DOCKER_IMAGE", "allostery/deeppocket:py310"
-        )
+        self._docker_image = docker_image or os.environ.get("DEEPPOCKET_DOCKER_IMAGE", "allostery/deeppocket:py310")
         remote_root = resolve_remote_config().root
-        self._repo_dir = repo_dir or (remote_root / "tools" / "DeepPocket")
-        self._checkpoints_dir = checkpoints_dir or (remote_root / "checkpoints" / "deeppocket")
+        self._remote_root = remote_root
+        self._native_python = _resolve_native_env_python("deeppocket", "DEEPPOCKET_PYTHON", native_python, remote_root)
+        self._repo_dir = _resolve_provisioned_repo("DeepPocket", repo_dir, remote_root)
+        if checkpoints_dir is not None:
+            self._checkpoints_dir = Path(checkpoints_dir)
+        else:
+            ckpt_candidates = (
+                remote_root / "checkpoints" / "deeppocket",
+                remote_root / "models" / "deeppocket",
+                tools_root() / "checkpoints" / "deeppocket",
+                tools_root() / "models" / "deeppocket",
+            )
+            self._checkpoints_dir = next(
+                (p for p in ckpt_candidates if p.exists()),
+                remote_root / "checkpoints" / "deeppocket",
+            )
         self._seg_top_k = int(seg_top_k)
         self._seg_threshold = float(seg_threshold)
         self._mask_dist = float(mask_dist)
-        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
+        self._canonicalize = bool(canonicalize_se3)
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
+        execution_backend = "native_linux" if self._native_python.exists() else "docker_fallback"
         self.metadata = SolverMetadata(
             solver_name="deeppocket",
             family="geometry_dl_hybrid",
             paradigm="hybrid_prior",
             taxonomy_group="hybrid",
             hybrid_subtype="H-CD",
+            hardware_tier="classical_cpu_gpu",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
@@ -1591,19 +1646,28 @@ class DeepPocketSolver:
             leakage_clean_targets=get_leakage_clean_targets("deeppocket"),
             r3_policy="unsupported",
             uses_se3_canonicalization=self._canonicalize,
+            raw_native_se3_drift=float(raw_native_se3_drift),
             hyperparameters={
-                "tool": "devalab/DeepPocket (FPocket 4.2.5 + 3D CNN ranker + 3D U-Net segmenter)",
+                "tool": ("devalab/DeepPocket (FPocket 4.2.3 + molgrid 0.5.5 3D CNN ranker + 3D U-Net segmenter)"),
+                "fpocket_version": "4.2.3",
+                "fpocket_version_note": (
+                    "Uses conda-forge fpocket 4.2.3 (upstream Discngine/fpocket stops at 4.2.4; "
+                    "2021 manuscript used FPocket 3.0)."
+                ),
+                "molgrid_version": "0.5.5",
                 "citation": "Aggarwal et al. (2021), J. Chem. Inf. Model. 62(21):5069-5079, DOI: 10.1021/acs.jcim.1c00799",
                 "checkpoint_source": "Zenodo 10.5281/zenodo.13833813 (official unmodified fold-1 CNN + seg0 U-Net)",
                 "seg_top_k": self._seg_top_k,
                 "seg_threshold": self._seg_threshold,
                 "mask_dist_A": self._mask_dist,
+                "execution_backend": execution_backend,
                 "docker_image": self._docker_image,
                 "canonicalized_for_se3": self._canonicalize,
+                "raw_native_se3_drift_ref": ("1YH2 (seed=42; 0.073980 raw SE(3)+perm vs 0.00e+00 canonicalized)"),
                 "checkpoint_sha256": get_model_checkpoint_sha256("deeppocket"),
                 "r3_compatible": False,
             },
-            version="0.1.0",
+            version="0.2.0",
         )
 
     def solve(
@@ -1630,8 +1694,8 @@ class DeepPocketSolver:
         if not self._repo_dir.exists() or not class_ckpt.exists() or not seg_ckpt.exists():
             raise FileNotFoundError(
                 f"DeepPocket repo/checkpoints not found ({self._repo_dir}, {self._checkpoints_dir}). "
-                f"Provision DeepPocket under ALLOSTERY_REMOTE_ROOT (or .tools/) with Docker image "
-                f"'{self._docker_image}'."
+                f"Provision DeepPocket under ALLOSTERY_TOOLS_DIR / ALLOSTERY_REMOTE_ROOT "
+                f"with native env '{self._native_python}' (or Docker fallback '{self._docker_image}')."
             )
 
         work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
@@ -1641,36 +1705,80 @@ class DeepPocketSolver:
             pdb_path = tmp / "target.pdb"
             worker_py = tmp / "run_deeppocket.py"
             out_json = tmp / "deeppocket_out.json"
-            residue_map = write_sequential_cleaned_pdb(work_struct, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                sequential_resseq=True,
+                preserve_order=not self._canonicalize,
+            )
             worker_py.write_text(_DEEPPOCKET_WORKER_SCRIPT, encoding="utf-8")
 
-            proc = run_docker_worker(
-                solver_slug="deeppocket",
-                docker_image=self._docker_image,
-                work_dir=tmp,
-                mounts=[
-                    (self._repo_dir, "/opt/deeppocket", "ro"),
-                    (self._checkpoints_dir, "/opt/checkpoints", "ro"),
-                ],
-                container_args=[
-                    "python",
-                    "/work/run_deeppocket.py",
-                    "/opt/deeppocket",
-                    "/opt/checkpoints/first_model_fold1_best_test_auc_85001.pth.tar",
-                    "/opt/checkpoints/seg0_best_test_IOU_91.pth.tar",
-                    "/work/target.pdb",
-                    str(self._seg_top_k),
-                    str(self._seg_threshold),
-                    str(self._mask_dist),
-                    "/work/deeppocket_out.json",
-                ],
-                timeout_sec=self._timeout_sec,
-            )
-            if proc.returncode != 0 or not out_json.exists():
-                raise RuntimeError(
-                    f"DeepPocket Docker worker failed (exit {proc.returncode}) on {structure.pdb_id}: "
-                    f"{(proc.stderr or proc.stdout).strip()[-800:]}"
+            if self._native_python.exists():
+                env_bin = str(self._native_python.parent)
+                orig_path = os.environ.get("PATH", "")
+                extra_env: dict[str, str] = {
+                    "PATH": f"{env_bin}:{orig_path}" if orig_path else env_bin,
+                    "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1",
+                    "WANDB_MODE": "disabled",
+                }
+                ob_dir = resolve_openbabel_datadir(self._native_python.parent.parent)
+                if ob_dir is not None:
+                    extra_env["BABEL_DATADIR"] = str(ob_dir)
+                effective_timeout = resolve_solver_timeout_sec(self._timeout_sec)
+                proc = subprocess.run(
+                    [
+                        str(self._native_python),
+                        str(worker_py),
+                        str(self._repo_dir),
+                        str(class_ckpt),
+                        str(seg_ckpt),
+                        str(pdb_path),
+                        str(self._seg_top_k),
+                        str(self._seg_threshold),
+                        str(self._mask_dist),
+                        str(out_json),
+                    ],
+                    cwd=tmpdir,
+                    env=ml_cache_env(extra_env, root=self._remote_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=effective_timeout,
+                    start_new_session=True,
+                    check=False,
                 )
+                if proc.returncode != 0 or not out_json.exists():
+                    raise RuntimeError(
+                        f"DeepPocket native worker failed (exit {proc.returncode}) on {structure.pdb_id}: "
+                        f"{(proc.stderr or proc.stdout).strip()[-800:]}"
+                    )
+            else:
+                proc = run_docker_worker(
+                    solver_slug="deeppocket",
+                    docker_image=self._docker_image,
+                    work_dir=tmp,
+                    mounts=[
+                        (self._repo_dir, "/opt/deeppocket", "ro"),
+                        (self._checkpoints_dir, "/opt/checkpoints", "ro"),
+                    ],
+                    container_args=[
+                        "python",
+                        "/work/run_deeppocket.py",
+                        "/opt/deeppocket",
+                        "/opt/checkpoints/first_model_fold1_best_test_auc_85001.pth.tar",
+                        "/opt/checkpoints/seg0_best_test_IOU_91.pth.tar",
+                        "/work/target.pdb",
+                        str(self._seg_top_k),
+                        str(self._seg_threshold),
+                        str(self._mask_dist),
+                        "/work/deeppocket_out.json",
+                    ],
+                    timeout_sec=self._timeout_sec,
+                )
+                if proc.returncode != 0 or not out_json.exists():
+                    raise RuntimeError(
+                        f"DeepPocket Docker worker failed (exit {proc.returncode}) on {structure.pdb_id}: "
+                        f"{(proc.stderr or proc.stdout).strip()[-800:]}"
+                    )
             payload = json.loads(out_json.read_text(encoding="utf-8"))
 
         scores = parse_deeppocket_payload(payload, residue_map, n)
@@ -1685,10 +1793,12 @@ class DeepPocketSolver:
 
 
 # ---------------------------------------------------------------------------
-# 5. MEFAlloSiteSolver (H-MD 3-way: FPocket + SeqDesc + 12 AutoGluon 0.6.2)
+# 5. MEFAlloSiteSolver (H-CMD 3-way: FPocket + SeqDesc + 12 AutoGluon 0.6.2)
 # ---------------------------------------------------------------------------
 
-_MEF_ALLOSITE_WORKER_SCRIPT = r"""
+_MEF_ALLOSITE_WORKER_SCRIPT = (
+    r"""from __future__ import annotations
+
 import json
 import math
 import os
@@ -1709,6 +1819,12 @@ pdb_path = Path(sys.argv[3])
 use_det_vol = sys.argv[4] == "1"
 out_json = Path(sys.argv[5])
 
+kgap_script = mathfeature_repo / "methods" / "Kgap.py"
+if not kgap_script.exists():
+    raise FileNotFoundError(
+        "Bonidia/MathFeature Kgap.py not found at %s; refusing silent skip." % (kgap_script,)
+    )
+
 sys.path.insert(0, str(mef_repo))
 from autogluon.tabular import TabularPredictor  # noqa: E402
 from uti import prepare_biopython, prepare_pybiomed  # noqa: E402
@@ -1717,7 +1833,7 @@ from uti.extract_fpocket_feature import extract_pocket_number, parse_pocket_valu
 work_dir = pdb_path.parent
 os.chdir(str(work_dir))
 
-# Step 1: Run fpocket 4.0 inside container
+# Step 1: Run fpocket 4.0.2
 fp_proc = subprocess.run(
     ["fpocket", "-f", pdb_path.name],
     cwd=str(work_dir),
@@ -1730,47 +1846,32 @@ pockets_dir = out_dir / "pockets"
 info_path = out_dir / f"{pdb_path.stem}_info.txt"
 pocket_pdbs = sorted(pockets_dir.glob("pocket*_atm.pdb")) if pockets_dir.exists() else []
 if fp_proc.returncode != 0 or not pocket_pdbs or not info_path.exists():
-    out_json.write_text(json.dumps({"n_pockets": 0, "pockets": []}), encoding="utf-8")
+    out_json.write_text(
+        json.dumps(
+            {
+                "n_pockets": 0,
+                "pockets": [],
+                "diagnostics": {
+                    "mathfeature_present": True,
+                    "kgap_returncode": None,
+                    "n_merged_cols": 0,
+                    "n_unique_selected_features": 36,
+                    "n_selected_features_from_kgap": 0,
+                    "n_nan_feature_cells_per_subset": {},
+                    "n_models_loaded": 0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
     sys.exit(0)
-
+"""
+    + "\n"
+    + inspect.getsource(deterministic_fpocket_volume)
+    + r"""
 
 def _det_volume_from_pqr(pqr_path: Path) -> float:
-    centers = []
-    radii = []
-    for line in pqr_path.read_text(encoding="utf-8", errors="ignore").splitlines():
-        if not line.startswith("ATOM") or len(line) < 55:
-            continue
-        parts = line.split()
-        if not parts:
-            continue
-        try:
-            x = float(line[30:38])
-            y = float(line[38:46])
-            z = float(line[46:54])
-            r = max(0.0, float(parts[-1]) - 1.60)
-        except ValueError:
-            continue
-        centers.append((x, y, z))
-        radii.append(r)
-    if not centers:
-        return 0.0
-    c_arr = np.asarray(centers, dtype=np.float64)
-    r_arr = np.asarray(radii, dtype=np.float64)
-    order = np.lexsort((r_arr, c_arr[:, 2], c_arr[:, 1], c_arr[:, 0]))
-    c_arr = c_arr[order]
-    r_arr = r_arr[order]
-    lo = np.min(c_arr - r_arr[:, None], axis=0)
-    hi = np.max(c_arr + r_arr[:, None], axis=0)
-    box_vol = float(np.prod(hi - lo))
-    if not math.isfinite(box_vol) or box_vol <= 0.0:
-        return 0.0
-    rng = np.random.RandomState(42)
-    pts = rng.uniform(lo, hi, size=(50000, 3))
-    inside = np.zeros(50000, dtype=bool)
-    r2 = r_arr * r_arr
-    for i in range(len(r_arr)):
-        inside |= np.sum((pts - c_arr[i]) ** 2, axis=1) <= r2[i]
-    return round(box_vol * float(np.mean(inside)), 3)
+    return deterministic_fpocket_volume(pqr_path.read_text(encoding="utf-8", errors="ignore"))
 
 
 # Step 2: Parse FPocket 19 features and replace MC Volume with deterministic alpha-sphere volume
@@ -1842,51 +1943,53 @@ ct_df = prepare_pybiomed.get_conjointtriad(
 
 os.chdir(str(work_dir))
 
-# Optional MathFeature K-gap descriptors (full 9,461-column parity when present)
+# Fail-fast Bonidia/MathFeature K-gap descriptors (full 9,461-column parity; check=True)
 math_df = None
-kgap_script = mathfeature_repo / "methods" / "Kgap.py"
-if kgap_script.exists():
-    fasta_path = work_dir / "pockets.fasta"
-    fasta_lines = []
-    for pnum in pocket_nums:
-        pfile = fixed_dir / f"pocket{pnum}_atm_fixed.pdb"
-        seq = prepare_biopython.sequnce_from_PDBParser(str(pfile))
-        if len(seq) > 1:
-            fasta_lines.append(f">{prot_id}_{pnum}\n{seq}\n")
-    if fasta_lines:
-        fasta_path.write_text("".join(fasta_lines), encoding="utf-8")
-        mf_csv = work_dir / "math_feature.csv"
-        subprocess.run(
-            [
-                sys.executable,
-                str(kgap_script),
-                "-i",
-                str(fasta_path),
-                "-l",
-                "protein",
-                "-k",
-                "1",
-                "-bef",
-                "1",
-                "-aft",
-                "1",
-                "-seq",
-                "3",
-                "-o",
-                str(mf_csv),
-            ],
-            cwd=str(work_dir),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if mf_csv.exists() and mf_csv.stat().st_size > 0:
-            mf_raw = pd.read_csv(str(mf_csv))
-            if "nameseq" in mf_raw.columns:
-                mf_raw = mf_raw.rename(columns={"nameseq": "protein_pocket"})
-                if "label" in mf_raw.columns:
-                    mf_raw = mf_raw.drop(columns=["label"])
-                math_df = mf_raw
+kgap_returncode = None
+fasta_path = work_dir / "pockets.fasta"
+fasta_lines = []
+for pnum in pocket_nums:
+    pfile = fixed_dir / f"pocket{pnum}_atm_fixed.pdb"
+    seq = prepare_biopython.sequnce_from_PDBParser(str(pfile))
+    if len(seq) > 1:
+        fasta_lines.append(f">{prot_id}_{pnum}\n{seq}\n")
+if fasta_lines:
+    fasta_path.write_text("".join(fasta_lines), encoding="utf-8")
+    mf_csv = work_dir / "math_feature.csv"
+    kgap_proc = subprocess.run(
+        [
+            sys.executable,
+            str(kgap_script),
+            "-i",
+            str(fasta_path),
+            "-l",
+            "protein",
+            "-k",
+            "1",
+            "-bef",
+            "1",
+            "-aft",
+            "1",
+            "-seq",
+            "3",
+            "-o",
+            str(mf_csv),
+        ],
+        cwd=str(work_dir),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    kgap_returncode = int(kgap_proc.returncode)
+    if not mf_csv.exists() or mf_csv.stat().st_size == 0:
+        raise RuntimeError(f"MathFeature Kgap.py produced empty or missing CSV: {mf_csv}")
+    mf_raw = pd.read_csv(str(mf_csv))
+    if "nameseq" not in mf_raw.columns:
+        raise RuntimeError("MathFeature Kgap.py output CSV is missing 'nameseq' column.")
+    mf_raw = mf_raw.rename(columns={"nameseq": "protein_pocket"})
+    if "label" in mf_raw.columns:
+        mf_raw = mf_raw.drop(columns=["label"])
+    math_df = mf_raw
 
 merged_df = fpocket_df
 for df_part in (biopython_df, qso_df, cdt_df, aa_df, ct_df, math_df):
@@ -1926,14 +2029,26 @@ FEATURE_SETS = {
     ],
 }
 
+unique_selected_cols = sorted(
+    {col for cols in FEATURE_SETS.values() for col in cols}
+)
+kgap_cols = set(math_df.columns) - {"protein_pocket"} if math_df is not None else set()
+n_selected_from_kgap = sum(1 for col in unique_selected_cols if col in kgap_cols)
+nan_counts_per_subset = {
+    fname: int(merged_df.reindex(columns=cols).isna().sum().sum())
+    for fname, cols in FEATURE_SETS.items()
+}
+
 # Step 4: Score with all 12 official MEF-AlloSite AutoGluon 0.6.2 models (3 repeats x 4 feature sets)
 models_root = mef_repo / "AutogluonModels"
 repeat_probs = []
+n_models_loaded = 0
 for rep in range(3):
     rep_preds = []
     for fname, cols in FEATURE_SETS.items():
         mdir = models_root / f"provided_{rep}_{fname}"
         predictor = TabularPredictor.load(str(mdir))
+        n_models_loaded += 1
         sub_df = merged_df.reindex(columns=cols)
         proba = predictor.predict_proba(sub_df)
         pos_col = 1 if 1 in proba.columns else proba.columns[-1]
@@ -1956,11 +2071,27 @@ for row_i, pnum in enumerate(merged_df["_pnum"].tolist()):
     )
 
 pockets_out.sort(key=lambda item: (-item["probability"], item["pocket_id"]))
+diagnostics = {
+    "mathfeature_present": True,
+    "kgap_returncode": kgap_returncode,
+    "n_merged_cols": int(len(merged_df.columns) - 1),
+    "n_unique_selected_features": int(len(unique_selected_cols)),
+    "n_selected_features_from_kgap": int(n_selected_from_kgap),
+    "n_nan_feature_cells_per_subset": nan_counts_per_subset,
+    "n_models_loaded": int(n_models_loaded),
+}
 out_json.write_text(
-    json.dumps({"n_pockets": len(pockets_out), "pockets": pockets_out}),
+    json.dumps(
+        {
+            "n_pockets": len(pockets_out),
+            "pockets": pockets_out,
+            "diagnostics": diagnostics,
+        }
+    ),
     encoding="utf-8",
 )
 """
+)
 
 
 def parse_mef_allosite_payload(
@@ -1995,32 +2126,37 @@ def parse_mef_allosite_payload(
 
 
 class MEFAlloSiteSolver:
-    """Official ``yauz3/MEF-AlloSite`` Hybrid ``H-MD`` 3-way AutoGluon solver (Ugurlu et al. 2024)."""
+    """Official ``yauz3/MEF-AlloSite`` Hybrid ``H-CMD`` 3-way AutoGluon solver (Ugurlu et al. 2024)."""
 
     def __init__(
         self,
         *,
         docker_image: str | None = None,
+        native_python: Path | None = None,
         repo_dir: Path | None = None,
         mathfeature_dir: Path | None = None,
         canonicalize_se3: bool = True,
-        canonicalize: bool | None = None,
         timeout_sec: float | None = None,
+        raw_native_se3_drift: float = 0.102290,
     ) -> None:
-        self._docker_image = docker_image or os.environ.get(
-            "MEF_ALLOSITE_DOCKER_IMAGE", "allostery/mef-allosite:py37"
-        )
+        self._docker_image = docker_image or os.environ.get("MEF_ALLOSITE_DOCKER_IMAGE", "allostery/mef-allosite:py37")
         remote_root = resolve_remote_config().root
-        self._repo_dir = repo_dir or (remote_root / "tools" / "MEF-AlloSite")
-        self._mathfeature_dir = mathfeature_dir or (remote_root / "tools" / "MathFeature")
-        self._canonicalize = bool(canonicalize if canonicalize is not None else canonicalize_se3)
+        self._remote_root = remote_root
+        self._native_python = _resolve_native_env_python(
+            "mef_allosite", "MEF_ALLOSITE_PYTHON", native_python, remote_root
+        )
+        self._repo_dir = _resolve_provisioned_repo("MEF-AlloSite", repo_dir, remote_root)
+        self._mathfeature_dir = _resolve_provisioned_repo("MathFeature", mathfeature_dir, remote_root)
+        self._canonicalize = bool(canonicalize_se3)
         self._timeout_sec = float(timeout_sec) if timeout_sec is not None else None
+        execution_backend = "native_linux" if self._native_python.exists() else "docker_fallback"
         self.metadata = SolverMetadata(
             solver_name="mef_allosite",
             family="automl_feature_hybrid",
             paradigm="hybrid_prior",
             taxonomy_group="hybrid",
-            hybrid_subtype="H-MD",
+            hybrid_subtype="H-CMD",
+            hardware_tier="classical_cpu_gpu",
             track="B",
             uses_orthosteric_seed=False,
             uses_custom_graph=True,
@@ -2029,20 +2165,41 @@ class MEFAlloSiteSolver:
             leakage_clean_targets=get_leakage_clean_targets("mef_allosite"),
             r3_policy="unsupported",
             uses_se3_canonicalization=self._canonicalize,
+            raw_native_se3_drift=float(raw_native_se3_drift),
             hyperparameters={
-                "tool": "yauz3/MEF-AlloSite (FPocket 4.0 + Biopython/PyBioMed/MathFeature + 12 AutoGluon 0.6.2 models)",
-                "hybrid_composition": "3-way Classical(FPocket) + ML(GBDT/RF/ET/KNN) + DL(NeuralNetFastAI/NeuralNetTorch)",
+                "tool": (
+                    "yauz3/MEF-AlloSite (FPocket 4.0.2 + Biopython/PyBioMed/MathFeature + "
+                    "12 official AutoGluon 0.6.2 models)"
+                ),
+                "hybrid_composition": (
+                    "3-way H-CMD: Classical(FPocket 4.0.2) + ML(GBDT/ET/KNN) + DL(NeuralNetFastAI/NeuralNetTorch)"
+                ),
+                "empirical_hcmd_audit": (
+                    "11/12 official AutoGluon 0.6.2 WeightedEnsemble_L2 checkpoints assign "
+                    "nonzero weight to NeuralNetTorch/NeuralNetFastAI "
+                    "(mean NN weight 0.2933, range 0.0000-0.8667)."
+                ),
                 "citation": "Ugurlu, McDonald & He (2024), J. Cheminform. 16:124, DOI: 10.1186/s13321-024-00882-5",
                 "n_ensemble_models": 12,
+                "model_count_note": (
+                    "Official repository ships 12 checkpoints (3 repeats x 4 feature subsets), not 15."
+                ),
                 "feature_subsets": ["gradient_boruta", "random_boruta", "adaboosting", "gradient_boosting"],
                 "repeats": 3,
+                "mathfeature_diagnostics_note": (
+                    "Bonidia/MathFeature Kgap.py runs fail-fast (check=True) for full 9,461-column "
+                    "parity; 0/36 model-selected features originate from Kgap.py "
+                    "(GG/QR come from PyBioMed dipeptide composition)."
+                ),
+                "execution_backend": execution_backend,
                 "docker_image": self._docker_image,
                 "deterministic_alpha_sphere_volume": self._canonicalize,
+                "raw_native_se3_drift_ref": ("1YH2 (seed=42; 0.102290 raw SE(3)+perm vs 0.00e+00 canonicalized)"),
                 "canonicalized_for_se3": self._canonicalize,
                 "checkpoint_sha256": get_model_checkpoint_sha256("mef_allosite"),
                 "r3_compatible": False,
             },
-            version="0.1.0",
+            version="0.2.0",
         )
 
     def solve(
@@ -2067,8 +2224,15 @@ class MEFAlloSiteSolver:
         if not (self._repo_dir / "AutogluonModels").exists():
             raise FileNotFoundError(
                 f"MEF-AlloSite repo/checkpoints not found at {self._repo_dir}. "
-                f"Provision MEF-AlloSite under ALLOSTERY_REMOTE_ROOT (or .tools/) with Docker "
-                f"image '{self._docker_image}'."
+                f"Provision MEF-AlloSite under ALLOSTERY_TOOLS_DIR / ALLOSTERY_REMOTE_ROOT "
+                f"with native env '{self._native_python}' (or Docker fallback '{self._docker_image}')."
+            )
+        kgap_script = self._mathfeature_dir / "methods" / "Kgap.py"
+        if not kgap_script.exists():
+            raise FileNotFoundError(
+                f"Bonidia/MathFeature Kgap.py not found at {kgap_script}. "
+                "Provision MathFeature under ALLOSTERY_TOOLS_DIR/repos/MathFeature "
+                "(or ALLOSTERY_REMOTE_ROOT/tools/MathFeature); refusing silent skip."
             )
 
         work_struct = canonicalize_se3_structure(structure) if self._canonicalize else structure
@@ -2078,34 +2242,68 @@ class MEFAlloSiteSolver:
             pdb_path = tmp / "target.pdb"
             worker_py = tmp / "run_mef_allosite.py"
             out_json = tmp / "mef_allosite_out.json"
-            residue_map = write_sequential_cleaned_pdb(work_struct, pdb_path)
+            residue_map = write_cleaned_pdb(
+                work_struct,
+                pdb_path,
+                sequential_resseq=True,
+                preserve_order=not self._canonicalize,
+            )
             worker_py.write_text(_MEF_ALLOSITE_WORKER_SCRIPT, encoding="utf-8")
 
-            mounts: list[tuple[Path, str, str]] = [(self._repo_dir, "/opt/mef", "ro")]
-            if self._mathfeature_dir.exists():
-                mounts.append((self._mathfeature_dir, "/opt/mathfeature", "ro"))
-
-            proc = run_docker_worker(
-                solver_slug="mef-allosite",
-                docker_image=self._docker_image,
-                work_dir=tmp,
-                mounts=mounts,
-                container_args=[
-                    "python",
-                    "/work/run_mef_allosite.py",
-                    "/opt/mef",
-                    "/opt/mathfeature",
-                    "/work/target.pdb",
-                    "1" if self._canonicalize else "0",
-                    "/work/mef_allosite_out.json",
-                ],
-                timeout_sec=self._timeout_sec,
-            )
-            if proc.returncode != 0 or not out_json.exists():
-                raise RuntimeError(
-                    f"MEF-AlloSite Docker worker failed (exit {proc.returncode}) on {structure.pdb_id}: "
-                    f"{(proc.stderr or proc.stdout).strip()[-800:]}"
+            if self._native_python.exists():
+                env_bin = str(self._native_python.parent)
+                orig_path = os.environ.get("PATH", "")
+                extra_env = {"PATH": f"{env_bin}:{orig_path}" if orig_path else env_bin}
+                effective_timeout = resolve_solver_timeout_sec(self._timeout_sec)
+                proc = subprocess.run(
+                    [
+                        str(self._native_python),
+                        str(worker_py),
+                        str(self._repo_dir),
+                        str(self._mathfeature_dir),
+                        str(pdb_path),
+                        "1" if self._canonicalize else "0",
+                        str(out_json),
+                    ],
+                    cwd=tmpdir,
+                    env=ml_cache_env(extra_env, root=self._remote_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=effective_timeout,
+                    start_new_session=True,
+                    check=False,
                 )
+                if proc.returncode != 0 or not out_json.exists():
+                    raise RuntimeError(
+                        f"MEF-AlloSite native worker failed (exit {proc.returncode}) on {structure.pdb_id}: "
+                        f"{(proc.stderr or proc.stdout).strip()[-800:]}"
+                    )
+            else:
+                mounts: list[tuple[Path, str, str]] = [
+                    (self._repo_dir, "/opt/mef", "ro"),
+                    (self._mathfeature_dir, "/opt/mathfeature", "ro"),
+                ]
+                proc = run_docker_worker(
+                    solver_slug="mef-allosite",
+                    docker_image=self._docker_image,
+                    work_dir=tmp,
+                    mounts=mounts,
+                    container_args=[
+                        "python",
+                        "/work/run_mef_allosite.py",
+                        "/opt/mef",
+                        "/opt/mathfeature",
+                        "/work/target.pdb",
+                        "1" if self._canonicalize else "0",
+                        "/work/mef_allosite_out.json",
+                    ],
+                    timeout_sec=self._timeout_sec,
+                )
+                if proc.returncode != 0 or not out_json.exists():
+                    raise RuntimeError(
+                        f"MEF-AlloSite Docker worker failed (exit {proc.returncode}) on {structure.pdb_id}: "
+                        f"{(proc.stderr or proc.stdout).strip()[-800:]}"
+                    )
             payload = json.loads(out_json.read_text(encoding="utf-8"))
 
         scores = parse_mef_allosite_payload(payload, residue_map, n)

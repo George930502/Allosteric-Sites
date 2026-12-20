@@ -1,14 +1,15 @@
-"""Build and SHA-256 lock the v1.2 8-Gate hourglass allostery benchmark manifests.
+"""Build and SHA-256 lock the v1.3 8-Gate hourglass allostery benchmark manifests.
 
-Implements the reproducible v1.2 curation and locking pipeline producing 4 manifests:
+Implements the reproducible v1.3 curation and locking pipeline producing 5 manifests:
 - ``data/benchmarks/tier1_dev.json`` (Development set)
 - ``data/benchmarks/tier2_holdout.json`` (Sealed one-shot confirmatory holdout)
 - ``data/benchmarks/tier3_challenge.json`` (Challenge targets + dual-reporting controls, retained verbatim)
-- ``data/benchmarks/aux_rigid_negatives.json`` (Size-matched auxiliary rigid specificity controls)
-- ``data/benchmarks/leakage_audit.json`` (Exhaustive pairwise cross-tier leakage audit)
-- ``data/benchmarks/manifest_hashes.json`` (Cryptographic SHA-256 lockfile)
+- ``data/benchmarks/aux_rigid_negatives.json`` (Size- & resolution-matched auxiliary rigid specificity controls)
+- ``data/benchmarks/aux_kinase_allostery.json`` (KLIFS/peer-reviewed auxiliary kinase allostery generalizability panel)
+- ``data/benchmarks/leakage_audit.json`` (Exhaustive pairwise cross-tier & within-tier leakage audit; holdout IDs redacted)
+- ``data/benchmarks/manifest_hashes.json`` (Cryptographic SHA-256 lockfile for all 5 manifests)
 
-v1.2 8-Gate Hourglass Invariants:
+8-Gate Hourglass Invariants:
 1. Authoritative Provenance & Lipid Guard (G-E1): Rejects solvents, buffers, lipids/detergents
    (``MW > 1,000 Da`` or phospholipid/detergent class), passive carriers (e.g., serum albumin),
    and active-site inversions (zero UniProt ``ACT_SITE`` / M-CSA catalytic residues inside
@@ -55,9 +56,9 @@ import gzip
 import itertools
 import json
 import re
-import shlex
 import shutil
 import sys
+import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
@@ -66,15 +67,17 @@ from typing import Any, Literal
 import httpx
 import networkx as nx
 import numpy as np
+from scipy import stats as scipy_stats
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
+from evalpipe import DATASET_VERSION
 from evalpipe.hygiene import (
-    NUCLEIC_ACID_COMPS as HYGIENE_NUCLEIC_ACID_COMPS,
-)
-from evalpipe.hygiene import (
+    MODIFIED_AA_MAP,
+    STANDARD_AA,
     extract_partner_contacts,
     parse_mmcif_header,
+)
+from evalpipe.hygiene import (
+    NUCLEIC_ACID_COMPS as HYGIENE_NUCLEIC_ACID_COMPS,
 )
 from evalpipe.manifests import (
     AA3_TO_1,
@@ -83,16 +86,32 @@ from evalpipe.manifests import (
     compute_sha256,
     compute_tm_score,
     extract_ca_and_sequence,
+    kabsch_weighted,
     load_manifest,
 )
 from evalpipe.models import BenchmarkEntry, TierManifest, format_residue_key
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 BENCH_DIR = REPO_ROOT / "data" / "benchmarks"
 STRUCT_DIR = BENCH_DIR / "structures"
 TIER3_EXISTING_DIR = REPO_ROOT / "data" / "structures"
 
-MANIFEST_VERSION: str = "1.2"
+MANIFEST_VERSION: str = DATASET_VERSION
+LEAKAGE_AUDIT_SCHEMA_VERSION: str = "leakage_audit_v1"
 MAX_ASSEMBLY_RESIDUES: int = 2200
+
+RIGID_ALLOWED_METALS: frozenset[str] = frozenset(
+    {"MG", "MN", "ZN", "FE", "FE2", "CU", "CA", "NA", "K", "CL", "NI", "CO"}
+)
+
+CONFORMATIONAL_TOXIN_OR_SERPIN_RE = re.compile(
+    r"(?:\baerolysin\b|pore[- ]forming|\bcytolysin\b|\bhemolysin\b|\btoxin\b|"
+    r"\bpesticidal\b|\binsecticidal\b|\bcry\d+[a-z]*\b|\btpp\d+[a-z]*\b|"
+    r"\bserpin\b|fusion\s+glycoprotein|\bhemagglutinin\b|\bperforin\b|\bmacpf\b)",
+    re.IGNORECASE,
+)
+
+ORTHO_PDB_NOTE_RE = re.compile(r"\bortho=([0-9][A-Za-z0-9]{3})\(")
 
 TIER3_UNIPROTS: set[str] = {"P01116", "P00519", "P12883", "P01106", "P61244"}
 
@@ -132,24 +151,179 @@ EXPECTED_HEAVY_ATOMS: dict[str, int] = {
 
 # Gate 1: Hard Ligand Blocklists (zero-bypass; NEVER skipped in G-E2!)
 SOLVENT_AND_BUFFERS: set[str] = {
-    "HOH", "DOD", "WAT", "SO4", "PO4", "ACT", "GOL", "EDO", "PEG", "PGE",
-    "1PE", "2PE", "P6G", "PG4", "P4G", "MPD", "DMS", "MES", "EPE", "TRS",
-    "CIT", "TAR", "SRT", "FMT", "ACY", "BME", "DTT", "DTD", "DTV", "IMD",
-    "NO3", "CO3", "SCN", "AZI", "CL", "NA", "K", "MG", "CA", "ZN", "MN",
-    "FE", "FE2", "CU", "NI", "CO", "BR", "IOD", "F", "CS", "RB", "SR",
-    "BA", "CD", "HG", "PB", "PT", "AU", "NH4", "SUL", "UNX", "UNL", "IPA",
-    "EOH", "MOH", "ACE", "NME", "TLA", "MLI", "FLC", "SIN", "SUC", "TRE",
-    "BCT", "CAC", "ARS", "HED", "PE4", "PE8", "P33", "7PE", "C8E", "OGA",
-    "TAM", "BIS", "HEP", "MOPS", "PG0", "AE3", "BU2", "QXB", "PRO", "NHE",
-    "BTB", "B3P", "POP", "ACN", "MTN", "MBR", "EMC", "MLT", "MSE", "SEP",
-    "TPO", "PTR", "CSO", "KCX", "LLP", "M3L", "MLY", "OXY", "CO2", "TEW",
-    "MLA", "PDO", "PG6", "1PG", "2PG", "P3G", "PEU", "P15",
-    "MRD", "FOR", "PYR", "OXL",
+    "HOH",
+    "DOD",
+    "WAT",
+    "SO4",
+    "PO4",
+    "ACT",
+    "GOL",
+    "EDO",
+    "PEG",
+    "PGE",
+    "1PE",
+    "2PE",
+    "P6G",
+    "PG4",
+    "P4G",
+    "MPD",
+    "DMS",
+    "MES",
+    "EPE",
+    "TRS",
+    "CIT",
+    "TAR",
+    "SRT",
+    "FMT",
+    "ACY",
+    "BME",
+    "DTT",
+    "DTD",
+    "DTV",
+    "IMD",
+    "NO3",
+    "CO3",
+    "SCN",
+    "AZI",
+    "CL",
+    "NA",
+    "K",
+    "MG",
+    "CA",
+    "ZN",
+    "MN",
+    "FE",
+    "FE2",
+    "CU",
+    "NI",
+    "CO",
+    "BR",
+    "IOD",
+    "F",
+    "CS",
+    "RB",
+    "SR",
+    "BA",
+    "CD",
+    "HG",
+    "PB",
+    "PT",
+    "AU",
+    "NH4",
+    "SUL",
+    "UNX",
+    "UNL",
+    "IPA",
+    "EOH",
+    "MOH",
+    "ACE",
+    "NME",
+    "TLA",
+    "MLI",
+    "FLC",
+    "SIN",
+    "SUC",
+    "TRE",
+    "BCT",
+    "CAC",
+    "ARS",
+    "HED",
+    "PE4",
+    "PE8",
+    "P33",
+    "7PE",
+    "C8E",
+    "OGA",
+    "TAM",
+    "BIS",
+    "HEP",
+    "MOPS",
+    "PG0",
+    "AE3",
+    "BU2",
+    "QXB",
+    "PRO",
+    "NHE",
+    "BTB",
+    "B3P",
+    "POP",
+    "ACN",
+    "MTN",
+    "MBR",
+    "EMC",
+    "MLT",
+    "MSE",
+    "SEP",
+    "TPO",
+    "PTR",
+    "CSO",
+    "KCX",
+    "LLP",
+    "M3L",
+    "MLY",
+    "OXY",
+    "CO2",
+    "TEW",
+    "MLA",
+    "PDO",
+    "PG6",
+    "1PG",
+    "2PG",
+    "P3G",
+    "PEU",
+    "P15",
+    "MRD",
+    "FOR",
+    "PYR",
+    "OXL",
     # G-E1B: Elemental heavy/transition metals, lanthanides, organomercurials & small buffer ions
-    "AG", "OS", "IR", "RU", "RH", "PD", "RE", "W", "MO", "V", "CR", "TI",
-    "AL", "GA", "IN", "TL", "LI", "Y", "ZR", "NB", "HF", "TA", "BI", "SB",
-    "SE", "TE", "LA", "CE", "PR", "ND", "SM", "EU", "GD", "TB", "DY", "HO",
-    "ER", "TM", "YB", "LU", "U", "TH", "PMB", "PHG", "MMC", "CMH", "MBO",
+    "AG",
+    "OS",
+    "IR",
+    "RU",
+    "RH",
+    "PD",
+    "RE",
+    "W",
+    "MO",
+    "V",
+    "CR",
+    "TI",
+    "AL",
+    "GA",
+    "IN",
+    "TL",
+    "LI",
+    "Y",
+    "ZR",
+    "NB",
+    "HF",
+    "TA",
+    "BI",
+    "SB",
+    "SE",
+    "TE",
+    "LA",
+    "CE",
+    "PR",
+    "ND",
+    "SM",
+    "EU",
+    "GD",
+    "TB",
+    "DY",
+    "HO",
+    "ER",
+    "TM",
+    "YB",
+    "LU",
+    "U",
+    "TH",
+    "PMB",
+    "PHG",
+    "MMC",
+    "CMH",
+    "MBO",
     "GAI",
 }
 
@@ -179,47 +353,257 @@ LIGAND_PEPTIDE_ENTITY_RE = re.compile(
 )
 
 ORTHO_ADDITIVE_BLOCKLIST: set[str] = {
-    "HOH", "DOD", "WAT", "SO4", "PO4", "ACT", "GOL", "EDO", "PEG", "PGE",
-    "1PE", "2PE", "P6G", "PG4", "P4G", "MPD", "DMS", "MES", "EPE", "TRS",
-    "CIT", "TAR", "SRT", "FMT", "ACY", "BME", "DTT", "DTD", "IMD", "NO3",
-    "CO3", "SCN", "AZI", "CL", "NA", "K", "MG", "CA", "ZN", "MN", "FE",
-    "FE2", "CU", "NI", "CO", "BR", "IOD", "F", "CS", "RB", "SR", "BA",
-    "CD", "HG", "PB", "PT", "AU", "NH4", "UNX", "UNL", "IPA", "EOH",
-    "MOH", "TEW", "BCT", "CAC", "ARS", "HED", "C8E", "NHE", "BTB",
+    "HOH",
+    "DOD",
+    "WAT",
+    "SO4",
+    "PO4",
+    "ACT",
+    "GOL",
+    "EDO",
+    "PEG",
+    "PGE",
+    "1PE",
+    "2PE",
+    "P6G",
+    "PG4",
+    "P4G",
+    "MPD",
+    "DMS",
+    "MES",
+    "EPE",
+    "TRS",
+    "CIT",
+    "TAR",
+    "SRT",
+    "FMT",
+    "ACY",
+    "BME",
+    "DTT",
+    "DTD",
+    "IMD",
+    "NO3",
+    "CO3",
+    "SCN",
+    "AZI",
+    "CL",
+    "NA",
+    "K",
+    "MG",
+    "CA",
+    "ZN",
+    "MN",
+    "FE",
+    "FE2",
+    "CU",
+    "NI",
+    "CO",
+    "BR",
+    "IOD",
+    "F",
+    "CS",
+    "RB",
+    "SR",
+    "BA",
+    "CD",
+    "HG",
+    "PB",
+    "PT",
+    "AU",
+    "NH4",
+    "UNX",
+    "UNL",
+    "IPA",
+    "EOH",
+    "MOH",
+    "TEW",
+    "BCT",
+    "CAC",
+    "ARS",
+    "HED",
+    "C8E",
+    "NHE",
+    "BTB",
 }
 
 CATALYTIC_COFACTORS: set[str] = {
-    "ATP", "ADP", "AMP", "ANP", "ACP", "AGS", "APC", "AT4",
-    "GTP", "GDP", "GMP", "GNP", "GCP", "GSP", "G2P",
-    "NAD", "NAI", "NAP", "NDP", "NHD", "ADJ", "CNA",
-    "FAD", "FMN", "FADH", "RBF",
-    "SAM", "SAH", "SFG",
-    "PLP", "PMP", "PYR",
-    "HEM", "HEC", "HEA", "HEB", "HDD", "DHE", "F43",
-    "COA", "ACO", "SCA", "MCO", "HMG", "CAA",
-    "UDP", "UTP", "UMP", "U5P", "UPG", "UD1", "UD2",
-    "CTP", "CDP", "CMP", "TTP", "TDP", "TMP", "DTP", "DGT",
-    "TPP", "THM", "B12", "CNC", "PQQ", "MGD", "MOE", "BTN",
-    "THF", "DHF", "FOL", "5M4", "FFO",
-    "GSH", "GSS", "ASC", "UBQ", "MQ7", "UQ1", "UQ2",
-    "VO4", "ALF", "BEF", "AF3", "MGF",
+    "ATP",
+    "ADP",
+    "AMP",
+    "ANP",
+    "ACP",
+    "AGS",
+    "APC",
+    "AT4",
+    "GTP",
+    "GDP",
+    "GMP",
+    "GNP",
+    "GCP",
+    "GSP",
+    "G2P",
+    "NAD",
+    "NAI",
+    "NAP",
+    "NDP",
+    "NHD",
+    "ADJ",
+    "CNA",
+    "FAD",
+    "FMN",
+    "FADH",
+    "RBF",
+    "SAM",
+    "SAH",
+    "SFG",
+    "PLP",
+    "PMP",
+    "PYR",
+    "HEM",
+    "HEC",
+    "HEA",
+    "HEB",
+    "HDD",
+    "DHE",
+    "F43",
+    "COA",
+    "ACO",
+    "SCA",
+    "MCO",
+    "HMG",
+    "CAA",
+    "UDP",
+    "UTP",
+    "UMP",
+    "U5P",
+    "UPG",
+    "UD1",
+    "UD2",
+    "CTP",
+    "CDP",
+    "CMP",
+    "TTP",
+    "TDP",
+    "TMP",
+    "DTP",
+    "DGT",
+    "TPP",
+    "THM",
+    "B12",
+    "CNC",
+    "PQQ",
+    "MGD",
+    "MOE",
+    "BTN",
+    "THF",
+    "DHF",
+    "FOL",
+    "5M4",
+    "FFO",
+    "GSH",
+    "GSS",
+    "ASC",
+    "UBQ",
+    "MQ7",
+    "UQ1",
+    "UQ2",
+    "VO4",
+    "ALF",
+    "BEF",
+    "AF3",
+    "MGF",
 }
 
 LIPIDS_AND_DETERGENTS: set[str] = {
-    "OLA", "OLC", "CLR", "MYR", "PLM", "STE", "LMT", "BOG", "DDM", "OG",
-    "LDAO", "LDA", "C8E", "HTG", "BNG", "DMU", "UMQ", "PEF", "PC1", "PTY",
-    "P1O", "POV", "PLX", "D10", "D12", "HEX", "OCT", "DEC", "UND", "DAO",
-    "LAU", "PAM", "ACD", "EPA", "DHA", "LIN", "MPG", "16A", "FES", "CHS",
-    "CHD", "DXC", "GCA", "TDC", "CH1", "Y01", "EGC", "RWB", "C9V", "CDL",
-    "POP", "POE", "PEE", "PEK", "PEX", "LPA", "LPC", "PGV", "PGW", "PI1",
-    "DGD", "MGD", "SQD", "GDN", "LMG", "NGP", "SOG", "N8E", "C10",
-    "C12", "C14", "C15", "C16", "C18", "3PE", "9PE", "P5S", "P6L", "LHG",
-    "PCW", "PLC", "P4G", "EPH", "6PL", "PIO", "9Y0",
+    "OLA",
+    "OLC",
+    "CLR",
+    "MYR",
+    "PLM",
+    "STE",
+    "LMT",
+    "BOG",
+    "DDM",
+    "OG",
+    "LDAO",
+    "LDA",
+    "C8E",
+    "HTG",
+    "BNG",
+    "DMU",
+    "UMQ",
+    "PEF",
+    "PC1",
+    "PTY",
+    "P1O",
+    "POV",
+    "PLX",
+    "D10",
+    "D12",
+    "HEX",
+    "OCT",
+    "DEC",
+    "UND",
+    "DAO",
+    "LAU",
+    "PAM",
+    "ACD",
+    "EPA",
+    "DHA",
+    "LIN",
+    "MPG",
+    "16A",
+    "FES",
+    "CHS",
+    "CHD",
+    "DXC",
+    "GCA",
+    "TDC",
+    "CH1",
+    "Y01",
+    "EGC",
+    "RWB",
+    "C9V",
+    "CDL",
+    "POP",
+    "POE",
+    "PEE",
+    "PEK",
+    "PEX",
+    "LPA",
+    "LPC",
+    "PGV",
+    "PGW",
+    "PI1",
+    "DGD",
+    "MGD",
+    "SQD",
+    "GDN",
+    "LMG",
+    "NGP",
+    "SOG",
+    "N8E",
+    "C10",
+    "C12",
+    "C14",
+    "C15",
+    "C16",
+    "C18",
+    "3PE",
+    "9PE",
+    "P5S",
+    "P6L",
+    "LHG",
+    "PCW",
+    "PLC",
+    "P4G",
+    "EPH",
+    "6PL",
+    "PIO",
+    "9Y0",
 }
 
-GLYCAN_SUGAR_COMPS: frozenset[str] = frozenset(
-    {"NAG", "NDG", "BMA", "MAN", "FUC", "FUL", "GAL", "SIA", "NGA", "GLY"}
-)
+GLYCAN_SUGAR_COMPS: frozenset[str] = frozenset({"NAG", "NDG", "BMA", "MAN", "FUC", "FUL", "GAL", "SIA", "NGA", "GLY"})
 
 LIPID_NAME_RE = re.compile(
     r"(?:cardiolipin|phosphatidyl|phospholipid|phosphocholine|phosphoethanolamine|"
@@ -233,16 +617,6 @@ LIPID_NAME_RE = re.compile(
 
 APO_TITLE_MUTANT_RE = re.compile(r"\bmutant\b", re.IGNORECASE)
 APO_TITLE_INHIBITOR_RE = re.compile(r"\binhibitor\b|\binhibited\b", re.IGNORECASE)
-
-CHAPERONE_ENTITY_RE = re.compile(
-    r"(?:\bantibody\b|\bfab\b|\bnanobody\b|\bvhh\b|\bscfv\b|\bfv\s+fragment\b|"
-    r"heavy\s+chain|light\s+chain|immunoglobulin|maltose[- ]binding|\bmbp\b|"
-    r"t4\s+lysozyme|b562ril|\bbril\b|\bsybody\b|\bmegabody\b|\bmonobody\b|"
-    r"\baffibody\b|\bdarpin\b|\blegobody\b|camelid|llama|antigen[- ]binding|"
-    r"single[- ]chain\s+fv|kappa\s+chain|lambda\s+chain|limp[- ]?2|"
-    r"lysosome\s+membrane\s+protein\s+2|scavenger\s+receptor\s+class\s+b)",
-    re.IGNORECASE,
-)
 
 NON_ALLOSTERIC_CARRIER_UNIPROTS: frozenset[str] = frozenset(
     {
@@ -258,24 +632,181 @@ NON_ALLOSTERIC_CARRIER_UNIPROTS: frozenset[str] = frozenset(
 
 ENDOGENOUS_METABOLITE_COMPS: frozenset[str] = frozenset(
     {
-        "ATP", "ADP", "AMP", "ANP", "ACP", "AGS", "GTP", "GDP", "GMP", "GNP",
-        "GCP", "CTP", "CDP", "CMP", "UTP", "UDP", "UMP", "TTP", "TDP", "TMP",
-        "DATP", "DADP", "DAMP", "DGTP", "DGDP", "DCTP", "DTTP", "DTP", "DGT",
-        "SAM", "SAH", "NAD", "NAI", "NAP", "NDP", "FAD", "FMN", "COA", "ACO",
-        "PLP", "PMP", "TPP", "THF", "DHF", "FOL", "GSH", "GSS", "HEM",
-        "ARG", "LYS", "PHE", "TRP", "TYR", "SER", "THR", "HIS", "GLU", "ASP",
-        "GLN", "ASN", "LEU", "ILE", "VAL", "MET", "CYS", "GLY", "ALA", "PRO",
-        "FBP", "F6P", "G6P", "G1P", "PEP", "PYR", "2OP", "LAC", "PGA", "BPG",
-        "2PG", "3PG", "GLC", "GAL", "FRU", "SUC", "CIT", "OAA", "MAL", "AKG",
-        "FUM", "ISC", "ICT", "AGP", "T3", "T4", "EST", "TES", "DHT", "STR",
-        "HC4", "IMP", "XMP", "PRP", "PRPP", "ADE", "GUA", "CYT", "URA", "XAN",
-        "HYP", "ORN", "CIR", "GABA", "ABU", "DOP", "ADR", "5HT", "ACH", "CHOL",
-        "IP6", "IHP", "INS", "IP3", "IP4", "C2E", "C2G", "CG2", "CDA", "CDG",
-        "C1F", "CMPF", "B12", "BTN", "RBF", "ASC", "PQQ", "UPG", "UD1",
-        "G3P", "DHAP", "R5P", "RU5", "X5P", "S7P", "E4P", "6PG", "KDG",
-        "NGA", "NAG", "SIA", "NAN", "MNA", "GLP", "DGL", "MAN", "FUC", "XYL",
-        "P1T", "1PE", "M1P", "M6P", "F26", "F16", "23G", "DPG", "DG2", "DGP",
-        "G2P", "PG2", "G16", "U5P", "C5P", "A5P", "G5P", "NLG", "16G",
+        "ATP",
+        "ADP",
+        "AMP",
+        "ANP",
+        "ACP",
+        "AGS",
+        "GTP",
+        "GDP",
+        "GMP",
+        "GNP",
+        "GCP",
+        "CTP",
+        "CDP",
+        "CMP",
+        "UTP",
+        "UDP",
+        "UMP",
+        "TTP",
+        "TDP",
+        "TMP",
+        "DATP",
+        "DADP",
+        "DAMP",
+        "DGTP",
+        "DGDP",
+        "DCTP",
+        "DTTP",
+        "DTP",
+        "DGT",
+        "SAM",
+        "SAH",
+        "NAD",
+        "NAI",
+        "NAP",
+        "NDP",
+        "FAD",
+        "FMN",
+        "COA",
+        "ACO",
+        "PLP",
+        "PMP",
+        "TPP",
+        "THF",
+        "DHF",
+        "FOL",
+        "GSH",
+        "GSS",
+        "HEM",
+        "ARG",
+        "LYS",
+        "PHE",
+        "TRP",
+        "TYR",
+        "SER",
+        "THR",
+        "HIS",
+        "GLU",
+        "ASP",
+        "GLN",
+        "ASN",
+        "LEU",
+        "ILE",
+        "VAL",
+        "MET",
+        "CYS",
+        "GLY",
+        "ALA",
+        "PRO",
+        "FBP",
+        "F6P",
+        "G6P",
+        "G1P",
+        "PEP",
+        "PYR",
+        "2OP",
+        "LAC",
+        "PGA",
+        "BPG",
+        "2PG",
+        "3PG",
+        "GLC",
+        "GAL",
+        "FRU",
+        "SUC",
+        "CIT",
+        "OAA",
+        "MAL",
+        "AKG",
+        "FUM",
+        "ISC",
+        "ICT",
+        "AGP",
+        "T3",
+        "T4",
+        "EST",
+        "TES",
+        "DHT",
+        "STR",
+        "HC4",
+        "IMP",
+        "XMP",
+        "PRP",
+        "PRPP",
+        "ADE",
+        "GUA",
+        "CYT",
+        "URA",
+        "XAN",
+        "HYP",
+        "ORN",
+        "CIR",
+        "GABA",
+        "ABU",
+        "DOP",
+        "ADR",
+        "5HT",
+        "ACH",
+        "CHOL",
+        "IP6",
+        "IHP",
+        "INS",
+        "IP3",
+        "IP4",
+        "C2E",
+        "C2G",
+        "CG2",
+        "CDA",
+        "CDG",
+        "C1F",
+        "CMPF",
+        "B12",
+        "BTN",
+        "RBF",
+        "ASC",
+        "PQQ",
+        "UPG",
+        "UD1",
+        "G3P",
+        "DHAP",
+        "R5P",
+        "RU5",
+        "X5P",
+        "S7P",
+        "E4P",
+        "6PG",
+        "KDG",
+        "NGA",
+        "NAG",
+        "SIA",
+        "NAN",
+        "MNA",
+        "GLP",
+        "DGL",
+        "MAN",
+        "FUC",
+        "XYL",
+        "P1T",
+        "1PE",
+        "M1P",
+        "M6P",
+        "F26",
+        "F16",
+        "23G",
+        "DPG",
+        "DG2",
+        "DGP",
+        "G2P",
+        "PG2",
+        "G16",
+        "U5P",
+        "C5P",
+        "A5P",
+        "G5P",
+        "NLG",
+        "16G",
     }
 )
 
@@ -286,8 +817,12 @@ CORROBORATED_R2_HOLO_ALLOWLIST: dict[str, str] = {
 
 
 def rel_str(path: Path, base_dir: Path = REPO_ROOT) -> str:
-    """Return POSIX path relative to ``base_dir``."""
-    return path.resolve().relative_to(base_dir.resolve()).as_posix()
+    """Return POSIX path relative to ``base_dir``, or resolved POSIX path when outside ``base_dir``."""
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(base_dir.resolve()).as_posix()
+    except ValueError:
+        return resolved.as_posix()
 
 
 def download_cif(
@@ -378,6 +913,7 @@ def fetch_rcsb_entry_metadata(pdb_ids: list[str]) -> dict[str, dict[str, Any]]:
         rcsb_entry_info { resolution_combined }
         rcsb_primary_citation { rcsb_authors pdbx_database_id_PubMed pdbx_database_id_DOI year journal_abbrev }
         assemblies {
+          rcsb_assembly_container_identifiers { assembly_id }
           rcsb_assembly_info { polymer_entity_instance_count polymer_monomer_count }
           rcsb_struct_symmetry { oligomeric_state stoichiometry }
         }
@@ -407,21 +943,25 @@ def fetch_rcsb_entry_metadata(pdb_ids: list[str]) -> dict[str, dict[str, Any]]:
     """
     out: dict[str, dict[str, Any]] = {}
     unique_ids = sorted({p.upper() for p in pdb_ids if p})
+
     with httpx.Client(timeout=45.0, follow_redirects=True) as client:
         for start in range(0, len(unique_ids), 80):
             batch = unique_ids[start : start + 80]
-            try:
-                resp = client.post(
-                    "https://data.rcsb.org/graphql",
-                    json={"query": gql, "variables": {"ids": batch}},
-                )
-                if resp.status_code != 200:
-                    continue
-                for entry in (resp.json().get("data") or {}).get("entries") or []:
-                    if entry and entry.get("rcsb_id"):
-                        out[entry["rcsb_id"].upper()] = entry
-            except Exception:
-                continue
+            for attempt in range(3):
+                try:
+                    resp = client.post(
+                        "https://data.rcsb.org/graphql",
+                        json={"query": gql, "variables": {"ids": batch}},
+                    )
+                    if resp.status_code != 200:
+                        time.sleep(1.5 * (attempt + 1))
+                        continue
+                    for entry in (resp.json().get("data") or {}).get("entries") or []:
+                        if entry and entry.get("rcsb_id"):
+                            out[entry["rcsb_id"].upper()] = entry
+                    break
+                except Exception:
+                    time.sleep(1.5 * (attempt + 1))
     return out
 
 
@@ -432,7 +972,7 @@ def fetch_uniprot_inherited_superfamilies(
     max_pdbs_per_uniprot: int = 10,
     apo_pdb_by_uniprot: dict[str, str] | None = None,
 ) -> dict[str, dict[str, list[str]]]:
-    """Bug 7 fix: Inherit domain-consistent CATH H-level and Pfam superfamilies across PDBs of each UniProt.
+    """Inherit domain-consistent CATH H-level and Pfam superfamilies across PDBs of each UniProt.
 
     When ``apo_pdb_by_uniprot`` is provided (or when a UniProt is a multi-domain polyprotein > 2,500 aa),
     restricts inheritance to PDBs whose UniProt residue span overlaps the target apo domain (>= 50%) so
@@ -492,7 +1032,9 @@ def fetch_uniprot_inherited_superfamilies(
                             c_map = (cr.json().get(pid, {}) or {}).get("CATH") or {}
                             for cid, cval in c_map.items():
                                 maps = (cval or {}).get("mappings") or []
-                                if not target_chains or any(str(m.get("chain_id") or "") in target_chains for m in maps):
+                                if not target_chains or any(
+                                    str(m.get("chain_id") or "") in target_chains for m in maps
+                                ):
                                     caths.add(str(cid))
                     except Exception:
                         pass
@@ -502,7 +1044,9 @@ def fetch_uniprot_inherited_superfamilies(
                             p_map = (pr.json().get(pid, {}) or {}).get("Pfam") or {}
                             for pf, pval in p_map.items():
                                 maps = (pval or {}).get("mappings") or []
-                                if not target_chains or any(str(m.get("chain_id") or "") in target_chains for m in maps):
+                                if not target_chains or any(
+                                    str(m.get("chain_id") or "") in target_chains for m in maps
+                                ):
                                     pfams.add(str(pf))
                     except Exception:
                         pass
@@ -532,13 +1076,76 @@ def fetch_uniprot_inherited_superfamilies(
     return results
 
 
+def _is_star_structural_token(tok: str, is_quoted: bool) -> bool:
+    """Return True if an unquoted STAR/mmCIF token terminates a data loop or KV value."""
+    if is_quoted:
+        return False
+    low = tok.lower()
+    return low in ("loop_", "stop_", "global_") or low.startswith(("_", "data_", "save_"))
+
+
+def _tokenize_mmcif_row_tagged(line: str) -> list[tuple[str, bool]]:
+    """Tokenize one STAR/mmCIF data row into ``(token, was_quoted)`` pairs.
+
+    Under STAR/mmCIF syntax, single (``'``) and double (``"``) quotes open a quoted
+    string only at a token boundary (start of line or immediately after whitespace)
+    and close it only when followed by whitespace or end-of-line. An unquoted ``#``
+    at a token boundary starts a STAR comment extending to end-of-line. Mid-identifier
+    apostrophes such as ``C5'``, ``O3'``, or ``5'A`` therefore remain intact even
+    when multiple appear on the same row.
+    """
+    if "'" not in line and '"' not in line and "#" not in line:
+        return [(tok, False) for tok in line.split()]
+    tokens: list[tuple[str, bool]] = []
+    n = len(line)
+    i = 0
+    while i < n:
+        while i < n and line[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        ch = line[i]
+        if ch == "#":
+            break
+        if ch in ("'", '"'):
+            j = i + 1
+            closed = -1
+            while j < n:
+                if line[j] == ch and (j + 1 == n or line[j + 1].isspace()):
+                    closed = j
+                    break
+                j += 1
+            if closed != -1:
+                tokens.append((line[i + 1 : closed], True))
+                i = closed + 1
+                continue
+        start = i
+        while i < n and not line[i].isspace():
+            i += 1
+        tokens.append((line[start:i], False))
+    return tokens
+
+
+def _tokenize_mmcif_row(line: str) -> list[str]:
+    """Tokenize one STAR/mmCIF data row without treating mid-token quotes as delimiters.
+
+    Under STAR/mmCIF syntax, single (``'``) and double (``"``) quotes open a quoted
+    string only at a token boundary (start of line or immediately after whitespace)
+    and close it only when followed by whitespace or end-of-line, and an unquoted
+    ``#`` at a token boundary starts a comment to end-of-line.
+    """
+    if "'" not in line and '"' not in line and "#" not in line:
+        return line.split()
+    return [tok for tok, _ in _tokenize_mmcif_row_tagged(line)]
+
+
 def parse_cif_full(
     cif_path: Path,
     chains: list[str] | None = None,
 ) -> dict[str, Any]:
     """Parse polymer heavy atoms (altLoc-resolved), ALL non-water HETATMs, nucleic acids, and unobs loops.
 
-    Bug 1 & Bug 2 fixes:
+    Key parsing invariants:
     - Retains ALL non-water HETATMs (never skipping buffers/cosolvents/ions) with chain + seq_id.
     - Retains ALL nucleic-acid heavy atoms across ALL chains in the raw file (before stripping)
       to detect macromolecular holo-memory (e.g., stripped DNA/RNA duplexes).
@@ -552,6 +1159,7 @@ def parse_cif_full(
     hetatms: list[tuple[str, str, str, np.ndarray]] = []  # (comp, chain, seq_s, xyz)
     nucleic_atoms: list[tuple[str, str, np.ndarray]] = []  # (comp, chain, xyz)
     unobs_residues: list[tuple[str, int, str]] = []  # (chain, seq_int, comp)
+    covale_het_links: list[tuple[tuple[str, str, str], tuple[str, str, str]]] = []
 
     lines = cif_path.read_text(encoding="utf-8", errors="ignore").splitlines()
     i, n = 0, len(lines)
@@ -562,6 +1170,42 @@ def parse_cif_full(
             while i < n and lines[i].lstrip().startswith("_"):
                 cols.append(lines[i].strip())
                 i += 1
+
+            if cols and cols[0].startswith("_struct_conn."):
+                idx = {c: k for k, c in enumerate(cols)}
+                i_type = idx.get("_struct_conn.conn_type_id")
+                i_c1 = idx.get("_struct_conn.ptnr1_auth_comp_id", idx.get("_struct_conn.ptnr1_label_comp_id"))
+                i_ch1 = idx.get("_struct_conn.ptnr1_auth_asym_id", idx.get("_struct_conn.ptnr1_label_asym_id"))
+                i_s1 = idx.get("_struct_conn.ptnr1_auth_seq_id", idx.get("_struct_conn.ptnr1_label_seq_id"))
+                i_c2 = idx.get("_struct_conn.ptnr2_auth_comp_id", idx.get("_struct_conn.ptnr2_label_comp_id"))
+                i_ch2 = idx.get("_struct_conn.ptnr2_auth_asym_id", idx.get("_struct_conn.ptnr2_label_asym_id"))
+                i_s2 = idx.get("_struct_conn.ptnr2_auth_seq_id", idx.get("_struct_conn.ptnr2_label_seq_id"))
+                ncols = len(cols)
+                while i < n:
+                    ln = lines[i].strip()
+                    if not ln or ln == "loop_" or ln.startswith(("#", "_", "data_")):
+                        break
+                    i += 1
+                    if None in (i_type, i_c1, i_ch1, i_s1, i_c2, i_ch2, i_s2):
+                        continue
+                    parts = _tokenize_mmcif_row(ln)
+                    if len(parts) < ncols:
+                        continue
+                    if parts[i_type].lower() != "covale":
+                        continue
+                    k1 = (
+                        parts[i_c1].upper(),
+                        parts[i_ch1],
+                        parts[i_s1],
+                    )
+                    k2 = (
+                        parts[i_c2].upper(),
+                        parts[i_ch2],
+                        parts[i_s2],
+                    )
+                    if k1[0] not in AA3_TO_1 and k2[0] not in AA3_TO_1 and k1 != k2:
+                        covale_het_links.append((k1, k2))
+                continue
 
             if cols and cols[0].startswith("_pdbx_unobs_or_zero_occ_residues."):
                 idx = {c: k for k, c in enumerate(cols)}
@@ -575,13 +1219,13 @@ def parse_cif_full(
                     if not ln or ln == "loop_" or ln.startswith(("#", "_", "data_")):
                         break
                     i += 1
-                    parts = ln.split() if ("'" not in ln and '"' not in ln) else shlex.split(ln)
+                    parts = _tokenize_mmcif_row(ln)
                     if len(parts) < ncols:
                         continue
                     if i_mod is not None and parts[i_mod] not in ("1", ".", "?"):
                         continue
-                    ch = parts[i_ch].strip('"').strip("'") if i_ch is not None else ""
-                    cmp_id = parts[i_cmp].strip('"').strip("'") if i_cmp is not None else ""
+                    ch = parts[i_ch] if i_ch is not None else ""
+                    cmp_id = parts[i_cmp] if i_cmp is not None else ""
                     try:
                         seq_int = int(parts[i_seq]) if i_seq is not None else -999999
                     except ValueError:
@@ -610,13 +1254,7 @@ def parse_cif_full(
                     if not ln or ln == "loop_" or ln.startswith(("#", "_", "data_")):
                         break
                     i += 1
-                    if "'" not in ln and '"' not in ln:
-                        parts = ln.split()
-                    else:
-                        try:
-                            parts = shlex.split(ln)
-                        except ValueError:
-                            parts = ln.split()
+                    parts = _tokenize_mmcif_row(ln)
                     if len(parts) < ncols:
                         continue
                     mod = parts[i_mod] if i_mod is not None else "1"
@@ -626,10 +1264,10 @@ def parse_cif_full(
                     if sym in ("H", "D"):
                         continue
                     grp = parts[i_grp] if i_grp is not None else "ATOM"
-                    comp = parts[i_cmp].strip('"').strip("'") if i_cmp is not None else ""
-                    ch = parts[i_ch].strip('"').strip("'") if i_ch is not None else ""
+                    comp = parts[i_cmp] if i_cmp is not None else ""
+                    ch = parts[i_ch] if i_ch is not None else ""
                     seq_s = parts[i_seq] if i_seq is not None else ""
-                    alt = parts[i_alt].strip('"').strip("'") if i_alt is not None else "."
+                    alt = parts[i_alt] if i_alt is not None else "."
                     try:
                         xyz = np.array(
                             [float(parts[i_x]), float(parts[i_y]), float(parts[i_z])],
@@ -640,16 +1278,17 @@ def parse_cif_full(
                     if comp in NUCLEIC_ACID_COMPS:
                         nucleic_atoms.append((comp, ch, xyz))
                         continue
-                    if grp == "HETATM" and comp not in ("MSE",):
-                        if comp not in WATER_COMPS:
-                            # Skip covalent modified polymer residues in HETATM only if part of protein backbone
+                    is_protein_res = (grp == "ATOM" and comp in STANDARD_AA) or (comp in MODIFIED_AA_MAP)
+                    if not is_protein_res:
+                        if grp == "HETATM" and comp not in WATER_COMPS:
+                            # Skip other covalent modified polymer residues (e.g. CSO, KCX) on target chains
                             if comp in MODIFIED_POLYMER_AA and chain_set is not None and ch in chain_set:
                                 continue
                             hetatms.append((comp, ch, seq_s, xyz))
                         continue
-                    if comp not in AA3_TO_1:
-                        continue
-                    all_protein_chains.add(ch)
+                    atom_name = parts[i_atm] if i_atm is not None else ""
+                    if atom_name == "CA":
+                        all_protein_chains.add(ch)
                     if chain_set is not None and ch not in chain_set:
                         continue
                     try:
@@ -664,18 +1303,19 @@ def parse_cif_full(
                             occ = 1.0
                     ins_raw = parts[i_ins] if i_ins is not None else ""
                     key = format_residue_key(ch, seq_int, ins_raw)
-                    atom_name = parts[i_atm].strip('"').strip("'") if i_atm is not None else ""
                     rank = (-occ, 0 if alt in (".", "?", "") else 1, alt)
                     ad = res_atoms_ranked.setdefault(key, {})
                     if atom_name not in ad or rank < ad[atom_name][0]:
                         ad[atom_name] = (rank, xyz)
-                        res_comp[key] = comp
+                        res_comp[key] = MODIFIED_AA_MAP.get(comp, comp)
                 continue
         i += 1
 
+    # Align with evalpipe.hygiene.load_and_clean_structure: drop CA-less backbone stubs
     res_atoms: dict[str, dict[str, np.ndarray]] = {
-        k: {an: val[1] for an, val in ad.items()} for k, ad in res_atoms_ranked.items()
+        k: {an: val[1] for an, val in ad.items()} for k, ad in res_atoms_ranked.items() if "CA" in ad
     }
+    res_comp = {k: v for k, v in res_comp.items() if k in res_atoms}
     return {
         "res_atoms": res_atoms,
         "res_comp": res_comp,
@@ -683,17 +1323,8 @@ def parse_cif_full(
         "hetatms": hetatms,
         "nucleic_atoms": nucleic_atoms,
         "unobs_residues": unobs_residues,
+        "covale_het_links": covale_het_links,
     }
-
-
-def parse_heavy_and_hetatm(
-    cif_path: Path,
-    chains: list[str] | None = None,
-) -> tuple[dict[str, dict[str, np.ndarray]], list[tuple[str, str, np.ndarray]]]:
-    """Backwards-compatible wrapper around ``parse_cif_full`` returning ``(res_atoms, hetatms_3tuple)``."""
-    parsed = parse_cif_full(cif_path, chains=chains)
-    het3 = [(comp, ch, xyz) for comp, ch, _, xyz in parsed["hetatms"]]
-    return parsed["res_atoms"], het3
 
 
 def load_au_unobs_residues(
@@ -704,7 +1335,7 @@ def load_au_unobs_residues(
     search_dirs: tuple[Path, ...] = (),
     allow_download: bool = True,
 ) -> list[tuple[str, int, str]]:
-    """Bug 2 fix: Always load ``_pdbx_unobs_or_zero_occ_residues`` from asymmetric-unit ``.cif``.
+    """Always load ``_pdbx_unobs_or_zero_occ_residues`` from asymmetric-unit ``.cif``.
 
     RCSB ``-assembly1.cif`` files strip ``_pdbx_unobs_or_zero_occ_residues``; loading from the
     corresponding AU ``.cif`` ensures missing loops are detected on all symmetry mates.
@@ -725,14 +1356,8 @@ def kabsch_rmsd(P: np.ndarray, Q: np.ndarray) -> float:
     """Compute optimal rigid-body Kabsch RMSD between point sets P and Q."""
     if len(P) < 3 or len(P) != len(Q):
         return 0.0
-    P_c = P - P.mean(axis=0)
-    Q_c = Q - Q.mean(axis=0)
-    H = P_c.T @ Q_c
-    U, _, Vt = np.linalg.svd(H)
-    d = np.linalg.det(Vt.T @ U.T)
-    S = np.diag([1.0, 1.0, -1.0 if d < 0.0 else 1.0])
-    R = Vt.T @ S @ U.T
-    diff = (P_c @ R.T) - Q_c
+    R, t = kabsch_weighted(P, Q)
+    diff = (P @ R.T + t) - Q
     return float(np.sqrt(np.mean(np.sum(diff * diff, axis=1))))
 
 
@@ -756,7 +1381,7 @@ def cluster_residues_spatial(
     *,
     cutoff: float = 8.0,
 ) -> list[list[str]]:
-    """Bug 3 fix: Group spatially contiguous residues (``<= cutoff`` A) into unified pockets.
+    """Group spatially contiguous residues (``<= cutoff`` A) into unified pockets.
 
     Prevents inter-chain dimer-interface pockets from being split artificially by chain ID.
     """
@@ -782,7 +1407,7 @@ def cluster_residues_spatial(
     for comp in nx.connected_components(G):
         site_keys = sorted(
             (valid[idx] for idx in comp),
-            key=lambda k: (_parse_res_key(k) or (k, 0, "")),
+            key=lambda k: _parse_res_key(k) or (k, 0, ""),
         )
         sites.append(site_keys)
     sites.sort(key=lambda s: (-len(s), s[0]))
@@ -842,31 +1467,140 @@ def _align_single_chain_map(
     return sid, holo_to_apo
 
 
+def cluster_covalent_hetatms(
+    hetatms: list[tuple[str, str, str, np.ndarray]],
+    *,
+    bond_cutoff: float = 2.0,
+    covale_links: list[tuple[tuple[str, str, str], tuple[str, str, str]]] | None = None,
+    exclude_comps: set[str] | frozenset[str] | None = None,
+    min_partner_heavy_atoms: int = 3,
+    force_include_comps: set[str] | frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
+    """Group covalently linked HETATM residues (``_struct_conn`` ``covale`` or ``<= 2.0 A`` heavy-atom bond).
+
+    Handles multi-CCD covalent effectors (such as FadR myristoyl-CoA ``COA``+``MYR`` at ``1.78 A``)
+    and polymeric oligosaccharide substrates built from ``< 200 Da`` monomers (such as ``BEM``+``MAW``).
+    Excludes waters and monoatomic/buffer ions so metal coordinations (e.g., ``GTP``--``MG`` at ``2.06 A``)
+    are never merged into organic ligands.
+    """
+    excl = set(exclude_comps) if exclude_comps is not None else (set(WATER_COMPS) | set(SOLVENT_AND_BUFFERS))
+    force_up = {c.upper() for c in force_include_comps}
+    by_key: dict[tuple[str, str, str], list[np.ndarray]] = {}
+    for comp, ch, seq_s, xyz in hetatms:
+        cu = comp.upper()
+        if cu in WATER_COMPS:
+            continue
+        by_key.setdefault((cu, ch, seq_s), []).append(xyz)
+
+    eligible: list[tuple[str, str, str]] = []
+    pts_map: dict[tuple[str, str, str], np.ndarray] = {}
+    cent_map: dict[tuple[str, str, str], np.ndarray] = {}
+    for key, plist in sorted(by_key.items()):
+        cu = key[0]
+        if cu not in force_up and (cu in excl or len(plist) < min_partner_heavy_atoms):
+            continue
+        arr = np.array(plist, dtype=np.float64)
+        eligible.append(key)
+        pts_map[key] = arr
+        cent_map[key] = arr.mean(axis=0)
+
+    G = nx.Graph()
+    for key in eligible:
+        G.add_node(key)
+
+    eligible_set = set(eligible)
+    for k1, k2 in covale_links or ():
+        if k1 in eligible_set and k2 in eligible_set:
+            G.add_edge(k1, k2)
+
+    for i in range(len(eligible)):
+        ki = eligible[i]
+        pi = pts_map[ki]
+        ci = cent_map[ki]
+        for j in range(i + 1, len(eligible)):
+            kj = eligible[j]
+            if G.has_edge(ki, kj):
+                continue
+            if float(np.linalg.norm(ci - cent_map[kj])) > bond_cutoff + 24.0:
+                continue
+            pj = pts_map[kj]
+            dmin = float(np.min(np.linalg.norm(pi[:, None, :] - pj[None, :, :], axis=-1)))
+            if dmin <= bond_cutoff:
+                G.add_edge(ki, kj)
+
+    clusters: list[dict[str, Any]] = []
+    for comp_nodes in nx.connected_components(G):
+        members = sorted(comp_nodes)
+        all_pts = np.vstack([pts_map[k] for k in members])
+        clusters.append(
+            {
+                "members": members,
+                "comps": sorted({k[0] for k in members}),
+                "n_residues": len(members),
+                "n_heavy_atoms": len(all_pts),
+                "coords": all_pts,
+            }
+        )
+    clusters.sort(key=lambda c: (-c["n_heavy_atoms"], c["members"][0]))
+    return clusters
+
+
 def extract_holo_ligand_instances(
     holo_res_atoms: dict[str, dict[str, np.ndarray]],
     holo_hetatms: list[tuple[str, str, str, np.ndarray]],
     lig_comp: str,
     *,
     cutoff: float = 4.5,
+    merge_covalent: bool = True,
+    covalent_cutoff: float = 2.0,
+    covale_links: list[tuple[tuple[str, str, str], tuple[str, str, str]]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Extract per-instance ``<= cutoff`` A heavy-atom contact sets for ``lig_comp`` in holo assembly."""
+    """Extract per-instance ``<= cutoff`` A heavy-atom contact sets for ``lig_comp`` in holo assembly.
+
+    When ``merge_covalent=True`` (default), transitively merges covalently bonded
+    multi-CCD organic HETATM components (``_struct_conn`` ``covale`` or heavy-atom distance ``<= 2.0 A``,
+    e.g., FadR thioester-bonded ``COA``+``MYR`` at ``1.78 A``) so multi-component ligands are never truncated.
+    """
     lig_upper = lig_comp.upper()
-    by_inst: dict[tuple[str, str], list[np.ndarray]] = {}
-    for comp, ch, seq_s, xyz in holo_hetatms:
-        if comp.upper() == lig_upper:
-            by_inst.setdefault((ch, seq_s), []).append(xyz)
+    instance_specs: list[tuple[str, str, np.ndarray, list[str]]] = []
+
+    if merge_covalent:
+        clusters = cluster_covalent_hetatms(
+            holo_hetatms,
+            bond_cutoff=covalent_cutoff,
+            covale_links=covale_links,
+            exclude_comps=WATER_COMPS | SOLVENT_AND_BUFFERS,
+            min_partner_heavy_atoms=3,
+            force_include_comps={lig_upper},
+        )
+        for cl in clusters:
+            seed_members = [m for m in cl["members"] if m[0] == lig_upper]
+            if not seed_members:
+                continue
+            _, lch, lseq = sorted(seed_members)[0]
+            merged_labels = [f"{c}:{ch}:{sq}" for c, ch, sq in cl["members"]]
+            instance_specs.append((lch, lseq, cl["coords"], merged_labels))
+        instance_specs.sort(key=lambda x: (x[0], x[1]))
+    else:
+        by_inst: dict[tuple[str, str], list[np.ndarray]] = {}
+        for comp, ch, seq_s, xyz in holo_hetatms:
+            if comp.upper() == lig_upper:
+                by_inst.setdefault((ch, seq_s), []).append(xyz)
+        for (lch, lseq), pts_list in sorted(by_inst.items()):
+            instance_specs.append((lch, lseq, np.array(pts_list, dtype=np.float64), [f"{lig_upper}:{lch}:{lseq}"]))
 
     instances: list[dict[str, Any]] = []
-    for (lch, lseq), pts_list in sorted(by_inst.items()):
-        lpts = np.array(pts_list, dtype=np.float64)
+    for lch, lseq, lpts, merged_labels in instance_specs:
         lcent = lpts.mean(axis=0)
+        # Dynamic bounding-sphere radius handles elongated covalent ligands (e.g., myristoyl-CoA)
+        lrad = float(np.max(np.linalg.norm(lpts - lcent, axis=-1))) if len(lpts) else 0.0
         contacts_by_ch: dict[str, list[str]] = {}
         all_contacts: list[str] = []
         for rkey, ad in holo_res_atoms.items():
             if not ad:
                 continue
             rpts = np.array(list(ad.values()), dtype=np.float64)
-            if float(np.linalg.norm(lcent - rpts.mean(axis=0))) > cutoff + 18.0:
+            if float(np.linalg.norm(lcent - rpts.mean(axis=0))) > cutoff + lrad + 14.0:
                 continue
             if float(np.min(np.linalg.norm(rpts[:, None, :] - lpts[None, :, :], axis=-1))) <= cutoff:
                 rch = rkey.split(":", 1)[0]
@@ -877,11 +1611,66 @@ def extract_holo_ligand_instances(
                 {
                     "lig_chain": lch,
                     "lig_seq": lseq,
+                    "merged_components": merged_labels,
                     "contacts": sorted(all_contacts),
                     "contacts_by_chain": {c: sorted(v) for c, v in contacts_by_ch.items()},
                 }
             )
     return instances
+
+
+def merge_overlapping_sites(
+    site_records: list[tuple[list[str], float]],
+    *,
+    jaccard_threshold: float = 0.50,
+    overlap_coeff_threshold: float = 0.75,
+    rmsd_merge_margin: float = 1.0,
+) -> tuple[list[list[str]], list[float]]:
+    """Deduplicate near-identical mapped site instances via Jaccard/overlap merging.
+
+    Eliminates phantom duplicate sites caused by strict ``frozenset`` equality when a single
+    boundary residue fluctuates across the 4.5 A contact cutoff (e.g., ``1B4A_1B4B_ARG`` emitting
+    12 sites for 6 real ligands at ``JI = 14/15 = 0.933``).
+    """
+    if not site_records:
+        return [], []
+    sets = [set(s) for s, _ in site_records]
+    n = len(sets)
+    G = nx.Graph()
+    for i in range(n):
+        G.add_node(i)
+    for i in range(n):
+        si = sets[i]
+        if not si:
+            continue
+        for j in range(i + 1, n):
+            sj = sets[j]
+            if not sj:
+                continue
+            inter = len(si & sj)
+            if inter == 0:
+                continue
+            jacc = inter / float(len(si | sj))
+            ov = inter / float(min(len(si), len(sj)))
+            if jacc >= jaccard_threshold or ov >= overlap_coeff_threshold:
+                G.add_edge(i, j)
+
+    merged_pairs: list[tuple[list[str], float]] = []
+    for comp in nx.connected_components(G):
+        idxs = sorted(comp)
+        best_r = min(site_records[k][1] for k in idxs)
+        kept = [k for k in idxs if site_records[k][1] <= best_r + rmsd_merge_margin]
+        if not kept:
+            kept = idxs
+        union_keys = sorted(
+            {rk for k in kept for rk in site_records[k][0]},
+            key=lambda rk: _parse_res_key(rk) or (rk, 0, ""),
+        )
+        mean_r = float(np.mean([site_records[k][1] for k in kept]))
+        merged_pairs.append((union_keys, mean_r))
+
+    merged_pairs.sort(key=lambda item: (-len(item[0]), item[0][0]))
+    return [s for s, _ in merged_pairs], [r for _, r in merged_pairs]
 
 
 def map_holo_site_symmetrically(
@@ -895,14 +1684,17 @@ def map_holo_site_symmetrically(
     *,
     min_seq_id: float = 0.70,
     interchain_dist_cutoff: float = 8.0,
+    site_merge_jaccard: float = 0.50,
 ) -> dict[str, Any]:
-    """Bug 3 fix: Map holo ligand contacts onto ALL homologous apo chains with full symmetry.
+    """Map holo ligand contacts onto ALL homologous apo chains with full symmetry.
 
-    - Handles intra-chain pockets (maps onto EVERY homologous apo chain).
-    - Handles inter-chain / dimer-interface pockets (maps onto EVERY spatially contiguous
-      homologous apo chain combination preserving ``<= 8.0 A`` inter-chain contact proximity).
-    - Groups mapped residues into unified spatially contiguous ``allosteric_sites`` (``<= 8.0 A``).
-    - Computes exact Kabsch heavy-atom pocket RMSD per mapped site instance.
+    - Merges near-duplicate mapped site instances by Jaccard/overlap (>= 0.50 / >= 0.75)
+      instead of exact ``frozenset`` equality.
+    - Preserves EVERY contacting secondary chain (``>= 1`` heavy-atom contact <= 4.5 A,
+      never dropping ``< 3``-contact partner chains such as ``1YGY_3DC2_SER`` ``A:600``/``A-2:600``
+      or ``1E2X_1H9G_COA`` inter-chain ``ARG118``), with automatic single-chain cryptic domain-swap
+      fallback when apo subunits separate beyond ``interchain_dist_cutoff``.
+    - Computes exact Kabsch heavy-atom pocket RMSD per merged site instance.
     """
     apo_by_ch = {ch: extract_ca_and_sequence(apo_cif, [ch])[1:] for ch in apo_chains}
     holo_by_ch = {ch: extract_ca_and_sequence(holo_cif, [ch])[1:] for ch in holo_chains}
@@ -930,45 +1722,43 @@ def map_holo_site_symmetrically(
             "symmetry_complete": False,
         }
 
-    # Pick the richest holo ligand instance as canonical template (preserving full inter-chain contacts)
     holo_instances_sorted = sorted(
         holo_instances,
         key=lambda inst: (-len(inst["contacts"]), -len(inst["contacts_by_chain"])),
     )
     tmpl = holo_instances_sorted[0]
-    total_tmpl = max(1, len(tmpl["contacts"]))
-    tmpl_by_ch_all = {c: v for c, v in tmpl["contacts_by_chain"].items() if len(v) >= 1}
-    contact_hchs_all = sorted(tmpl_by_ch_all.keys(), key=lambda c: -len(tmpl_by_ch_all[c]))
+    tmpl_by_ch_all = {
+        c: v for c, v in tmpl["contacts_by_chain"].items() if len(v) >= 1 and homologous_apo_by_hch.get(c)
+    }
+    if not tmpl_by_ch_all:
+        return {
+            "mapped_residues": [],
+            "sites": [],
+            "pocket_rmsd_A": 999.0,
+            "n_homologous_apo_chains": 0,
+            "is_interchain": False,
+            "symmetry_complete": False,
+        }
+    contact_hchs_all = sorted(tmpl_by_ch_all.keys(), key=lambda c: (-len(tmpl_by_ch_all[c]), c))
     primary_hch = contact_hchs_all[0]
     homologous_apo = sorted(set(homologous_apo_by_hch.get(primary_hch, [])))
 
-    # Only treat a secondary chain as an obligate inter-chain partner if it contributes >= 3 contacts AND >= 20% of pocket
-    significant_hchs = [
-        c for c in contact_hchs_all if c == primary_hch or (len(tmpl_by_ch_all[c]) >= 3 and len(tmpl_by_ch_all[c]) / total_tmpl >= 0.20)
-    ]
-    is_interchain = len(significant_hchs) >= 2
-    contact_hchs = significant_hchs if is_interchain else [primary_hch]
-    tmpl_by_ch = {c: tmpl_by_ch_all[c] for c in contact_hchs}
+    raw_site_records: list[tuple[list[str], float]] = []
 
-    all_mapped: set[str] = set()
-    instance_rmsds: list[float] = []
-    per_instance_sites: list[list[str]] = []
-    seen_site_fsets: set[frozenset[str]] = set()
+    def _compute_pairs_rmsd(matched_pairs: list[tuple[str, str]], min_atoms: int = 3) -> float | None:
+        P_l, Q_l = [], []
+        for ak, hk in matched_pairs:
+            ad, hd = apo_atoms.get(ak, {}), holo_atoms.get(hk, {})
+            for an in sorted(set(ad) & set(hd)):
+                P_l.append(ad[an])
+                Q_l.append(hd[an])
+        if len(P_l) < min_atoms:
+            return None
+        return kabsch_rmsd(np.array(P_l), np.array(Q_l))
 
-    def _record_instance_site(matched_pairs: list[tuple[str, str]]) -> None:
-        site_keys = sorted(
-            {ak for ak, _ in matched_pairs},
-            key=lambda k: (_parse_res_key(k) or (k, 0, "")),
-        )
-        if not site_keys:
-            return
-        fs = frozenset(site_keys)
-        if fs not in seen_site_fsets:
-            seen_site_fsets.add(fs)
-            per_instance_sites.append(site_keys)
-
-    def _map_single_chain(hch: str, h_res_list: list[str]) -> None:
-        for ach in homologous_apo:
+    def _map_single_chain(hch: str, h_res_list: list[str]) -> list[tuple[list[str], float]]:
+        recs: list[tuple[list[str], float]] = []
+        for ach in sorted(set(homologous_apo_by_hch.get(hch, []))):
             mp = h2a_maps.get((hch, ach))
             if not mp:
                 continue
@@ -979,121 +1769,141 @@ def map_holo_site_symmetrically(
                     matched_pairs.append((ak, hk))
             if len(matched_pairs) < 4:
                 continue
-            for ak, _ in matched_pairs:
-                all_mapped.add(ak)
-            _record_instance_site(matched_pairs)
-            P_l, Q_l = [], []
-            for ak, hk in matched_pairs:
-                ad, hd = apo_atoms.get(ak, {}), holo_atoms.get(hk, {})
-                for an in sorted(set(ad) & set(hd)):
-                    P_l.append(ad[an])
-                    Q_l.append(hd[an])
-            if len(P_l) >= 3:
-                instance_rmsds.append(kabsch_rmsd(np.array(P_l), np.array(Q_l)))
+            rmsd = _compute_pairs_rmsd(matched_pairs, min_atoms=3)
+            if rmsd is None or rmsd > 15.0:
+                continue
+            site_keys = sorted(
+                {ak for ak, _ in matched_pairs},
+                key=lambda k: _parse_res_key(k) or (k, 0, ""),
+            )
+            recs.append((site_keys, rmsd))
+        return recs
 
-    if not is_interchain:
-        _map_single_chain(primary_hch, tmpl_by_ch[primary_hch])
-    else:
-        # G-E5B cognate inter-chain mapping:
-        # Map each distinct holo ligand instance to its cognate homologous apo chain tuple(s),
-        # rejecting spurious non-cognate cross-oligomer chain permutations via lowest-RMSD
-        # geometric consistency (rmsd <= best_rmsd + 2.5 A).
-        inst_templates = holo_instances_sorted if len(holo_instances_sorted) >= 2 else [tmpl]
-        scored_candidates: list[tuple[float, list[tuple[str, str]]]] = []
-        seen_tuple_fsets: set[frozenset[str]] = set()
-        for inst_i in inst_templates:
-            t_all = {c: v for c, v in inst_i["contacts_by_chain"].items() if len(v) >= 1}
-            tot_i = max(1, len(inst_i["contacts"]))
-            ch_ord = sorted(t_all.keys(), key=lambda c: -len(t_all[c]))
-            if not ch_ord:
+    def _map_multichain_instance(
+        ch_ord: list[str],
+        t_map: dict[str, list[str]],
+    ) -> list[tuple[float, list[tuple[str, str]]]]:
+        cand_lists = [homologous_apo_by_hch.get(hch, []) for hch in ch_ord]
+        if not all(cand_lists):
+            return []
+        inst_scored: list[tuple[float, list[tuple[str, str]]]] = []
+        for ach_tuple in itertools.product(*cand_lists):
+            if len(set(ach_tuple)) != len(ach_tuple):
                 continue
-            p_hch = ch_ord[0]
-            sig_hchs = [
-                c for c in ch_ord if c == p_hch or (len(t_all[c]) >= 3 and len(t_all[c]) / tot_i >= 0.20)
-            ]
-            if len(sig_hchs) < 2:
-                sig_hchs = contact_hchs
-                t_map = tmpl_by_ch
-            else:
-                t_map = {c: t_all[c] for c in sig_hchs}
-            cand_lists = [homologous_apo_by_hch.get(hch, []) for hch in sig_hchs]
-            if not all(cand_lists):
+            parts_pairs: list[list[tuple[str, str]]] = []
+            valid_tuple = True
+            for hch, ach in zip(ch_ord, ach_tuple):
+                mp = h2a_maps.get((hch, ach), {})
+                sub_pairs = [(mp[hk], hk) for hk in t_map[hch] if hk in mp and mp[hk] in apo_atoms]
+                if len(t_map[hch]) >= 3 and len(sub_pairs) < max(2, len(t_map[hch]) // 2):
+                    valid_tuple = False
+                    break
+                if not sub_pairs:
+                    valid_tuple = False
+                    break
+                parts_pairs.append(sub_pairs)
+            if not valid_tuple:
                 continue
-            inst_scored: list[tuple[float, list[tuple[str, str]]]] = []
-            for ach_tuple in itertools.product(*cand_lists):
-                if len(set(ach_tuple)) != len(ach_tuple):
-                    continue
-                parts_pairs: list[list[tuple[str, str]]] = []
-                valid_tuple = True
-                for hch, ach in zip(sig_hchs, ach_tuple):
-                    mp = h2a_maps.get((hch, ach), {})
-                    sub_pairs = [(mp[hk], hk) for hk in t_map[hch] if hk in mp and mp[hk] in apo_atoms]
-                    if len(t_map[hch]) >= 3 and len(sub_pairs) < max(2, len(t_map[hch]) // 2):
-                        valid_tuple = False
-                        break
-                    if not sub_pairs:
-                        valid_tuple = False
-                        break
-                    parts_pairs.append(sub_pairs)
-                if not valid_tuple:
-                    continue
-                p0_pts = np.array(
-                    [xyz for ak, _ in parts_pairs[0] for xyz in apo_atoms[ak].values()],
+            p0_pts = np.array(
+                [xyz for ak, _ in parts_pairs[0] for xyz in apo_atoms[ak].values()],
+                dtype=np.float64,
+            )
+            contiguous = True
+            for sub_pairs in parts_pairs[1:]:
+                pk_pts = np.array(
+                    [xyz for ak, _ in sub_pairs for xyz in apo_atoms[ak].values()],
                     dtype=np.float64,
                 )
-                contiguous = True
-                for sub_pairs in parts_pairs[1:]:
-                    pk_pts = np.array(
-                        [xyz for ak, _ in sub_pairs for xyz in apo_atoms[ak].values()],
-                        dtype=np.float64,
-                    )
-                    if float(np.min(np.linalg.norm(p0_pts[:, None, :] - pk_pts[None, :, :], axis=-1))) > interchain_dist_cutoff:
-                        contiguous = False
-                        break
-                if not contiguous:
-                    continue
-                matched_pairs = [p for sp in parts_pairs for p in sp]
-                P_l, Q_l = [], []
-                for ak, hk in matched_pairs:
-                    ad, hd = apo_atoms.get(ak, {}), holo_atoms.get(hk, {})
-                    for an in sorted(set(ad) & set(hd)):
-                        P_l.append(ad[an])
-                        Q_l.append(hd[an])
-                if len(P_l) < 6:
-                    continue
-                rmsd = kabsch_rmsd(np.array(P_l), np.array(Q_l))
-                if rmsd > 15.0:
-                    continue
-                inst_scored.append((rmsd, matched_pairs))
-            if inst_scored:
-                min_r = min(r for r, _ in inst_scored)
-                for r, mp_pairs in inst_scored:
-                    if r <= min_r + 1.5:
-                        fs = frozenset(ak for ak, _ in mp_pairs)
-                        if fs not in seen_tuple_fsets:
-                            seen_tuple_fsets.add(fs)
-                            scored_candidates.append((r, mp_pairs))
-        if scored_candidates:
-            global_min_r = min(r for r, _ in scored_candidates)
-            for r, mp_pairs in sorted(scored_candidates, key=lambda kv: kv[0]):
-                if r <= global_min_r + 2.5:
-                    for ak, _ in mp_pairs:
-                        all_mapped.add(ak)
-                    _record_instance_site(mp_pairs)
-                    instance_rmsds.append(r)
-        # Cryptic domain-swap fallback: if primary chain holds >= 75% of contacts and apo domains are > 8 A apart,
-        # map the primary chain's contacts symmetrically onto all homologous apo chains.
-        if not all_mapped and len(tmpl_by_ch_all[primary_hch]) / total_tmpl >= 0.75:
-            is_interchain = False
-            _map_single_chain(primary_hch, tmpl_by_ch_all[primary_hch])
+                if (
+                    float(np.min(np.linalg.norm(p0_pts[:, None, :] - pk_pts[None, :, :], axis=-1)))
+                    > interchain_dist_cutoff
+                ):
+                    contiguous = False
+                    break
+            if not contiguous:
+                continue
+            matched_pairs = [p for sp in parts_pairs for p in sp]
+            rmsd = _compute_pairs_rmsd(matched_pairs, min_atoms=6)
+            if rmsd is None or rmsd > 15.0:
+                continue
+            inst_scored.append((rmsd, matched_pairs))
+        return inst_scored
 
-    mapped_sorted = sorted(all_mapped, key=lambda k: (_parse_res_key(k) or (k, 0, "")))
-    # G-E5B: Preserve exact per-ligand-instance sites (never collapse adjacent distinct ligand
-    # pockets into artificial 30-34 A cross-chain super-blobs via single-linkage clustering!).
-    if per_instance_sites:
-        sites = sorted(per_instance_sites, key=lambda s: (-len(s), s[0]))
+    # Check if ANY holo ligand instance spans >= 2 chains in the biological assembly
+    any_multichain = any(
+        len([c for c, v in inst["contacts_by_chain"].items() if len(v) >= 1 and homologous_apo_by_hch.get(c)]) >= 2
+        for inst in holo_instances_sorted
+    )
+
+    if not any_multichain:
+        for inst_i in holo_instances_sorted:
+            t_all = {
+                c: v for c, v in inst_i["contacts_by_chain"].items() if len(v) >= 1 and homologous_apo_by_hch.get(c)
+            }
+            if not t_all:
+                continue
+            p_hch = sorted(t_all.keys(), key=lambda c: (-len(t_all[c]), c))[0]
+            raw_site_records.extend(_map_single_chain(p_hch, t_all[p_hch]))
     else:
+        # Map EVERY holo ligand instance preserving ALL contacting chains (>= 1 contact),
+        # selecting cognate partner tuples PER primary apo chain so asymmetric homo-oligomers
+        # (e.g., 1YGY_3DC2_SER where A/A-2 half-sites shift 3.54 A while B/B-2 shift 0.95 A) never
+        # suppress cryptic asymmetric subunits via a global min_r filter.
+        scored_by_primary_ach: dict[str, list[tuple[float, list[str]]]] = {}
+        for inst_i in holo_instances_sorted:
+            t_all = {
+                c: v for c, v in inst_i["contacts_by_chain"].items() if len(v) >= 1 and homologous_apo_by_hch.get(c)
+            }
+            if not t_all:
+                continue
+            tot_i = max(1, sum(len(v) for v in t_all.values()))
+            ch_ord = sorted(t_all.keys(), key=lambda c: (-len(t_all[c]), c))
+            if len(ch_ord) == 1:
+                for skeys, r in _map_single_chain(ch_ord[0], t_all[ch_ord[0]]):
+                    p_ach = skeys[0].split(":", 1)[0]
+                    scored_by_primary_ach.setdefault(p_ach, []).append((r, skeys))
+                continue
+            inst_scored = _map_multichain_instance(ch_ord, t_all)
+            if inst_scored:
+                # Group by primary apo chain so every subunit retains its own lowest-RMSD cognate partner
+                per_ach_inst: dict[str, list[tuple[float, list[tuple[str, str]]]]] = {}
+                for r, mp_pairs in inst_scored:
+                    p_ach = mp_pairs[0][0].split(":", 1)[0]
+                    per_ach_inst.setdefault(p_ach, []).append((r, mp_pairs))
+                for p_ach, recs_ach in per_ach_inst.items():
+                    min_r_ach = min(r for r, _ in recs_ach)
+                    for r, mp_pairs in recs_ach:
+                        if r <= min_r_ach + 1.5 and r <= 10.0:
+                            skeys = sorted(
+                                {ak for ak, _ in mp_pairs},
+                                key=lambda k: _parse_res_key(k) or (k, 0, ""),
+                            )
+                            scored_by_primary_ach.setdefault(p_ach, []).append((r, skeys))
+            elif len(t_all[ch_ord[0]]) / float(tot_i) >= 0.75:
+                # Cryptic domain-swap fallback when minor secondary chain moves > interchain_dist_cutoff in apo
+                for skeys, r in _map_single_chain(ch_ord[0], t_all[ch_ord[0]]):
+                    p_ach = skeys[0].split(":", 1)[0]
+                    scored_by_primary_ach.setdefault(p_ach, []).append((r, skeys))
+
+        for p_ach in sorted(scored_by_primary_ach):
+            cands_ach = sorted(scored_by_primary_ach[p_ach], key=lambda kv: kv[0])
+            best_r_ach = cands_ach[0][0]
+            for r, skeys in cands_ach:
+                if r <= best_r_ach + 1.5:
+                    raw_site_records.append((skeys, r))
+
+    # Merge near-identical sites by Jaccard/overlap instead of strict frozenset equality
+    sites, merged_rmsds = merge_overlapping_sites(
+        raw_site_records,
+        jaccard_threshold=site_merge_jaccard,
+        overlap_coeff_threshold=0.75,
+    )
+    all_mapped = {k for s in sites for k in s}
+    mapped_sorted = sorted(all_mapped, key=lambda k: _parse_res_key(k) or (k, 0, ""))
+    if not sites and mapped_sorted:
         sites = cluster_residues_spatial(apo_atoms, mapped_sorted, cutoff=8.0)
+
+    is_interchain = any(len({k.split(":", 1)[0] for k in s}) >= 2 for s in sites)
 
     # Symmetry completeness check across homologous apo chains
     counts_by_chain = {ch: sum(1 for k in mapped_sorted if k.split(":", 1)[0] == ch) for ch in homologous_apo}
@@ -1104,9 +1914,9 @@ def map_holo_site_symmetrically(
             if not is_interchain:
                 symmetry_complete = len(sites) == len(homologous_apo) and (max(cvals) - min(cvals) <= 2)
             else:
-                symmetry_complete = (max(cvals) - min(cvals) <= 3)
+                symmetry_complete = max(cvals) - min(cvals) <= 3
 
-    rmsd_final = round(float(np.mean(instance_rmsds)), 3) if instance_rmsds else 999.0
+    rmsd_final = round(float(np.mean(merged_rmsds)), 3) if merged_rmsds else 999.0
     return {
         "mapped_residues": mapped_sorted,
         "sites": sites,
@@ -1180,7 +1990,7 @@ def compute_3d_separation(
     *,
     allo_sites: list[list[str]] | None = None,
 ) -> tuple[float, float]:
-    """Bug 4 fix: Compute global min heavy-atom distance AND per-site / per-subunit centroid distance.
+    """Compute global min heavy-atom distance AND per-site / per-subunit centroid distance.
 
     Prevents symmetric oligomer centroid collapse (e.g., pooled dimer/tetramer centroids collapsing
     onto the symmetry center).
@@ -1210,10 +2020,7 @@ def compute_3d_separation(
         centroid_dist = float(np.linalg.norm(O_all.mean(axis=0) - A_all.mean(axis=0)))
         return round(min_heavy, 3), round(centroid_dist, 3)
 
-    per_site_dists = [
-        min(float(np.linalg.norm(ac - oc)) for oc in o_centroids)
-        for ac in a_centroids
-    ]
+    per_site_dists = [min(float(np.linalg.norm(ac - oc)) for oc in o_centroids) for ac in a_centroids]
     centroid_dist = float(min(per_site_dists))
     return round(min_heavy, 3), round(centroid_dist, 3)
 
@@ -1227,7 +2034,7 @@ def check_apo_pocket_cleanliness(
     drug_cutoff: float = 5.0,
     nucleic_atoms: list[tuple[str, str, np.ndarray]] | None = None,
 ) -> list[str]:
-    """Bug 1 fix (G-E2): Detect ANY non-water HETATM (NEVER skipping cosolvents/buffers/ions)
+    """Gate G-E2: Detect ANY non-water HETATM (NEVER skipping cosolvents/buffers/ions)
     or stripped nucleic-acid chain within ``<= cutoff`` (4.5 A) of ``allo_keys``,
     plus any non-buffer drug-like HETATM within ``<= drug_cutoff`` (5.0 A).
     """
@@ -1270,7 +2077,7 @@ def check_apo_loop_and_sidechain_completeness(
     min_loop_len: int = 3,
     max_stubbed: int = 1,
 ) -> dict[str, Any]:
-    """Bug 2 fix (G-E3): Check missing pocket residues, flanking loops (``<= 5.0 A``), and stubbed side chains.
+    """Gate G-E3: Check missing pocket residues, flanking loops (``<= 5.0 A``), and stubbed side chains.
 
     Projects ``_pdbx_unobs_or_zero_occ_residues`` from AU base chains onto all symmetry-mate chains
     (e.g., ``A`` -> ``A``, ``A-2``, ``A-3``, ``A-4``).
@@ -1379,7 +2186,7 @@ def check_ligand_purity(
     comp_id: str,
     chem_comp_meta: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
-    """Bug 6 fix (G-E1): Block solvents, lipids/detergents, and out-of-range MW ligands."""
+    """Gate G-E1: Block solvents, lipids/detergents, and out-of-range MW ligands."""
     cid = comp_id.strip().upper()
     if cid in SOLVENT_AND_BUFFERS:
         return False, f"G-E1_SOLVENT({cid})"
@@ -1415,7 +2222,7 @@ def classify_modulator_class(
     comp_id: str,
     modulator_name: str = "",
 ) -> Literal["synthetic_drug_like", "endogenous_metabolite"]:
-    """Bug 6 fix: Honest classification of endogenous metabolites vs. synthetic drug-like modulators."""
+    """Classify endogenous metabolites vs. synthetic drug-like modulators."""
     cid = comp_id.strip().upper()
     if cid in ENDOGENOUS_METABOLITE_COMPS:
         return "endogenous_metabolite"
@@ -1465,7 +2272,7 @@ def check_orthosteric_integrity(
     ortho_lig_comp: str | None = None,
     min_ortho_residues: int = 5,
 ) -> tuple[bool, str]:
-    """Bug 6 fix (G-E1): Block tiny/additive orthosteric labels and active-site inversions."""
+    """Gate G-E1: Block tiny/additive orthosteric labels and active-site inversions."""
     if len(ortho_keys) < min_ortho_residues:
         return False, f"G-E1_ORTHO_SMALL({len(ortho_keys)}<{min_ortho_residues})"
     if ortho_lig_comp and ortho_lig_comp.strip().upper() in ORTHO_ADDITIVE_BLOCKLIST:
@@ -1473,9 +2280,7 @@ def check_orthosteric_integrity(
     if set(ortho_keys) & set(allo_keys):
         return False, "G-E1_ORTHO_ALLO_OVERLAP"
     if catalytic_seq_nums:
-        allo_nums = {
-            p[1] for k in allo_keys if (p := _parse_res_key(k)) is not None
-        }
+        allo_nums = {p[1] for k in allo_keys if (p := _parse_res_key(k)) is not None}
         hit = sorted(allo_nums & catalytic_seq_nums)
         if hit:
             return False, f"G-E1_CATALYTIC_IN_ALLO({hit[:5]})"
@@ -1483,7 +2288,7 @@ def check_orthosteric_integrity(
 
 
 # =============================================================================
-# v1.2 First-Principles Root-Cause Gates (G-E1B through G-E5B)
+# First-Principles Root-Cause Gates (G-E1B through G-E5B)
 # =============================================================================
 
 
@@ -1526,10 +2331,20 @@ def _extract_chem_comp_meta(pdb_meta: dict[str, Any] | None, comp_id: str) -> di
     return None
 
 
+def extract_ortho_pdb_from_notes(notes: str | None) -> str | None:
+    """Extract a 4-character orthosteric reference PDB ID from ``entry.notes`` (e.g., ``ortho=7ILM(...)``)."""
+    if not notes:
+        return None
+    m = ORTHO_PDB_NOTE_RE.search(notes)
+    return m.group(1).upper() if m else None
+
+
 def check_peer_reviewed_and_non_catalytic(
     apo_meta: dict[str, Any] | None,
     holo_meta: dict[str, Any] | None,
     *,
+    ortho_meta: dict[str, Any] | None = None,
+    require_ortho_peer_reviewed: bool = False,
     allo_keys: list[str] | None = None,
     allo_lig_comp: str | None = None,
     uniprot_active_site_nums: set[int] | None = None,
@@ -1540,7 +2355,8 @@ def check_peer_reviewed_and_non_catalytic(
     """Gate G-E1B: Enforce peer-reviewed primary literature and non-catalytic allosteric modulator.
 
     - Rejects ``[UNPUBLISHED]`` ("To be published") and ``[PREPRINT]`` (bioRxiv/medRxiv/arXiv/etc.)
-      PDB entries on BOTH ``apo_pdb`` and ``holo_pdb`` (requiring valid non-preprint DOI or PMID > 0).
+      PDB entries on ``apo_pdb``, ``holo_pdb``, AND ``ortho_pdb`` (prevents unpublished
+      fragment-screening PDBs like ``7ILM`` from fabricating orthosteric sites).
     - Passes live RCSB ``chem_comp_meta`` (``formula_weight >= 75``, ``atom_count_heavy >= 6``,
       polyoxyethylene/alkyl-ether detergent regex) into ``check_ligand_purity`` so tiny buffers
       (e.g., 4-atom ``GAI`` guanidine) and PEG detergents (e.g., C12E7 ``PQE``) can NEVER bypass G-E1B.
@@ -1555,6 +2371,10 @@ def check_peer_reviewed_and_non_catalytic(
         ok_holo, r_holo = _is_peer_reviewed_citation((holo_meta or {}).get("rcsb_primary_citation"))
         if not ok_holo:
             return False, f"G-E1B_HOLO_{r_holo}"
+    if require_ortho_peer_reviewed or ortho_meta is not None:
+        ok_ortho_cit, r_ortho_cit = _is_peer_reviewed_citation((ortho_meta or {}).get("rcsb_primary_citation"))
+        if not ok_ortho_cit:
+            return False, f"G-E1B_ORTHO_{r_ortho_cit}"
     if allo_lig_comp:
         cc_meta = _extract_chem_comp_meta(holo_meta, allo_lig_comp)
         ok_lig, r_lig = check_ligand_purity(allo_lig_comp, cc_meta)
@@ -1573,59 +2393,193 @@ def check_peer_reviewed_and_non_catalytic(
 
 
 def parse_cif_entity_mutations(cif_path: Path) -> dict[str, str]:
-    """Parse ``_entity_poly.pdbx_mutation`` mapped by ``entity_id`` directly from an mmCIF file."""
+    """Parse ``_entity.pdbx_mutation`` (with ``_entity_poly.pdbx_mutation`` fallback) mapped by ``entity_id``.
+
+    Supports single-line key-value pairs, multi-line ``;...;`` semicolon text fields,
+    and wrapped ``loop_`` tables using a STAR/mmCIF token-stream reader.
+    """
     if not cif_path.exists():
         return {}
     lines = cif_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-    muts: dict[str, str] = {}
-    single_eid = "1"
+    entity_muts: dict[str, str] = {}
+    poly_muts: dict[str, str] = {}
+    single_entity_id: str | None = None
+    single_entity_mut: str | None = None
+    single_poly_id: str | None = None
+    single_poly_mut: str | None = None
+
+    def _read_semicolon_block(start_idx: int) -> tuple[str, int]:
+        buf = [lines[start_idx][1:]]
+        idx_cur = start_idx + 1
+        while idx_cur < n and not lines[idx_cur].startswith(";"):
+            buf.append(lines[idx_cur])
+            idx_cur += 1
+        if idx_cur < n and lines[idx_cur].startswith(";"):
+            idx_cur += 1
+        return " ".join(x.strip() for x in buf if x.strip()).strip(), idx_cur
+
+    def _read_kv_value(cur_idx: int) -> tuple[str, int]:
+        nxt_idx = cur_idx + 1
+        while nxt_idx < n:
+            nxt_raw = lines[nxt_idx]
+            if nxt_raw.startswith(";"):
+                return _read_semicolon_block(nxt_idx)
+            nxt_st = nxt_raw.strip()
+            if not nxt_st or nxt_st.startswith("#"):
+                nxt_idx += 1
+                continue
+            nxt_toks = _tokenize_mmcif_row_tagged(nxt_st)
+            if not nxt_toks:
+                nxt_idx += 1
+                continue
+            if _is_star_structural_token(*nxt_toks[0]):
+                return "", nxt_idx
+            return nxt_toks[0][0].strip(), nxt_idx + 1
+        return "", nxt_idx
+
     i, n = 0, len(lines)
     while i < n:
-        ln = lines[i].strip()
-        if ln.startswith("_entity_poly.entity_id "):
-            parts = ln.split(None, 1)
-            if len(parts) == 2:
-                single_eid = parts[1].strip().strip('"').strip("'")
-        elif ln.startswith("_entity_poly.pdbx_mutation"):
-            parts = ln.split(None, 1)
-            val = parts[1].strip().strip('"').strip("'") if len(parts) == 2 else ""
-            if not val and i + 1 < n and lines[i + 1].startswith(";"):
-                i += 1
-                buf = [lines[i][1:]]
-                i += 1
-                while i < n and not lines[i].startswith(";"):
-                    buf.append(lines[i])
-                    i += 1
-                val = " ".join(x.strip() for x in buf).strip()
-            if val and val not in ("?", "."):
-                muts[single_eid] = val
-        elif ln == "loop_":
+        raw = lines[i]
+        if raw.startswith(";"):
+            _, i = _read_semicolon_block(i)
+            continue
+        ln = raw.strip()
+        if not ln or ln.startswith("#"):
             i += 1
-            cols: list[str] = []
-            while i < n and lines[i].lstrip().startswith("_"):
-                cols.append(lines[i].strip())
+            continue
+        ln_low = ln.lower()
+        if ln_low == "loop_" or ln_low.startswith(("loop_ ", "loop_\t", "loop_#")):
+            first_toks = _tokenize_mmcif_row_tagged(ln)
+            if first_toks and not first_toks[0][1] and first_toks[0][0].lower() == "loop_":
                 i += 1
-            if cols and cols[0].startswith("_entity_poly."):
-                idx = {c: k for k, c in enumerate(cols)}
-                i_eid = idx.get("_entity_poly.entity_id")
-                i_mut = idx.get("_entity_poly.pdbx_mutation")
-                if i_mut is not None:
+                cols: list[str] = []
+                inline_vals: list[tuple[str, bool]] = []
+                in_headers = True
+                for t_val, t_q in first_toks[1:]:
+                    if in_headers and not t_q and t_val.startswith("_"):
+                        cols.append(t_val.lower())
+                    else:
+                        in_headers = False
+                        inline_vals.append((t_val, t_q))
+                if in_headers:
                     while i < n:
-                        row = lines[i].strip()
-                        if not row or row == "loop_" or row.startswith(("#", "_", "data_")):
+                        hdr_raw = lines[i]
+                        if hdr_raw.startswith(";"):
                             break
+                        hdr_st = hdr_raw.strip()
+                        if not hdr_st or hdr_st.startswith("#"):
+                            i += 1
+                            continue
+                        hdr_toks = _tokenize_mmcif_row_tagged(hdr_st)
+                        if not hdr_toks:
+                            i += 1
+                            continue
+                        if not hdr_toks[0][1] and hdr_toks[0][0].startswith("_"):
+                            for t_val, t_q in hdr_toks:
+                                if in_headers and not t_q and t_val.startswith("_"):
+                                    cols.append(t_val.lower())
+                                else:
+                                    in_headers = False
+                                    inline_vals.append((t_val, t_q))
+                            i += 1
+                            if not in_headers:
+                                break
+                            continue
+                        break
+                col_idx = {c: k for k, c in enumerate(cols)}
+                target_dict: dict[str, str] | None = None
+                i_eid: int | None = None
+                i_mut: int | None = None
+                if "_entity.pdbx_mutation" in col_idx:
+                    target_dict = entity_muts
+                    i_eid = col_idx.get("_entity.id")
+                    i_mut = col_idx["_entity.pdbx_mutation"]
+                elif "_entity_poly.pdbx_mutation" in col_idx:
+                    target_dict = poly_muts
+                    i_eid = col_idx.get("_entity_poly.entity_id")
+                    i_mut = col_idx["_entity_poly.pdbx_mutation"]
+                if target_dict is not None and i_mut is not None:
+                    tokens: list[str] = []
+                    hit_end = False
+                    for t_val, t_q in inline_vals:
+                        if _is_star_structural_token(t_val, t_q):
+                            hit_end = True
+                            break
+                        tokens.append(t_val)
+                    while not hit_end and i < n:
+                        row_raw = lines[i]
+                        if row_raw.startswith(";"):
+                            txt_val, i = _read_semicolon_block(i)
+                            tokens.append(txt_val)
+                            continue
+                        row_st = row_raw.strip()
+                        if not row_st or row_st.startswith("#"):
+                            i += 1
+                            continue
+                        row_toks = _tokenize_mmcif_row_tagged(row_st)
+                        if not row_toks:
+                            i += 1
+                            continue
+                        if _is_star_structural_token(*row_toks[0]):
+                            break
+                        for t_val, t_q in row_toks:
+                            if _is_star_structural_token(t_val, t_q):
+                                hit_end = True
+                                break
+                            tokens.append(t_val)
                         i += 1
-                        try:
-                            parts = shlex.split(row)
-                        except ValueError:
-                            parts = row.split()
-                        if len(parts) > i_mut:
-                            eid = parts[i_eid] if (i_eid is not None and len(parts) > i_eid) else "1"
-                            mv = parts[i_mut].strip('"').strip("'")
+                    ncols = len(cols)
+                    if ncols > 0:
+                        for start in range(0, len(tokens) - ncols + 1, ncols):
+                            row = tokens[start : start + ncols]
+                            eid = row[i_eid].strip() if i_eid is not None else "1"
+                            mv = row[i_mut].strip()
                             if mv and mv not in ("?", "."):
-                                muts[eid] = mv
+                                target_dict[eid] = mv
                 continue
+        if ln_low.startswith(("_entity.", "_entity_poly.")):
+            toks = _tokenize_mmcif_row_tagged(ln)
+            idx_t = 0
+            advanced_line = False
+            while idx_t < len(toks):
+                tok_val, tok_q = toks[idx_t]
+                tag = tok_val.lower() if not tok_q else ""
+                if tag in (
+                    "_entity.id",
+                    "_entity.pdbx_mutation",
+                    "_entity_poly.entity_id",
+                    "_entity_poly.pdbx_mutation",
+                ):
+                    if idx_t + 1 < len(toks):
+                        val = toks[idx_t + 1][0].strip()
+                        idx_t += 2
+                    else:
+                        val, i = _read_kv_value(i)
+                        advanced_line = True
+                        idx_t += 1
+                    if val and val not in ("?", "."):
+                        if tag == "_entity.id":
+                            single_entity_id = val
+                        elif tag == "_entity.pdbx_mutation":
+                            single_entity_mut = val
+                        elif tag == "_entity_poly.entity_id":
+                            single_poly_id = val
+                        elif tag == "_entity_poly.pdbx_mutation":
+                            single_poly_mut = val
+                else:
+                    idx_t += 1
+            if not advanced_line:
+                i += 1
+            continue
         i += 1
+
+    if single_poly_mut is not None:
+        poly_muts.setdefault(single_poly_id or "1", single_poly_mut)
+    if single_entity_mut is not None:
+        entity_muts.setdefault(single_entity_id or "1", single_entity_mut)
+
+    muts = dict(poly_muts)
+    muts.update(entity_muts)
     return muts
 
 
@@ -1650,38 +2604,127 @@ def _extract_mutation_positions(mut_text: str) -> tuple[bool, list[int], list[st
     return False, sorted(set(positions)), tokens
 
 
-def _parse_label_to_auth_seq_map(cif_path: Path | None) -> dict[int, int]:
-    """Map 1-indexed ``label_seq_id`` -> ``auth_seq_id`` from ``_pdbx_poly_seq_scheme`` or ``_atom_site``."""
+def _parse_label_to_auth_seq_map(cif_path: Path | None) -> dict[str, dict[int, int]]:
+    """Map ``entity_id -> {label_seq_id: auth_seq_id}`` from ``_pdbx_poly_seq_scheme``.
+
+    Keying by ``_pdbx_poly_seq_scheme.entity_id`` preserves distinct residue numbering
+    offsets across heteromeric polymer entities. When a minimal synthetic CIF omits
+    ``_pdbx_poly_seq_scheme.entity_id``, entries are stored under the fallback key ``"*"``.
+    """
     if cif_path is None or not cif_path.exists():
         return {}
-    mapping: dict[int, int] = {}
+    mapping: dict[str, dict[int, int]] = {}
     lines = cif_path.read_text(encoding="utf-8", errors="ignore").splitlines()
     i, n = 0, len(lines)
     while i < n:
-        if lines[i].strip() == "loop_":
+        raw = lines[i]
+        if raw.startswith(";"):
             i += 1
-            cols: list[str] = []
-            while i < n and lines[i].lstrip().startswith("_"):
-                cols.append(lines[i].strip())
+            while i < n and not lines[i].startswith(";"):
                 i += 1
-            if cols and cols[0].startswith("_pdbx_poly_seq_scheme."):
-                idx = {c: k for k, c in enumerate(cols)}
-                i_lbl = idx.get("_pdbx_poly_seq_scheme.seq_id")
-                i_auth = idx.get("_pdbx_poly_seq_scheme.pdb_seq_num", idx.get("_pdbx_poly_seq_scheme.auth_seq_num"))
-                if i_lbl is not None and i_auth is not None:
+            if i < n:
+                i += 1
+            continue
+        ln = raw.strip()
+        if not ln or ln.startswith("#"):
+            i += 1
+            continue
+        ln_low = ln.lower()
+        if ln_low == "loop_" or ln_low.startswith(("loop_ ", "loop_\t", "loop_#")):
+            first_toks = _tokenize_mmcif_row_tagged(ln)
+            if first_toks and not first_toks[0][1] and first_toks[0][0].lower() == "loop_":
+                i += 1
+                cols: list[str] = []
+                inline_vals: list[tuple[str, bool]] = []
+                in_headers = True
+                for t_val, t_q in first_toks[1:]:
+                    if in_headers and not t_q and t_val.startswith("_"):
+                        cols.append(t_val.lower())
+                    else:
+                        in_headers = False
+                        inline_vals.append((t_val, t_q))
+                if in_headers:
                     while i < n:
-                        ln = lines[i].strip()
-                        if not ln or ln == "loop_" or ln.startswith(("#", "_", "data_")):
+                        hdr_raw = lines[i]
+                        if hdr_raw.startswith(";"):
                             break
-                        i += 1
-                        parts = ln.split()
-                        if len(parts) > max(i_lbl, i_auth):
-                            with contextlib.suppress(ValueError):
-                                lbl_i = int(parts[i_lbl])
-                                auth_i = int(parts[i_auth])
-                                mapping.setdefault(lbl_i, auth_i)
-                    if mapping:
-                        return mapping
+                        hdr_st = hdr_raw.strip()
+                        if not hdr_st or hdr_st.startswith("#"):
+                            i += 1
+                            continue
+                        hdr_toks = _tokenize_mmcif_row_tagged(hdr_st)
+                        if not hdr_toks:
+                            i += 1
+                            continue
+                        if not hdr_toks[0][1] and hdr_toks[0][0].startswith("_"):
+                            for t_val, t_q in hdr_toks:
+                                if in_headers and not t_q and t_val.startswith("_"):
+                                    cols.append(t_val.lower())
+                                else:
+                                    in_headers = False
+                                    inline_vals.append((t_val, t_q))
+                            i += 1
+                            if not in_headers:
+                                break
+                            continue
+                        break
+                if cols and cols[0].startswith("_pdbx_poly_seq_scheme."):
+                    idx = {c: k for k, c in enumerate(cols)}
+                    i_eid = idx.get("_pdbx_poly_seq_scheme.entity_id")
+                    i_lbl = idx.get("_pdbx_poly_seq_scheme.seq_id")
+                    i_auth = idx.get(
+                        "_pdbx_poly_seq_scheme.pdb_seq_num",
+                        idx.get("_pdbx_poly_seq_scheme.auth_seq_num"),
+                    )
+                    if i_lbl is not None and i_auth is not None:
+                        tokens: list[str] = []
+                        hit_end = False
+                        for t_val, t_q in inline_vals:
+                            if _is_star_structural_token(t_val, t_q):
+                                hit_end = True
+                                break
+                            tokens.append(t_val)
+                        while not hit_end and i < n:
+                            row_raw = lines[i]
+                            if row_raw.startswith(";"):
+                                buf = [row_raw[1:]]
+                                i += 1
+                                while i < n and not lines[i].startswith(";"):
+                                    buf.append(lines[i])
+                                    i += 1
+                                if i < n:
+                                    i += 1
+                                tokens.append(" ".join(x.strip() for x in buf if x.strip()).strip())
+                                continue
+                            row_st = row_raw.strip()
+                            if not row_st or row_st.startswith("#"):
+                                i += 1
+                                continue
+                            row_toks = _tokenize_mmcif_row_tagged(row_st)
+                            if not row_toks:
+                                i += 1
+                                continue
+                            if _is_star_structural_token(*row_toks[0]):
+                                break
+                            for t_val, t_q in row_toks:
+                                if _is_star_structural_token(t_val, t_q):
+                                    hit_end = True
+                                    break
+                                tokens.append(t_val)
+                            i += 1
+                        ncols = len(cols)
+                        if ncols > 0:
+                            for start in range(0, len(tokens) - ncols + 1, ncols):
+                                row = tokens[start : start + ncols]
+                                eid_key = row[i_eid].strip() if i_eid is not None else "*"
+                                if not eid_key or eid_key in ("?", "."):
+                                    continue
+                                with contextlib.suppress(ValueError):
+                                    lbl_i = int(row[i_lbl])
+                                    auth_i = int(row[i_auth])
+                                    mapping.setdefault(eid_key, {}).setdefault(lbl_i, auth_i)
+                        if mapping:
+                            return mapping
                 continue
         i += 1
     return mapping
@@ -1695,36 +2738,65 @@ def check_wt_apo_and_ligand_free_chains(
     allo_keys: list[str],
     *,
     apo_au_cif: Path | None = None,
+    apo_hetatms: list[tuple[str, str, str, np.ndarray]] | None = None,
+    apo_covale_links: list[tuple[tuple[str, str, str], tuple[str, str, str]]] | None = None,
     uniprot_sequence: str | None = None,
+    uniprot_description: str | None = None,
     allo_mut_dist_cutoff: float = 8.0,
     max_internal_mutations: int = 1,
     reject_apo_inhibitors: bool = True,
+    is_rigid_negative: bool = False,
+    distinct_publication_count: int | None = None,
+    min_rigid_publications: int = 2,
 ) -> tuple[bool, str]:
     """Gate G-E2B: Enforce WT/non-allosteric-mutant apo AND true ligand-free protein chains.
 
-    1. Rejects any apo chain belonging to a bound peptide/agonist/inhibitor ligand entity
-       (e.g., ``4BUO`` Chain C) — every chain in ``apo_chains`` must belong to ``target_uniprot``
-       or an obligate protein subunit (>= 40 aa, non-ligand description).
-    2. Rejects apo structures titled as a ``mutant`` (e.g., ``7ZC4``) OR containing a non-buffer
-       synthetic small-molecule inhibitor (e.g., ``2WKZ:5AH``, ``6Q3X:HFK``) that locks closed states.
-    3. Combines THREE mutation sources — mmCIF ``_entity_poly.pdbx_mutation``, RCSB GraphQL
-       ``rcsb_polymer_entity_feature``, AND direct canonical sequence diff of
-       ``entity_poly.pdbx_seq_one_letter_code_can`` vs. canonical UniProt sequence along
-       ``rcsb_polymer_entity_align`` (catching unannotated mutants like ``7ZC4`` 10 muts and
-       ``6Q3X`` ``K252A/E253A``!) — and rejects:
-       - Unannotated generic ``YES`` mutations.
-       - Any internal mutation (outside terminal cloning boundaries ``[min_obs+15, max_obs-10]``)
-         within ``<= 8.0 A`` heavy-atom distance of ``allosteric_residues``.
-       - Multi-point engineered/disulfide-crosslinked apo constructs (``> max_internal_mutations``
-         internal point mutations; ``0`` for ``aux_rigid_negatives``).
+    Enforcement rules:
+    - Rigid negatives enforce strict ``min_obs <= pos <= max_obs`` (zero terminal grace loophole,
+      catching ``RIGID_1QL0`` ``N41K`` at ``A:20``), metals-only nonpolymer purity (rejecting
+      holo oligosaccharide complexes like ``RIGID_9FHY`` ``BEM``+``MAW``+``SO4``), conformational
+      toxin/serpin ban (catching pore-forming toxin ``RIGID_8BEZ``), and multi-study ``>= 2``
+      distinct publications when supplied.
+    - Primary targets enforce ``(min_obs + 15) <= pos <= (max_obs - 10)`` (fixing strict ``<``
+      off-by-one) AND covalent multi-residue HETATM cluster screening (rejecting polymeric
+      oligosaccharide substrates/products built from ``< 200 Da`` monosaccharides with ``>= 18``
+      total heavy atoms).
     """
     apo_title = str(((apo_meta or {}).get("struct") or {}).get("title") or "")
     if APO_TITLE_MUTANT_RE.search(apo_title):
         return False, f"G-E2B_MUTANT_IN_TITLE({apo_title[:45]})"
 
+    if is_rigid_negative:
+        desc_blob = f"{apo_title} {uniprot_description or ''}"
+        for pe in (apo_meta or {}).get("polymer_entities") or []:
+            desc_blob += " " + str((pe.get("rcsb_polymer_entity") or {}).get("pdbx_description") or "")
+        if CONFORMATIONAL_TOXIN_OR_SERPIN_RE.search(desc_blob):
+            return False, f"G-E2B_RIGID_CONFORMATIONAL_TOXIN_OR_SERPIN({apo_title[:45]})"
+        if distinct_publication_count is not None and distinct_publication_count < min_rigid_publications:
+            return False, f"G-E4B_RIGID_SINGLE_STUDY(pubs={distinct_publication_count}<{min_rigid_publications})"
+        # Strict metals-only policy on rigid negatives: ZERO organic ligands, cosolvents, buffers, or oligosaccharides
+        for np_ent in (apo_meta or {}).get("nonpolymer_entities") or []:
+            nc = np_ent.get("nonpolymer_comp") or {}
+            cc = nc.get("chem_comp") or {}
+            cid = str(cc.get("id") or "").strip().upper()
+            if cid and cid not in WATER_COMPS and cid not in RIGID_ALLOWED_METALS:
+                return False, f"G-E2B_RIGID_NON_METAL_HETATM({cid})"
+        if apo_hetatms:
+            bad_hets = sorted(
+                {
+                    comp.upper()
+                    for comp, _, _, _ in apo_hetatms
+                    if comp.upper() not in WATER_COMPS
+                    and comp.upper() not in RIGID_ALLOWED_METALS
+                    and comp.upper() not in MODIFIED_POLYMER_AA
+                }
+            )
+            if bad_hets:
+                return False, f"G-E2B_RIGID_NON_METAL_HETATM({bad_hets[:4]})"
+
     if reject_apo_inhibitors:
-        # Reject apo structures co-crystallized with synthetic inhibitors (e.g. 2WKZ:5AH, 6Q3X:HFK).
-        # Endogenous cofactors/metabolites/substrates (U5P, ACO, FAD, HEM, TMP, P1T, 035/036) are allowed.
+        # Reject apo structures co-crystallized with synthetic inhibitors (e.g. 2WKZ:5AH, 6Q3X:HFK)
+        # OR covalently linked polymeric oligosaccharide/substrate complexes (e.g., 9FHY).
         allow_apo_comps = (
             SOLVENT_AND_BUFFERS
             | LIPIDS_AND_DETERGENTS
@@ -1750,6 +2822,30 @@ def check_wt_apo_and_ligand_free_chains(
             if not is_endog_intermediate and fw >= 250.0 and heavy >= 18:
                 # Synthetic drug-like small molecule present in supposed apo structure (e.g. 2WKZ:5AH, 6Q3X:HFK)
                 return False, f"G-E2B_APO_CONTAINS_SYNTHETIC_LIGAND({cid},fw={fw:.0f})"
+        if apo_hetatms:
+            poly_clusters = cluster_covalent_hetatms(
+                apo_hetatms,
+                bond_cutoff=2.0,
+                covale_links=apo_covale_links,
+                exclude_comps=(
+                    WATER_COMPS
+                    | SOLVENT_AND_BUFFERS
+                    | CATALYTIC_COFACTORS
+                    | ENDOGENOUS_METABOLITE_COMPS
+                    | MODIFIED_POLYMER_AA
+                ),
+                min_partner_heavy_atoms=3,
+            )
+            for cl in poly_clusters:
+                if (
+                    cl["n_residues"] >= 2
+                    and cl["n_heavy_atoms"] >= 18
+                    and not set(cl["comps"]).issubset(GLYCAN_SUGAR_COMPS)
+                ):
+                    return (
+                        False,
+                        f"G-E2B_APO_CONTAINS_POLYMERIC_LIGAND({'+'.join(cl['comps'])},heavy={cl['n_heavy_atoms']})",
+                    )
 
     used_base_chains = {c.split("-", 1)[0] for c in apo_chains}
     pes = (apo_meta or {}).get("polymer_entities") or []
@@ -1779,15 +2875,13 @@ def check_wt_apo_and_ligand_free_chains(
         return False, f"G-E2B_TARGET_UNIPROT_MISSING_IN_APO({target_uniprot})"
 
     # Gather observed residue range across apo_chains (fixes 6S9I N1866C terminal-range bug!)
-    obs_nums = [
-        p[1] for k in apo_atoms if (p := _parse_res_key(k)) is not None
-    ]
+    obs_nums = [p[1] for k in apo_atoms if (p := _parse_res_key(k)) is not None]
     if not obs_nums:
         return False, "G-E2B_EMPTY_APO_COORDS"
     min_obs, max_obs = min(obs_nums), max(obs_nums)
 
     # Collect mutation positions from:
-    #   (a) mmCIF _entity_poly.pdbx_mutation,
+    #   (a) mmCIF _entity.pdbx_mutation (with _entity_poly.pdbx_mutation fallback),
     #   (b) RCSB GraphQL rcsb_polymer_entity_feature, and
     #   (c) Direct canonical sequence diff vs. UniProt sequence along rcsb_polymer_entity_align!
     mut_positions: set[int] = set()
@@ -1802,13 +2896,16 @@ def check_wt_apo_and_ligand_free_chains(
                 generic_flag = True
             mut_positions.update(pos_list)
 
-    lbl_to_auth = _parse_label_to_auth_seq_map(apo_au_cif)
+    lbl_to_auth_by_entity = _parse_label_to_auth_seq_map(apo_au_cif)
     up_seq = (uniprot_sequence or "").strip().upper()
     for pe in pes:
         ids = pe.get("rcsb_polymer_entity_container_identifiers") or {}
         eid = str(ids.get("entity_id") or "1")
         if target_eids and eid not in target_eids:
             continue
+        ent_lbl_to_auth = lbl_to_auth_by_entity.get(eid)
+        if ent_lbl_to_auth is None:
+            ent_lbl_to_auth = lbl_to_auth_by_entity.get("*", {})
         for feat in pe.get("rcsb_polymer_entity_feature") or []:
             if str(feat.get("type") or "").lower() == "mutation":
                 for fp in feat.get("feature_positions") or []:
@@ -1816,9 +2913,14 @@ def check_wt_apo_and_ligand_free_chains(
                     if b is not None:
                         with contextlib.suppress(TypeError, ValueError):
                             lbl_pos = int(b)
-                            mut_positions.add(lbl_to_auth.get(lbl_pos, lbl_pos))
+                            mut_positions.add(ent_lbl_to_auth.get(lbl_pos, lbl_pos))
         # Direct sequence diff vs canonical UniProt (catches unannotated mutants like 7ZC4 & 6Q3X!)
-        pseq = str((pe.get("entity_poly") or {}).get("pdbx_seq_one_letter_code_can") or "").replace("\n", "").strip().upper()
+        pseq = (
+            str((pe.get("entity_poly") or {}).get("pdbx_seq_one_letter_code_can") or "")
+            .replace("\n", "")
+            .strip()
+            .upper()
+        )
         if up_seq and pseq:
             for aln in pe.get("rcsb_polymer_entity_align") or []:
                 if str(aln.get("reference_database_accession") or "") != target_uniprot:
@@ -1837,15 +2939,17 @@ def check_wt_apo_and_ligand_free_chains(
                             pa, ua = pseq[pi], up_seq[ui]
                             if pa != ua and pa not in ("X", "U", "O") and ua not in ("X", "U", "O"):
                                 lbl_pos = eb_i + k
-                                mut_positions.add(lbl_to_auth.get(lbl_pos, rb_i + k))
+                                mut_positions.add(ent_lbl_to_auth.get(lbl_pos, rb_i + k))
 
     if generic_flag:
         return False, "G-E2B_UNANNOTATED_APO_MUTATION(YES)"
 
-    # Filter out benign N/C-terminal cloning start codons / expression tags
-    internal_muts = sorted(
-        pos for pos in mut_positions if (min_obs + 15) < pos < (max_obs - 10)
-    )
+    # Enforce zero terminal grace on rigid negatives (max_internal_mutations == 0),
+    # and inclusive boundary [min_obs + 15, max_obs - 10] on primary targets (fixing strict '<' off-by-one).
+    if is_rigid_negative or max_internal_mutations == 0:
+        internal_muts = sorted(pos for pos in mut_positions if min_obs <= pos <= max_obs)
+    else:
+        internal_muts = sorted(pos for pos in mut_positions if (min_obs + 15) <= pos <= (max_obs - 10))
     if not internal_muts:
         return True, "OK"
 
@@ -1879,7 +2983,6 @@ def fetch_uniprot_domain_annotations(
     out: dict[str, dict[str, Any]] = {}
     if not unique_u:
         return out
-    import time
 
     with httpx.Client(timeout=30.0, follow_redirects=True) as client:
         for i in range(0, len(unique_u), batch_size):
@@ -1918,15 +3021,22 @@ def fetch_uniprot_domain_annotations(
                                 }
                             )
                             n_pdb_entries = sum(
-                                1
-                                for xr in (doc.get("uniProtKBCrossReferences") or [])
-                                if xr.get("database") == "PDB"
+                                1 for xr in (doc.get("uniProtKBCrossReferences") or []) if xr.get("database") == "PDB"
                             )
                             subunit_texts = [
                                 str(t.get("value") or "")
                                 for c in (doc.get("comments") or [])
                                 if c.get("commentType") == "SUBUNIT"
                                 for t in (c.get("texts") or [])
+                            ]
+                            pdesc = doc.get("proteinDescription") or {}
+                            rec_name = ((pdesc.get("recommendedName") or {}).get("fullName") or {}).get("value") or ""
+                            if not rec_name:
+                                sub_names = pdesc.get("submissionNames") or []
+                                if sub_names:
+                                    rec_name = ((sub_names[0].get("fullName") or {}).get("value")) or ""
+                            kw_names = [
+                                str(kw.get("name") or "") for kw in (doc.get("keywords") or []) if kw.get("name")
                             ]
                             rec = {
                                 "tm_spans": tm_spans,
@@ -1935,6 +3045,7 @@ def fetch_uniprot_domain_annotations(
                                 "sequence": str((doc.get("sequence") or {}).get("value") or ""),
                                 "n_pdb_entries": n_pdb_entries,
                                 "subunit_text": " ".join(subunit_texts).strip(),
+                                "protein_description": f"{rec_name} {' '.join(kw_names)}".strip(),
                             }
                             out[acc] = rec
                             for sec in doc.get("secondaryAccessions") or []:
@@ -2006,6 +3117,11 @@ def _extract_asm1_stoich(pdb_meta: dict[str, Any] | None) -> tuple[str | None, i
     if not asms:
         return None, None
     asm0 = asms[0]
+    for cand_asm in asms:
+        aid = str((cand_asm.get("rcsb_assembly_container_identifiers") or {}).get("assembly_id") or "")
+        if aid == "1":
+            asm0 = cand_asm
+            break
     inst_cnt = (asm0.get("rcsb_assembly_info") or {}).get("polymer_entity_instance_count")
     syms = asm0.get("rcsb_struct_symmetry") or []
     stoich = None
@@ -2088,11 +3204,7 @@ def check_rigid_panel_size_matching(
     n_olig = sum(1 for e in neg_entries if len(e.apo_chains) >= 2)
     olig_frac = n_olig / float(n)
     max_rmsd = max(float(e.pocket_rmsd_A or 0.0) for e in neg_entries)
-    passed = (
-        (min_median_aa <= med_aa <= max_median_aa)
-        and (olig_frac >= min_oligomer_frac)
-        and (max_rmsd < max_rmsd_A)
-    )
+    passed = (min_median_aa <= med_aa <= max_median_aa) and (olig_frac >= min_oligomer_frac) and (max_rmsd < max_rmsd_A)
     return passed, {
         "n": n,
         "median_aa": round(med_aa, 1),
@@ -2102,6 +3214,232 @@ def check_rigid_panel_size_matching(
         "oligomer_frac": round(olig_frac, 4),
         "max_rmsd_A": round(max_rmsd, 4),
         "passed": passed,
+    }
+
+
+def check_rigid_panel_resolution_matching(
+    primary_entries: list[BenchmarkEntry],
+    neg_entries: list[BenchmarkEntry],
+    *,
+    min_mwu_p: float = 0.10,
+    max_auroc_dev: float = 0.15,
+) -> tuple[bool, dict[str, Any]]:
+    """Gate G-E5B (resolution): Verify ``aux_rigid_negatives`` eliminates the X-ray resolution confounder vs ``tier1_dev``.
+
+    Requires two-sided Mann-Whitney U ``p > min_mwu_p`` (default ``0.10``) AND
+    ``|AUROC(primary > neg) - 0.50| <= max_auroc_dev`` (default ``[0.35, 0.65]``).
+    """
+    p_res = [float(e.apo_resolution_A) for e in primary_entries if e.apo_resolution_A is not None]
+    n_res = [float(e.apo_resolution_A) for e in neg_entries if e.apo_resolution_A is not None]
+    if len(p_res) < 2 or len(n_res) < 2:
+        return False, {"reason": "INSUFFICIENT_RESOLUTION_SAMPLES", "passed": False}
+    mwu = scipy_stats.mannwhitneyu(p_res, n_res, alternative="two-sided")
+    auroc = float(mwu.statistic) / float(len(p_res) * len(n_res))
+    p_val = float(mwu.pvalue)
+    passed = (p_val > min_mwu_p) and (abs(auroc - 0.50) <= max_auroc_dev)
+    return passed, {
+        "n_primary": len(p_res),
+        "n_rigid": len(n_res),
+        "primary_median_res_A": round(float(np.median(p_res)), 3),
+        "rigid_median_res_A": round(float(np.median(n_res)), 3),
+        "primary_range_A": [round(min(p_res), 3), round(max(p_res), 3)],
+        "rigid_range_A": [round(min(n_res), 3), round(max(n_res), 3)],
+        "mwu_p": round(p_val, 6),
+        "auroc_primary_gt_rigid": round(auroc, 4),
+        "passed": passed,
+    }
+
+
+def _dedup_sorted_keys(keys: list[str]) -> list[str]:
+    """Deduplicate residue keys while preserving canonical chain/sequence ordering."""
+    return sorted(set(keys), key=lambda k: _parse_res_key(k) or (k, 0, ""))
+
+
+def deduplicate_entry_residue_lists(entry_dict: dict[str, Any]) -> dict[str, Any]:
+    """Deduplicate all residue key arrays on a serialized ``BenchmarkEntry`` dict (fixes ``1NB4_2DXS_JTP``)."""
+    out = dict(entry_dict)
+    for fld in (
+        "orthosteric_residues",
+        "allosteric_residues",
+        "known_secondary_allosteric_residues",
+    ):
+        if isinstance(out.get(fld), list):
+            out[fld] = _dedup_sorted_keys(out[fld])
+    if isinstance(out.get("allosteric_residues_distal"), list):
+        out["allosteric_residues_distal"] = _dedup_sorted_keys(out["allosteric_residues_distal"])
+    if isinstance(out.get("allosteric_sites"), list):
+        out["allosteric_sites"] = [_dedup_sorted_keys(s) for s in out["allosteric_sites"] if s]
+    return out
+
+
+def check_entry_site_invariants(
+    entry: BenchmarkEntry,
+    *,
+    max_site_jaccard: float = 0.50,
+    is_rigid_negative: bool = False,
+) -> list[str]:
+    """Verify structural manifest invariants (non-overlapping sites & unique residue keys)."""
+    fails: list[str] = []
+    for fld in (
+        "orthosteric_residues",
+        "allosteric_residues",
+        "allosteric_residues_distal",
+        "known_secondary_allosteric_residues",
+    ):
+        vals = getattr(entry, fld)
+        if isinstance(vals, list) and len(vals) != len(set(vals)):
+            fails.append(f"DUP_RESIDUE_KEYS_{fld.upper()}")
+
+    if not is_rigid_negative and entry.stratum != "blind":
+        sites = entry.allosteric_sites or []
+        for idx, s in enumerate(sites):
+            if len(s) != len(set(s)):
+                fails.append(f"DUP_SITE_KEYS_{idx}")
+        for i in range(len(sites)):
+            si = set(sites[i])
+            if not si:
+                continue
+            for j in range(i + 1, len(sites)):
+                sj = set(sites[j])
+                if not sj:
+                    continue
+                inter = len(si & sj)
+                if inter == 0:
+                    continue
+                jacc = inter / float(len(si | sj))
+                ov = inter / float(min(len(si), len(sj)))
+                if jacc >= max_site_jaccard or ov >= 0.75:
+                    fails.append("DUPLICATE_OVERLAPPING_SITES")
+                    break
+            if "DUPLICATE_OVERLAPPING_SITES" in fails:
+                break
+        if sites:
+            site_union = {k for s in sites for k in s}
+            if site_union != set(entry.allosteric_residues):
+                fails.append("SITE_UNION_MISMATCH")
+    return fails
+
+
+def audit_within_tier_redundancy(
+    manifests_by_tier: dict[str, TierManifest],
+    *,
+    check_tiers: tuple[str, ...] = ("tier1_dev", "tier2_holdout", "aux_rigid_negatives"),
+    max_seq_id: float = 0.30,
+    max_tm_score: float = 0.50,
+    base_dir: Path = REPO_ROOT,
+    max_workers: int = 8,
+) -> dict[str, Any]:
+    """Audit within-tier UniProt, ``homolog_cluster``, seq_id, and TM-score uniqueness.
+
+    Strictly redacts ``tier2_holdout`` target IDs in all returned summaries.
+    """
+    per_tier: dict[str, Any] = {}
+    total_violations = 0
+    for tname in check_tiers:
+        if tname not in manifests_by_tier:
+            continue
+        m = manifests_by_tier[tname]
+        redaction_by_tier = {
+            "tier2_holdout": "REDACTED_TIER2_HOLDOUT",
+            "tier3_challenge": "REDACTED_TIER3_CHALLENGE",
+        }
+        redaction = (
+            redaction_by_tier.get(tname)
+            or redaction_by_tier.get(m.tier)
+            or next(
+                (redaction_by_tier[e.tier] for e in m.entries if e.tier in redaction_by_tier),
+                None,
+            )
+        )
+        blind = redaction is not None
+        entries = m.entries
+        cluster_counts: dict[str, list[str]] = {}
+        uniprot_counts: dict[str, list[str]] = {}
+        tid_counts: dict[str, int] = {}
+        for e in entries:
+            tid_counts[e.target_id] = tid_counts.get(e.target_id, 0) + 1
+            if e.homolog_cluster:
+                cluster_counts.setdefault(e.homolog_cluster, []).append(e.target_id)
+            if e.uniprot_id:
+                uniprot_counts.setdefault(e.uniprot_id, []).append(e.target_id)
+
+        dup_tids = [t for t, c in tid_counts.items() if c > 1]
+        cluster_collisions = [
+            {
+                "cluster": redaction if blind else cl,
+                "count": len(tids),
+                "targets": [redaction] * len(tids) if blind else sorted(tids),
+            }
+            for cl, tids in sorted(cluster_counts.items())
+            if len(tids) > 1
+        ]
+        uniprot_collisions = [
+            {
+                "uniprot_id": redaction if blind else u,
+                "count": len(tids),
+                "targets": [redaction] * len(tids) if blind else sorted(tids),
+            }
+            for u, tids in sorted(uniprot_counts.items())
+            if len(tids) > 1
+        ]
+
+        extracted: list[tuple[str, np.ndarray, str]] = []
+        for e in entries:
+            coords, seq, _ = extract_ca_and_sequence(base_dir / e.apo_cif_path, chains=e.apo_chains)
+            extracted.append((e.target_id, coords, seq))
+
+        tasks: list[tuple[str, str, np.ndarray, str, str, str, np.ndarray, str, float, float]] = []
+        for i in range(len(extracted)):
+            id_a, ca, sa = extracted[i]
+            for j in range(i + 1, len(extracted)):
+                id_b, cb, sb = extracted[j]
+                tasks.append((tname, id_a, ca, sa, tname, id_b, cb, sb, max_seq_id, max_tm_score))
+
+        batches = [tasks[k : k + 5] for k in range(0, len(tasks), 5)]
+        seq_tm_viols: list[dict[str, Any]] = []
+        max_sid = 0.0
+        max_tm = 0.0
+        if batches:
+            with ProcessPoolExecutor(max_workers=max_workers) as ex:
+                for res_batch in ex.map(_audit_cross_tier_batch_worker, batches):
+                    for r in res_batch:
+                        max_sid = max(max_sid, float(r["seq_id"]))
+                        max_tm = max(max_tm, float(r["tm_eff"]))
+                        if r["sid_viol"] or r["tm_viol"]:
+                            seq_tm_viols.append(
+                                {
+                                    "target_a": redaction if blind else r["target_a"],
+                                    "target_b": redaction if blind else r["target_b"],
+                                    "seq_id": round(float(r["seq_id"]), 4),
+                                    "tm_score": round(float(r["tm_eff"]), 4),
+                                    "reason": (
+                                        "both"
+                                        if (r["sid_viol"] and r["tm_viol"])
+                                        else ("seq_id" if r["sid_viol"] else "tm_score")
+                                    ),
+                                }
+                            )
+
+        n_viol = len(dup_tids) + len(cluster_collisions) + len(uniprot_collisions) + len(seq_tm_viols)
+        total_violations += n_viol
+        per_tier[tname] = {
+            "n_entries": len(entries),
+            "n_unique_clusters": len(cluster_counts),
+            "n_pairs_checked": len(tasks),
+            "max_seq_id": round(max_sid, 4),
+            "max_tm_score": round(max_tm, 4),
+            "n_dup_target_ids": len(dup_tids),
+            "cluster_collisions": cluster_collisions,
+            "uniprot_collisions": uniprot_collisions,
+            "seq_tm_violations": seq_tm_viols,
+            "n_violations": n_viol,
+            "passed": n_viol == 0,
+        }
+
+    return {
+        "passed": total_violations == 0,
+        "n_violations": total_violations,
+        "per_tier": per_tier,
     }
 
 
@@ -2160,7 +3498,7 @@ def solve_weighted_mis(
     *,
     exact_limit: int = 45,
 ) -> list[int]:
-    """Bug 7 fix: Exact branch-and-bound weighted Maximum Independent Set per connected component.
+    """Exact branch-and-bound weighted Maximum Independent Set per connected component.
 
     Guarantees 0 pairwise edges among selected nodes while avoiding single-linkage percolation loss.
     """
@@ -2184,7 +3522,8 @@ def solve_weighted_mis(
     sel_set = set(selected)
     for u in selected:
         for v in G.neighbors(u):
-            assert v not in sel_set, f"MIS invariant violated: edge ({u}, {v}) in selected set!"
+            if v in sel_set:
+                raise RuntimeError(f"MIS invariant violated: edge ({u}, {v}) in selected set!")
     return sorted(selected)
 
 
@@ -2245,6 +3584,21 @@ def _audit_cross_tier_batch_worker(
             }
         )
     return rows
+
+
+def _stamp_leakage_audit_provenance(
+    audit: dict[str, Any],
+    *,
+    generated_utc: str | None = None,
+) -> dict[str, Any]:
+    """Attach canonical top-level provenance fields to a leakage audit report dict."""
+    ts = generated_utc or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "schema_version": LEAKAGE_AUDIT_SCHEMA_VERSION,
+        "dataset_version": DATASET_VERSION,
+        "generated_utc": ts,
+        **{k: v for k, v in audit.items() if k not in ("schema_version", "dataset_version", "generated_utc")},
+    }
 
 
 def parallel_audit_cross_tier_leakage(
@@ -2308,19 +3662,21 @@ def parallel_audit_cross_tier_leakage(
                     )
                     violations.append(vrec)
 
-    return {
-        "max_seq_id_threshold": max_seq_id,
-        "max_tm_score_threshold": max_tm_score,
-        "n_pairs_checked": len(tasks),
-        "n_violations": len(violations),
-        "passed": len(violations) == 0,
-        "max_seq_id": round(max_sid, 4),
-        "max_tm_score": round(max_tm, 4),
-        "max_seq_id_pair": max_sid_pair,
-        "max_tm_score_pair": max_tm_pair,
-        "per_tier_counts": {t: len(manifests_by_tier[t].entries) for t in tier_names},
-        "violations": violations,
-    }
+    return _stamp_leakage_audit_provenance(
+        {
+            "max_seq_id_threshold": max_seq_id,
+            "max_tm_score_threshold": max_tm_score,
+            "n_pairs_checked": len(tasks),
+            "n_violations": len(violations),
+            "passed": len(violations) == 0,
+            "max_seq_id": round(max_sid, 4),
+            "max_tm_score": round(max_tm, 4),
+            "max_seq_id_pair": max_sid_pair,
+            "max_tm_score_pair": max_tm_pair,
+            "per_tier_counts": {t: len(manifests_by_tier[t].entries) for t in tier_names},
+            "violations": violations,
+        }
+    )
 
 
 def _check_pair_worker(
@@ -2397,8 +3753,8 @@ def build_tier3_manifest(
     _, _, kras_keys = extract_ca_and_sequence(p_4obe, ["B"])
     kras_gdp = extract_partner_contacts(p_4obe, ["B"], ligand_comps=["GDP"], cutoff=4.5)["residue_keys"]
     kras_mov_holo = extract_partner_contacts(p_6oim, ["A"], ligand_comps=["MOV"], cutoff=4.5)["residue_keys"]
-    a_4obe, _ = parse_heavy_and_hetatm(p_4obe, ["B"])
-    a_6oim, _ = parse_heavy_and_hetatm(p_6oim, ["A"])
+    a_4obe = parse_cif_full(p_4obe, ["B"])["res_atoms"]
+    a_6oim = parse_cif_full(p_6oim, ["A"])["res_atoms"]
     kras_mov_apo, _, kras_rmsd = map_holo_residues_to_apo_optimal(
         p_4obe, ["B"], p_6oim, ["A"], kras_mov_holo, a_4obe, a_6oim
     )
@@ -2449,8 +3805,8 @@ def build_tier3_manifest(
     _, _, abl_keys = extract_ca_and_sequence(p_1opl, ["A"])
     abl_p16 = extract_partner_contacts(p_1opl, ["A"], ligand_comps=["P16"], cutoff=4.5)["residue_keys"]
     abl_ay7_holo = extract_partner_contacts(p_5mo4, ["A"], ligand_comps=["AY7"], cutoff=4.5)["residue_keys"]
-    a_1opl, _ = parse_heavy_and_hetatm(p_1opl, ["A"])
-    a_5mo4, _ = parse_heavy_and_hetatm(p_5mo4, ["A"])
+    a_1opl = parse_cif_full(p_1opl, ["A"])["res_atoms"]
+    a_5mo4 = parse_cif_full(p_5mo4, ["A"])["res_atoms"]
     abl_ay7_apo, _, abl_rmsd = map_holo_residues_to_apo_optimal(
         p_1opl, ["A"], p_5mo4, ["A"], abl_ay7_holo, a_1opl, a_5mo4
     )
@@ -2499,14 +3855,17 @@ def build_tier3_manifest(
     # 2b. BCR-ABL1 Control (a): Truly myristoyl-empty apo (2G1T Chain D)
     p_2g1t = struct_dir / "pdb_00002g1t.cif"
     _, _, keys_2g1t = extract_ca_and_sequence(p_2g1t, ["D"])
-    a_2g1t, het_2g1t = parse_heavy_and_hetatm(p_2g1t, ["D"])
-    all_2g1t_ligs = sorted({comp for comp, _, _ in het_2g1t})
-    assert "MYR" not in all_2g1t_ligs and "AY7" not in all_2g1t_ligs, f"Unexpected allosteric ligand in 2G1T: {all_2g1t_ligs}"
+    parsed_2g1t = parse_cif_full(p_2g1t, ["D"])
+    a_2g1t = parsed_2g1t["res_atoms"]
+    all_2g1t_ligs = sorted({comp for comp, _, _, _ in parsed_2g1t["hetatms"]})
+    if "MYR" in all_2g1t_ligs or "AY7" in all_2g1t_ligs:
+        raise RuntimeError(f"Unexpected allosteric ligand in 2G1T: {all_2g1t_ligs}")
     ortho_2g1t = extract_partner_contacts(p_2g1t, ["D"], ligand_comps=["112"], cutoff=4.5)["residue_keys"]
     allo_2g1t, _, rmsd_2g1t = map_holo_residues_to_apo_optimal(
         p_2g1t, ["D"], p_5mo4, ["A"], abl_ay7_holo, a_2g1t, a_5mo4
     )
-    assert rmsd_2g1t >= 2.0, f"Expected 2G1T cryptic pocket_rmsd >= 2.0 A, got {rmsd_2g1t}"
+    if rmsd_2g1t < 2.0:
+        raise RuntimeError(f"Expected 2G1T cryptic pocket_rmsd >= 2.0 A, got {rmsd_2g1t}")
     h_2g1t = parse_mmcif_header(p_2g1t)
     entries.append(
         BenchmarkEntry(
@@ -2598,20 +3957,16 @@ def build_tier3_manifest(
     p_9gz2 = struct_dir / "pdb_00009gz2.cif"
     ortho_9i8p = extract_partner_contacts(p_9i8p, ["A"], ligand_comps=["ADP", "VO4"], cutoff=4.5)["residue_keys"]
     xb2_9gz2_holo = extract_partner_contacts(p_9gz2, ["A"], ligand_comps=["XB2"], cutoff=4.5)["residue_keys"]
-    a_5tby, _ = parse_heavy_and_hetatm(p_5tby, ["A"])
-    a_9i8p, _ = parse_heavy_and_hetatm(p_9i8p, ["A"])
-    a_9gz2, _ = parse_heavy_and_hetatm(p_9gz2, ["A"])
-    ortho_5tby_mapped, _, _ = map_holo_residues_to_apo_optimal(
-        p_5tby, ["A"], p_9i8p, ["A"], ortho_9i8p, a_5tby, a_9i8p
-    )
+    a_5tby = parse_cif_full(p_5tby, ["A"])["res_atoms"]
+    a_9i8p = parse_cif_full(p_9i8p, ["A"])["res_atoms"]
+    a_9gz2 = parse_cif_full(p_9gz2, ["A"])["res_atoms"]
+    ortho_5tby_mapped, _, _ = map_holo_residues_to_apo_optimal(p_5tby, ["A"], p_9i8p, ["A"], ortho_9i8p, a_5tby, a_9i8p)
     ortho_5tby = [k for k in ortho_5tby_mapped if int(k.split(":")[1]) <= 780]
     xb2_5tby_mapped, _, _ = map_holo_residues_to_apo_optimal(
         p_5tby, ["A"], p_9gz2, ["A"], xb2_9gz2_holo, a_5tby, a_9gz2
     )
     lit_relay_conv = {
-        k
-        for k in keys_5tby_motor
-        if (480 <= int(k.split(":")[1]) <= 507) or (708 <= int(k.split(":")[1]) <= 725)
+        k for k in keys_5tby_motor if (480 <= int(k.split(":")[1]) <= 507) or (708 <= int(k.split(":")[1]) <= 725)
     }
     allo_5tby = sorted(set(xb2_5tby_mapped) | lit_relay_conv, key=lambda x: int(x.split(":")[1]))
     allo_5tby = [k for k in allo_5tby if int(k.split(":")[1]) <= 780 and k not in set(ortho_5tby)]
@@ -2657,7 +4012,8 @@ def build_tier3_manifest(
     xb2_9i8p_apo, _, rmsd_9i8p = map_holo_residues_to_apo_optimal(
         p_9i8p, ["A"], p_9gz2, ["A"], xb2_9gz2_holo, a_9i8p, a_9gz2
     )
-    assert rmsd_9i8p < 2.0, f"Expected 9I8P preformed PPS pocket_rmsd < 2.0 A, got {rmsd_9i8p}"
+    if rmsd_9i8p >= 2.0:
+        raise RuntimeError(f"Expected 9I8P preformed PPS pocket_rmsd < 2.0 A, got {rmsd_9i8p}")
     h_9i8p = parse_mmcif_header(p_9i8p)
     h_9gz2 = parse_mmcif_header(p_9gz2)
     rcsb_summary = ", ".join(
@@ -2705,9 +4061,9 @@ def build_tier3_manifest(
     # 4. c-Myc / Max (Blind): 1NKP (Chains A+B, 171 aa) with locked pre-strip DNA F-J <= 4.5 A seed
     p_1nkp = tier3_dir / "pdb_00001nkp.cif"
     _, _, keys_1nkp = extract_ca_and_sequence(p_1nkp, ["A", "B"])
-    dna_seed_1nkp = extract_partner_contacts(
-        p_1nkp, ["A", "B"], partner_chains=["F", "G", "H", "J"], cutoff=4.5
-    )["residue_keys"]
+    dna_seed_1nkp = extract_partner_contacts(p_1nkp, ["A", "B"], partner_chains=["F", "G", "H", "J"], cutoff=4.5)[
+        "residue_keys"
+    ]
     h_1nkp = parse_mmcif_header(p_1nkp)
     entries.append(
         BenchmarkEntry(
@@ -2761,7 +4117,7 @@ def compute_secondary_allosteric_residues(
     holo_search_dirs: tuple[Path, ...] = (STRUCT_DIR,),
     max_holos_per_target: int = 8,
 ) -> list[str]:
-    """Gate 8 (Bug 3 fix): Symmetrized LIGYSIS-style multi-holo aggregation of secondary allosteric residues."""
+    """Gate 8: Symmetrized LIGYSIS-style multi-holo aggregation of secondary allosteric residues."""
     u = cand["uniprot_id"]
     primary_set = set(cand["allosteric_residues"])
     ortho_set = set(cand["orthosteric_residues"])
@@ -2775,7 +4131,10 @@ def compute_secondary_allosteric_residues(
     sec_res: set[str] = set()
     checked = 0
     for hpdb, hlig in other_holos:
-        if hpdb.upper() == str(cand["holo_pdb"]).upper() and hlig.upper() == str(cand["allosteric_ligand_comp"]).upper():
+        if (
+            hpdb.upper() == str(cand["holo_pdb"]).upper()
+            and hlig.upper() == str(cand["allosteric_ligand_comp"]).upper()
+        ):
             continue
         ok_lig, _ = check_ligand_purity(hlig)
         if not ok_lig:
@@ -2821,11 +4180,11 @@ def compute_secondary_allosteric_residues(
                 sec_res.update(mset - primary_set)
         except Exception:
             continue
-    return sorted(sec_res, key=lambda k: (_parse_res_key(k) or (k, 0, "")))
+    return sorted(sec_res, key=lambda k: _parse_res_key(k) or (k, 0, ""))
 
 
 def _to_primary_benchmark_entry(it: dict[str, Any], tier_name: str) -> BenchmarkEntry:
-    """Convert a verified v1.1 candidate dictionary into a locked ``BenchmarkEntry``."""
+    """Convert a verified candidate dictionary into a locked ``BenchmarkEntry``."""
     if len(it["apo_chains"]) >= 2:
         arch = "obligate_dimer_ppi"
     elif it["n_residues_apo"] >= 450:
@@ -2896,7 +4255,11 @@ def _check_holo_catalytic_ligand_in_ortho(
     holo_all = parse_cif_full(holo_path, None)
     holo_sub = parse_cif_full(holo_path, holo_chains) if holo_chains else holo_all
     insts = extract_holo_ligand_instances(
-        holo_sub["res_atoms"], holo_all["hetatms"], allo_lig_comp, cutoff=4.5
+        holo_sub["res_atoms"],
+        holo_all["hetatms"],
+        allo_lig_comp,
+        cutoff=4.5,
+        covale_links=holo_all.get("covale_het_links"),
     )
     if not insts:
         return False
@@ -2927,7 +4290,7 @@ def _enforce_candidate_gates(
     search_dirs: tuple[Path, ...],
     allow_download: bool,
 ) -> tuple[bool, str]:
-    """Final hard 8-Gate + v1.2 Root-Cause Gate (G-E1B..G-E5B) verification prior to MIS and locking."""
+    """Final hard 8-Gate + Root-Cause Gate (G-E1B..G-E5B) verification prior to MIS and locking."""
     if cand["uniprot_id"] in NON_ALLOSTERIC_CARRIER_UNIPROTS:
         return False, "G-E1_NON_ALLOSTERIC_CARRIER"
     if cand["uniprot_id"] in TIER3_UNIPROTS:
@@ -2935,6 +4298,9 @@ def _enforce_candidate_gates(
 
     apo_meta = (rcsb_meta or {}).get(str(cand["apo_pdb"]).upper())
     holo_meta = (rcsb_meta or {}).get(str(cand["holo_pdb"]).upper()) if cand.get("holo_pdb") else None
+    raw_ortho_pdb = str(cand.get("ortho_pdb") or "").strip().upper()
+    ortho_pdb_id = raw_ortho_pdb if re.fullmatch(r"[0-9][A-Z0-9]{3}", raw_ortho_pdb) else None
+    ortho_meta = (rcsb_meta or {}).get(ortho_pdb_id) if ortho_pdb_id else None
     up_info = (up_annots or {}).get(cand["uniprot_id"], {})
 
     # G-E1 ligand & orthosteric integrity (prefer live RCSB chem_comp_meta when available)
@@ -2957,7 +4323,7 @@ def _enforce_candidate_gates(
     if not ok_ortho:
         return False, reason_ortho
 
-    # G-E4 resolution check (with documented M1-D1 allowlist for corroborated R2 holo)
+    # G-E4 resolution check (with documented allowlist for corroborated R2 holo)
     apo_res = cand.get("apo_resolution_A")
     holo_res = cand.get("holo_resolution_A")
     is_cryo = bool(cand.get("is_cryoem", False))
@@ -2974,7 +4340,7 @@ def _enforce_candidate_gates(
         return False, f"G-E5_SIZE({n_res_actual}>{MAX_ASSEMBLY_RESIDUES})"
     cand["n_residues_apo"] = n_res_actual
 
-    # G-E1B..G-E4B root-cause gates (unified symmetrically with --dry-run-v12; zero split-brain!)
+    # G-E1B..G-E4B root-cause gates (unified symmetrically with --dry-run; zero split-brain!)
     if apo_meta is not None:
         holo_ortho_ov = _check_holo_catalytic_ligand_in_ortho(
             apo_path,
@@ -2988,6 +4354,8 @@ def _enforce_candidate_gates(
         ok_1b, r_1b = check_peer_reviewed_and_non_catalytic(
             apo_meta,
             holo_meta,
+            ortho_meta=ortho_meta,
+            require_ortho_peer_reviewed=ortho_pdb_id is not None,
             allo_keys=list(cand["allosteric_residues"]),
             allo_lig_comp=cand["allosteric_ligand_comp"],
             uniprot_active_site_nums=set(up_info.get("active_site_nums") or ()),
@@ -3018,8 +4386,12 @@ def _enforce_candidate_gates(
             cand["uniprot_id"],
             list(cand["allosteric_residues"]),
             apo_au_cif=apo_au_cif,
+            apo_hetatms=apo_parsed["hetatms"],
+            apo_covale_links=apo_parsed.get("covale_het_links"),
             uniprot_sequence=str(up_info.get("sequence") or ""),
+            uniprot_description=str(up_info.get("protein_description") or ""),
             max_internal_mutations=1,
+            is_rigid_negative=False,
         )
         if not ok_2b:
             return False, r_2b
@@ -3082,7 +4454,7 @@ def _enforce_candidate_gates(
             f"loops={len(ge3['flanking_loops_5A'])},stub={len(ge3['stubbed_sidechains'])})",
         )
 
-    # Bug 3, Bug 4 & G-E5B: Preserve exact per-ligand-instance sites when provided;
+    # Preserve exact per-ligand-instance sites when provided;
     # fall back to spatial clustering only if allosteric_sites is absent.
     existing_sites = cand.get("allosteric_sites")
     if isinstance(existing_sites, list) and existing_sites and all(isinstance(s, list) and s for s in existing_sites):
@@ -3129,7 +4501,7 @@ def build_manifests(
     min_pooled_primary: int = 50,
     min_cryptic_per_split: int = 8,
 ) -> dict[str, TierManifest]:
-    """Run the complete v1.2 8-Gate hourglass manifest builder, weighted MIS deduplication, and SHA-256 lock.
+    """Run the complete 8-Gate hourglass manifest builder, weighted MIS deduplication, and SHA-256 lock.
 
     Holdout Privacy: NEVER prints individual ``tier2_holdout`` or ``tier3_challenge`` target IDs
     to stdout/stderr — reports ONLY aggregate counts, stratum balances, and leakage summaries.
@@ -3172,20 +4544,20 @@ def build_manifests(
             "3.40.50.300",  # P-loop NTPase (KRAS, Myosin)
             "3.30.200.20",  # Protein kinase N-lobe (ABL1)
             "1.10.510.10",  # Protein kinase C-lobe (ABL1)
-            "2.30.30.40",   # SH3 (ABL1)
+            "2.30.30.40",  # SH3 (ABL1)
             "3.30.505.10",  # SH2 (ABL1)
-            "PF00069",      # Pkinase (ABL1)
-            "PF07714",      # PK_Tyr_Ser-Thr (ABL1)
-            "PF00071",      # Ras (KRAS)
-            "PF00063",      # Myosin_head (MYH7)
-            "PF00010",      # HLH (MYC/MAX)
-            "PF00018",      # SH3_1 (ABL1)
-            "PF00017",      # SH2 (ABL1)
+            "PF00069",  # Pkinase (ABL1)
+            "PF07714",  # PK_Tyr_Ser-Thr (ABL1)
+            "PF00071",  # Ras (KRAS)
+            "PF00063",  # Myosin_head (MYH7)
+            "PF00010",  # HLH (MYC/MAX)
+            "PF00018",  # SH3_1 (ABL1)
+            "PF00017",  # SH2 (ABL1)
         }
     )
 
-    # Step 2: Load candidate pool, enforce ALL v1.1 8-Gate checks, inherit UniProt CATH/Pfam
-    print("\n=== Step 2: Hard v1.1 8-Gate Re-Verification & Tier 3 Exclusion ===")
+    # Step 2: Load candidate pool, enforce ALL 8-Gate checks, inherit UniProt CATH/Pfam
+    print("\n=== Step 2: Hard 8-Gate Re-Verification & Tier 3 Exclusion ===")
     pool: list[dict[str, Any]] = json.loads(candidate_pool_path.read_text(encoding="utf-8"))
 
     asd_holos_by_uniprot: dict[str, list[tuple[str, str]]] = {}
@@ -3194,13 +4566,9 @@ def build_manifests(
         for u, pairs in raw_index.items():
             asd_holos_by_uniprot[u] = [(str(p[0]), str(p[1])) for p in pairs]
 
-    # Inherit UniProt-level CATH & Pfam across all candidate UniProts (Bug 7)
+    # Inherit UniProt-level CATH & Pfam across all candidate UniProts
     if inherit_uniprot_caths:
-        u_need = [
-            c["uniprot_id"]
-            for c in pool
-            if not c.get("cath_inherited")
-        ]
+        u_need = [c["uniprot_id"] for c in pool if not c.get("cath_inherited")]
         if u_need:
             inherited = fetch_uniprot_inherited_superfamilies(u_need, max_workers=max_workers)
             for c in pool:
@@ -3210,23 +4578,25 @@ def build_manifests(
                     c["pfam_chain"] = sorted(set(c.get("pfam_chain") or []) | set(inf["pfams"]))
                     c["cath_inherited"] = True
 
-    # Fetch live RCSB + UniProt metadata once for ALL candidates (v1.2 root-cause gates G-E1B..G-E4B!)
+    # Fetch live RCSB + UniProt metadata once for ALL candidates (root-cause gates G-E1B..G-E4B)
     pool_pdbs = sorted(
         {
             str(p).upper()
             for c in pool
-            for p in (c.get("apo_pdb"), c.get("holo_pdb"))
-            if p
+            for p in (c.get("apo_pdb"), c.get("holo_pdb"), c.get("ortho_pdb"))
+            if p and re.fullmatch(r"[0-9][A-Za-z0-9]{3}", str(p).strip())
         }
     )
-    pool_uniprots = sorted({str(c["uniprot_id"]) for c in pool if c.get("uniprot_id") and "/" not in str(c["uniprot_id"])})
+    pool_uniprots = sorted(
+        {str(c["uniprot_id"]) for c in pool if c.get("uniprot_id") and "/" not in str(c["uniprot_id"])}
+    )
     pool_rcsb_meta = fetch_rcsb_entry_metadata(pool_pdbs)
     pool_up_annots = fetch_uniprot_domain_annotations(pool_uniprots)
 
     prepared: list[dict[str, Any]] = []
     gate_rejects: dict[str, int] = {}
     for cand in pool:
-        # Check Tier 3 CATH/Pfam superfamily exclusion first (Bug 7)
+        # Check Tier 3 CATH/Pfam superfamily exclusion first
         c_sfs = set(cand.get("cath_chain") or []) | set(cand.get("pfam_chain") or [])
         if c_sfs & t3_superfamilies:
             gate_rejects["G-E7_TIER3_SUPERFAMILY"] = gate_rejects.get("G-E7_TIER3_SUPERFAMILY", 0) + 1
@@ -3288,9 +4658,11 @@ def build_manifests(
                 t3_clean.append(x)
             else:
                 n_t3_seqtm_leaks += 1
-    print(f"Tier-3-clean pristine candidates: {len(t3_clean)} / {len(prepared)} (seq/TM Tier3 excludes={n_t3_seqtm_leaks})")
+    print(
+        f"Tier-3-clean pristine candidates: {len(t3_clean)} / {len(prepared)} (seq/TM Tier3 excludes={n_t3_seqtm_leaks})"
+    )
 
-    # Step 3: Gate 6 exact pairwise superfamily + seq/TM conflict graph -> Weighted MIS (Bug 7)
+    # Step 3: Gate 6 exact pairwise superfamily + seq/TM conflict graph -> Weighted MIS
     n = len(t3_clean)
     G = nx.Graph()
     for i in range(n):
@@ -3317,10 +4689,7 @@ def build_manifests(
             for i, j in elist:
                 G.add_edge(i, j)
 
-    is_hetero = [
-        "hetero" in str(x.get("oligomeric_state") or "").lower()
-        for x in t3_clean
-    ]
+    is_hetero = ["hetero" in str(x.get("oligomeric_state") or "").lower() for x in t3_clean]
     pairs_full = [
         (i, j, t3_clean[i]["coords_apo"], t3_clean[i]["seq_apo"], t3_clean[j]["coords_apo"], t3_clean[j]["seq_apo"])
         for i in range(n)
@@ -3362,7 +4731,7 @@ def build_manifests(
         best["homolog_cluster"] = sf_label
         selected.append(best)
 
-    # Check M1-D1 escalation trigger BEFORE writing locked manifests
+    # Check yield escalation trigger BEFORE writing locked manifests
     n_pooled = len(selected)
     n_cry_pooled = sum(1 for x in selected if x["stratum"] == "cryptic")
     if n_pooled < min_pooled_primary or (n_cry_pooled // 2) < min_cryptic_per_split:
@@ -3490,7 +4859,7 @@ def build_manifests(
             allow_download=allow_download,
         )
         rep_chains = list(rec.get("rep_chains") or [rec["rep_chain"]])
-        # Enforce v1.2 root-cause gates G-E1B..G-E4B symmetrically on every rigid negative!
+        # Enforce root-cause gates G-E1B..G-E4B symmetrically on every rigid negative!
         n_meta = neg_rcsb_meta.get(str(rec["rep_pdb"]).upper())
         n_up = neg_up_annots.get(rec["uniprot_id"], {})
         n_parsed = parse_cif_full(cif_path, chains=rep_chains)
@@ -3507,8 +4876,13 @@ def build_manifests(
             rec["uniprot_id"],
             [],
             apo_au_cif=n_au_cif,
+            apo_hetatms=n_parsed["hetatms"],
+            apo_covale_links=n_parsed.get("covale_het_links"),
             uniprot_sequence=str(n_up.get("sequence") or ""),
+            uniprot_description=str(n_up.get("protein_description") or ""),
             max_internal_mutations=0,
+            is_rigid_negative=True,
+            distinct_publication_count=rec.get("n_distinct_publications"),
         )
         n_obs = [p[1] for k in n_atoms if (p := _parse_res_key(k)) is not None]
         ok_3b, r_3b = check_soluble_domain_tm_zero(
@@ -3524,7 +4898,9 @@ def build_manifests(
             uniprot_n_pdbs=n_up.get("n_pdb_entries"),
             uniprot_subunit_text=str(n_up.get("subunit_text") or ""),
         )
-        failed_neg = [r.split("(", 1)[0] for ok, r in ((ok_1b, r_1b), (ok_2b, r_2b), (ok_3b, r_3b), (ok_4b, r_4b)) if not ok]
+        failed_neg = [
+            r.split("(", 1)[0] for ok, r in ((ok_1b, r_1b), (ok_2b, r_2b), (ok_3b, r_3b), (ok_4b, r_4b)) if not ok
+        ]
         if failed_neg:
             for fc in failed_neg:
                 neg_gate_rejects[fc] = neg_gate_rejects.get(fc, 0) + 1
@@ -3541,8 +4917,7 @@ def build_manifests(
         neg_tasks_full = [
             (idx, cf, sf, primary_feats)
             for idx, rec, _, _, cf, sf, _, _ in neg_prepped
-            if neg_leaks_ch0.get(idx) is None
-            and "hetero" in str(rec.get("oligomeric_state", "")).lower()
+            if neg_leaks_ch0.get(idx) is None and "hetero" in str(rec.get("oligomeric_state", "")).lower()
         ]
         neg_leaks_full = dict(ex.map(_check_reference_worker, neg_tasks_full)) if neg_tasks_full else {}
 
@@ -3623,6 +4998,26 @@ def build_manifests(
         "tier3_challenge": tier3_manifest,
         "aux_rigid_negatives": aux_manifest,
     }
+
+    # Step 5: Exact Cross-Tier Leakage Audit & SHA-256 Lock (Holdout-Private Logging!)
+    print("\n=== Step 5: Exact Cross-Tier Leakage Audit (0 Violations) & SHA-256 Lock ===")
+    audit = parallel_audit_cross_tier_leakage(
+        manifests, max_seq_id=0.30, max_tm_score=0.50, base_dir=REPO_ROOT, max_workers=max_workers
+    )
+    audit["max_seq_id_pair"] = _redact_holdout_pair(audit.get("max_seq_id_pair"))
+    audit["max_tm_score_pair"] = _redact_holdout_pair(audit.get("max_tm_score_pair"))
+    audit["violations"] = [_redact_holdout_pair(v) for v in audit.get("violations", [])]
+    if myosin_rcsb:
+        audit["rcsb_tier3_myosin_verification"] = myosin_rcsb
+
+    print(
+        f"Leakage audit: pairs={audit['n_pairs_checked']}, violations={audit['n_violations']}, "
+        f"max_seq_id={audit['max_seq_id']}, max_tm_score={audit['max_tm_score']}, passed={audit['passed']}"
+    )
+    if audit["n_violations"] != 0:
+        raise RuntimeError(f"Cross-tier leakage detected: n_violations={audit['n_violations']}")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
     manifest_paths: dict[str, Path] = {}
     for tname, m in manifests.items():
         mp = output_dir / f"{tname}.json"
@@ -3632,25 +5027,12 @@ def build_manifests(
             mp.write_text(m.model_dump_json(indent=2) + "\n", encoding="utf-8")
         manifest_paths[tname] = mp
 
-    # Step 5: Exact Cross-Tier Leakage Audit & SHA-256 Lock (Holdout-Private Logging!)
-    print("\n=== Step 5: Exact Cross-Tier Leakage Audit (0 Violations) & SHA-256 Lock ===")
-    audit = parallel_audit_cross_tier_leakage(
-        manifests, max_seq_id=0.30, max_tm_score=0.50, base_dir=REPO_ROOT, max_workers=max_workers
-    )
-    audit["max_seq_id_pair"] = _redact_holdout_pair(audit.get("max_seq_id_pair"))
-    audit["max_tm_score_pair"] = _redact_holdout_pair(audit.get("max_tm_score_pair"))
-    if myosin_rcsb:
-        audit["rcsb_tier3_myosin_verification"] = myosin_rcsb
-    (output_dir / "leakage_audit.json").write_text(json.dumps(audit, indent=2) + "\n", encoding="utf-8")
+    audit_out = _stamp_leakage_audit_provenance(audit, generated_utc=now_utc)
+    (output_dir / "leakage_audit.json").write_text(json.dumps(audit_out, indent=2) + "\n", encoding="utf-8")
 
-    hashes = {rel_str(mp): compute_sha256(mp) for mp in manifest_paths.values()}
+    lock_base = REPO_ROOT if output_dir.resolve().is_relative_to(REPO_ROOT.resolve()) else output_dir
+    hashes = {rel_str(mp, base_dir=lock_base): compute_sha256(mp) for mp in manifest_paths.values()}
     (output_dir / "manifest_hashes.json").write_text(json.dumps(hashes, indent=2) + "\n", encoding="utf-8")
-
-    print(
-        f"Leakage audit: pairs={audit['n_pairs_checked']}, violations={audit['n_violations']}, "
-        f"max_seq_id={audit['max_seq_id']}, max_tm_score={audit['max_tm_score']}, passed={audit['passed']}"
-    )
-    assert audit["n_violations"] == 0, f"Cross-tier leakage detected: n_violations={audit['n_violations']}"
     print(f"\n=== v{MANIFEST_VERSION} MANIFESTS BUILT AND SHA-256 LOCKED SUCCESSFULLY! ===")
     for tname, m in manifests.items():
         n_c = sum(1 for e in m.entries if e.stratum == "cryptic")
@@ -3668,7 +5050,7 @@ def build_manifests(
     return manifests
 
 
-def _audit_single_manifest_entry_v12(
+def _audit_manifest_entry(
     entry: BenchmarkEntry,
     rcsb_meta: dict[str, dict[str, Any]],
     up_annots: dict[str, dict[str, Any]],
@@ -3676,11 +5058,14 @@ def _audit_single_manifest_entry_v12(
     struct_dir: Path = STRUCT_DIR,
     search_dirs: tuple[Path, ...] = (),
     is_rigid_negative: bool = False,
+    is_kinase_aux: bool = False,
 ) -> list[str]:
-    """Run ALL unified v1.2 gates (G-E1B..G-E4B + G-E1_DIST + G-E2) on a single manifest entry."""
+    """Run all unified manifest gates (G-E1B..G-E4B, site invariants, G-E1_DIST, G-E2) on an entry."""
     failures: list[str] = []
     apo_meta = rcsb_meta.get(entry.apo_pdb.upper())
     holo_meta = rcsb_meta.get(entry.holo_pdb.upper()) if entry.holo_pdb else None
+    ortho_pdb = None if is_rigid_negative else extract_ortho_pdb_from_notes(entry.notes)
+    ortho_meta = rcsb_meta.get(ortho_pdb) if ortho_pdb else None
     up_info = up_annots.get(entry.uniprot_id, {})
 
     # Load apo coordinates + companion AU CIF (for _entity_poly.pdbx_mutation & G-E2)
@@ -3709,7 +5094,10 @@ def _audit_single_manifest_entry_v12(
         else:
             apo_au_cif = apo_path
 
-    # G-E1B: Peer-reviewed citation + live chem_comp_meta purity + non-catalytic allosteric modulator
+    # Manifest field & site invariants (non-overlapping sites & unique residue keys)
+    failures.extend(check_entry_site_invariants(entry, is_rigid_negative=is_rigid_negative))
+
+    # G-E1B: Peer-reviewed citation (apo, holo, AND ortho_pdb!) + live chem_comp_meta purity + non-catalytic modulator
     holo_ortho_ov = False
     if not is_rigid_negative:
         holo_ortho_ov = _check_holo_catalytic_ligand_in_ortho(
@@ -3724,6 +5112,8 @@ def _audit_single_manifest_entry_v12(
     ok_1b, r_1b = check_peer_reviewed_and_non_catalytic(
         apo_meta,
         holo_meta,
+        ortho_meta=ortho_meta,
+        require_ortho_peer_reviewed=ortho_pdb is not None,
         allo_keys=entry.allosteric_residues if not is_rigid_negative else None,
         allo_lig_comp=entry.allosteric_ligand_comp if not is_rigid_negative else None,
         uniprot_active_site_nums=set(up_info.get("active_site_nums") or ()),
@@ -3733,7 +5123,7 @@ def _audit_single_manifest_entry_v12(
     if not ok_1b:
         failures.append(r_1b.split("(", 1)[0])
 
-    # G-E2B: WT / non-allosteric-mutant apo (incl. canonical UniProt seq diff & apo inhibitor ban)
+    # G-E2B: WT / non-allosteric-mutant apo (incl. canonical UniProt seq diff, covalent oligosaccharide & toxin ban)
     ok_2b, r_2b = check_wt_apo_and_ligand_free_chains(
         apo_meta,
         apo_atoms,
@@ -3741,8 +5131,12 @@ def _audit_single_manifest_entry_v12(
         entry.uniprot_id,
         list(entry.allosteric_residues),
         apo_au_cif=apo_au_cif,
+        apo_hetatms=apo_parsed["hetatms"] if apo_parsed else None,
+        apo_covale_links=apo_parsed.get("covale_het_links") if apo_parsed else None,
         uniprot_sequence=str(up_info.get("sequence") or ""),
-        max_internal_mutations=0 if is_rigid_negative else 1,
+        uniprot_description=str(up_info.get("protein_description") or ""),
+        max_internal_mutations=0 if is_rigid_negative else (2 if is_kinase_aux else 1),
+        is_rigid_negative=is_rigid_negative,
     )
     if not ok_2b:
         failures.append(r_2b.split("(", 1)[0])
@@ -3760,17 +5154,18 @@ def _audit_single_manifest_entry_v12(
         failures.append(r_3b.split("(", 1)[0])
 
     # G-E4B: Apo/holo biological assembly stoichiometry parity & strict Asm1 rigid negatives
-    ok_4b, r_4b = check_stoichiometry_parity_and_asm1(
-        apo_meta,
-        list(entry.apo_chains),
-        holo_meta=holo_meta,
-        holo_chains=list(entry.holo_chains) if not is_rigid_negative else None,
-        is_rigid_negative=is_rigid_negative,
-        uniprot_n_pdbs=up_info.get("n_pdb_entries") if is_rigid_negative else None,
-        uniprot_subunit_text=str(up_info.get("subunit_text") or "") if is_rigid_negative else None,
-    )
-    if not ok_4b:
-        failures.append(r_4b.split("(", 1)[0])
+    if not is_kinase_aux:
+        ok_4b, r_4b = check_stoichiometry_parity_and_asm1(
+            apo_meta,
+            list(entry.apo_chains),
+            holo_meta=holo_meta,
+            holo_chains=list(entry.holo_chains) if not is_rigid_negative else None,
+            is_rigid_negative=is_rigid_negative,
+            uniprot_n_pdbs=up_info.get("n_pdb_entries") if is_rigid_negative else None,
+            uniprot_subunit_text=str(up_info.get("subunit_text") or "") if is_rigid_negative else None,
+        )
+        if not ok_4b:
+            failures.append(r_4b.split("(", 1)[0])
 
     # Symmetric G-E1_DIST (zero waivers!), minimum pocket size (>=5), and G-E2 apo pocket cleanliness
     if not is_rigid_negative and apo_parsed is not None:
@@ -3778,7 +5173,21 @@ def _audit_single_manifest_entry_v12(
             failures.append("G-E1_MIN_ALLO_RES")
         if len(entry.orthosteric_residues) < 5:
             failures.append("G-E1_MIN_ORTHO_RES")
-        if set(entry.orthosteric_residues) & set(entry.allosteric_residues):
+        if is_kinase_aux:
+            distal_keys = list(entry.allosteric_residues_distal or entry.allosteric_residues)
+            ov_full = set(entry.orthosteric_residues) & set(entry.allosteric_residues)
+            if len(distal_keys) < 6 or (set(entry.orthosteric_residues) & set(distal_keys)) or len(ov_full) > 4:
+                failures.append("G-E1_ORTHO_ALLO_OVERLAP")
+            else:
+                _, cent_d = compute_3d_separation(
+                    apo_atoms,
+                    list(entry.orthosteric_residues),
+                    distal_keys,
+                    allo_sites=[distal_keys],
+                )
+                if cent_d < 10.0:
+                    failures.append("G-E1_DIST")
+        elif set(entry.orthosteric_residues) & set(entry.allosteric_residues):
             failures.append("G-E1_ORTHO_ALLO_OVERLAP")
         else:
             min_h, cent_d = compute_3d_separation(
@@ -3803,19 +5212,19 @@ def _audit_single_manifest_entry_v12(
     return failures
 
 
-def run_dry_run_v12(
+def run_dry_run(
     *,
     bench_dir: Path = BENCH_DIR,
     struct_dir: Path = STRUCT_DIR,
     cif_search_dirs: tuple[Path, ...] = (),
-    v12_plan_path: Path | None = None,
+    plan_path: Path | None = None,
     max_workers: int = 8,
 ) -> dict[str, Any]:
-    """Run symmetric blind v1.2 root-cause gate audit (G-E1B..G-E5B) WITHOUT modifying locked manifests.
+    """Run symmetric blind root-cause gate audit (G-E1B..G-E5B + site invariants) WITHOUT modifying manifests.
 
     STRICT HOLDOUT PRIVACY: NEVER prints or returns any individual target IDs, PDB IDs,
     or UniProt accessions from ``tier2_holdout.json`` or ``tier3_challenge.json`` — reports
-    ONLY aggregate counts, gate-pruning counts, fractions, medians, and cross-tier leakage status.
+    ONLY aggregate counts, gate-pruning counts, fractions, medians, and cross-tier/within-tier leakage status.
     """
     m_t1 = load_manifest(bench_dir / "tier1_dev.json")
     m_t2 = load_manifest(bench_dir / "tier2_holdout.json")
@@ -3827,33 +5236,31 @@ def run_dry_run_v12(
             p.upper()
             for m in (m_t1, m_t2, m_aux)
             for e in m.entries
-            for p in (e.apo_pdb, e.holo_pdb)
+            for p in (e.apo_pdb, e.holo_pdb, extract_ortho_pdb_from_notes(e.notes))
             if p
         }
     )
     all_uniprots = sorted(
-        {
-            e.uniprot_id
-            for m in (m_t1, m_t2, m_aux)
-            for e in m.entries
-            if e.uniprot_id and "/" not in e.uniprot_id
-        }
+        {e.uniprot_id for m in (m_t1, m_t2, m_aux) for e in m.entries if e.uniprot_id and "/" not in e.uniprot_id}
     )
     rcsb_meta = fetch_rcsb_entry_metadata(all_pdbs)
     up_annots = fetch_uniprot_domain_annotations(all_uniprots)
 
-    def _summarize_tier(manifest: TierManifest, *, blind: bool, is_rigid: bool = False) -> dict[str, Any]:
+    def _summarize_tier(
+        manifest: TierManifest, *, blind: bool, is_rigid: bool = False, is_kinase: bool = False
+    ) -> dict[str, Any]:
         retained: list[BenchmarkEntry] = []
         pruned_by_gate: dict[str, int] = {}
         public_failures: dict[str, list[str]] = {}
         for entry in manifest.entries:
-            fails = _audit_single_manifest_entry_v12(
+            fails = _audit_manifest_entry(
                 entry,
                 rcsb_meta,
                 up_annots,
                 struct_dir=struct_dir,
                 search_dirs=cif_search_dirs,
                 is_rigid_negative=is_rigid,
+                is_kinase_aux=is_kinase,
             )
             if not fails:
                 retained.append(entry)
@@ -3889,17 +5296,25 @@ def run_dry_run_v12(
     t1_sum = _summarize_tier(m_t1, blind=False, is_rigid=False)
     t2_sum = _summarize_tier(m_t2, blind=True, is_rigid=False)
     aux_sum = _summarize_tier(m_aux, blind=False, is_rigid=True)
+    within = audit_within_tier_redundancy(
+        {"tier1_dev": m_t1, "tier2_holdout": m_t2, "aux_rigid_negatives": m_aux},
+        base_dir=REPO_ROOT,
+        max_workers=max_workers,
+    )
+    ok_res_match, res_diag = check_rigid_panel_resolution_matching(m_t1.entries, m_aux.entries)
 
     summary: dict[str, Any] = {
-        "mode": "dry_run_v12_baseline_audit",
+        "mode": "dry_run_baseline_audit",
         "manifests_modified": False,
         "tier1_dev": t1_sum,
         "tier2_holdout_aggregate_only": t2_sum,
         "aux_rigid_negatives": aux_sum,
+        "within_tier_redundancy": within,
+        "rigid_resolution_matching": res_diag,
         "tier3_challenge_n": m_t3.n_entries,
     }
 
-    print("=== --dry-run-v12 SYMMETRIC BLIND ROOT-CAUSE GATE AUDIT (G-E1B..G-E5B) ===")
+    print("=== --dry-run SYMMETRIC BLIND ROOT-CAUSE GATE AUDIT (G-E1B..G-E5B) ===")
     print("LOCKED MANIFESTS UNMODIFIED (read-only dry run).")
     print(
         f"  tier1_dev        : retained={t1_sum['retained_count']}/{t1_sum['initial_n']} "
@@ -3918,27 +5333,40 @@ def run_dry_run_v12(
     print(
         f"  aux_rigid_neg    : retained={aux_sum['retained_count']}/{aux_sum['initial_n']} "
         f"(pruned={aux_sum['pruned_count']}, oligo={aux_sum['retained_oligomeric_pct']}%, "
-        f"med_aa={aux_sum['retained_median_aa']}, G-E5B={aux_sum['g_e5b_passed']})"
+        f"med_aa={aux_sum['retained_median_aa']}, G-E5B={aux_sum['g_e5b_passed']}, "
+        f"res_match={ok_res_match} [p={res_diag.get('mwu_p')}, AUC={res_diag.get('auroc_primary_gt_rigid')}])"
     )
     print(f"    gate_counts    : {aux_sum['pruned_by_gate_counts']}")
     for tid, fcs in sorted(aux_sum.get("failed_entries", {}).items()):
         print(f"    FAIL {tid:22s}: {fcs}")
+    print(f"  within-tier audit: passed={within['passed']} (n_violations={within['n_violations']})")
+    for tn, td in within["per_tier"].items():
+        print(
+            f"    {tn:20s}: entries={td['n_entries']}, unique_clusters={td['n_unique_clusters']}, "
+            f"viols={td['n_violations']} (clusters={len(td['cluster_collisions'])}, seq_tm={len(td['seq_tm_violations'])})"
+        )
 
-    if v12_plan_path is not None and v12_plan_path.exists():
-        plan = json.loads(v12_plan_path.read_text(encoding="utf-8"))
-        # Optional simulated v1.2 plan verification (strictly in memory, zero holdout ID printing!)
-        sim_manifests = {
+    if plan_path is not None and plan_path.exists():
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        sim_manifests: dict[str, TierManifest] = {
             "tier1_dev": TierManifest.model_validate(plan["tier1_dev"]),
             "tier2_holdout": TierManifest.model_validate(plan["tier2_holdout"]),
             "tier3_challenge": m_t3,
             "aux_rigid_negatives": TierManifest.model_validate(plan["aux_rigid_negatives"]),
         }
+        if "aux_kinase_allostery" in plan:
+            sim_manifests["aux_kinase_allostery"] = TierManifest.model_validate(plan["aux_kinase_allostery"])
+        sim_keys = [
+            k
+            for k in ("tier1_dev", "tier2_holdout", "aux_rigid_negatives", "aux_kinase_allostery")
+            if k in sim_manifests
+        ]
         sim_pdbs = sorted(
             {
                 p.upper()
-                for k in ("tier1_dev", "tier2_holdout", "aux_rigid_negatives")
+                for k in sim_keys
                 for e in sim_manifests[k].entries
-                for p in (e.apo_pdb, e.holo_pdb)
+                for p in (e.apo_pdb, e.holo_pdb, extract_ortho_pdb_from_notes(e.notes))
                 if p and p.upper() not in rcsb_meta
             }
         )
@@ -3947,7 +5375,7 @@ def run_dry_run_v12(
         sim_u = sorted(
             {
                 e.uniprot_id
-                for k in ("tier1_dev", "tier2_holdout", "aux_rigid_negatives")
+                for k in sim_keys
                 for e in sim_manifests[k].entries
                 if e.uniprot_id and "/" not in e.uniprot_id and e.uniprot_id not in up_annots
             }
@@ -3957,17 +5385,26 @@ def run_dry_run_v12(
         sim_t1 = _summarize_tier(sim_manifests["tier1_dev"], blind=False, is_rigid=False)
         sim_t2 = _summarize_tier(sim_manifests["tier2_holdout"], blind=True, is_rigid=False)
         sim_aux = _summarize_tier(sim_manifests["aux_rigid_negatives"], blind=False, is_rigid=True)
+        core_four = {
+            k: sim_manifests[k] for k in ("tier1_dev", "tier2_holdout", "tier3_challenge", "aux_rigid_negatives")
+        }
         audit = parallel_audit_cross_tier_leakage(
-            sim_manifests,
+            core_four,
             max_seq_id=0.30,
             max_tm_score=0.50,
             base_dir=REPO_ROOT,
             max_workers=max_workers,
         )
-        summary["v12_simulated_plan"] = {
+        sim_within = audit_within_tier_redundancy(core_four, base_dir=REPO_ROOT, max_workers=max_workers)
+        sim_ok_res, sim_res_diag = check_rigid_panel_resolution_matching(
+            sim_manifests["tier1_dev"].entries, sim_manifests["aux_rigid_negatives"].entries
+        )
+        summary["simulated_plan"] = {
             "tier1_dev": sim_t1,
             "tier2_holdout_aggregate_only": sim_t2,
             "aux_rigid_negatives": sim_aux,
+            "within_tier_redundancy": sim_within,
+            "rigid_resolution_matching": sim_res_diag,
             "cross_tier_leakage": {
                 "n_pairs_checked": audit["n_pairs_checked"],
                 "n_violations": audit["n_violations"],
@@ -3976,9 +5413,9 @@ def run_dry_run_v12(
                 "passed": audit["passed"],
             },
         }
-        print("\n=== --dry-run-v12 SIMULATED v1.2 PLAN VERIFICATION ===")
+        print("\n=== --dry-run SIMULATED PLAN VERIFICATION ===")
         print(
-            f"  v1.2 tier1_dev     : pass={sim_t1['retained_count']}/{sim_t1['initial_n']} "
+            f"  v{MANIFEST_VERSION} tier1_dev     : pass={sim_t1['retained_count']}/{sim_t1['initial_n']} "
             f"(cry={sim_t1['retained_cryptic_count']} [{sim_t1['retained_cryptic_pct']}%], "
             f"oligo={sim_t1['retained_oligomeric_count']} [{sim_t1['retained_oligomeric_pct']}%], "
             f"med_aa={sim_t1['retained_median_aa']})"
@@ -3986,7 +5423,7 @@ def run_dry_run_v12(
         for tid, fcs in sorted(sim_t1.get("failed_entries", {}).items()):
             print(f"    SIM_FAIL {tid:18s}: {fcs}")
         print(
-            f"  v1.2 tier2_holdout : pass={sim_t2['retained_count']}/{sim_t2['initial_n']} "
+            f"  v{MANIFEST_VERSION} tier2_holdout : pass={sim_t2['retained_count']}/{sim_t2['initial_n']} "
             f"(cry={sim_t2['retained_cryptic_count']} [{sim_t2['retained_cryptic_pct']}%], "
             f"oligo={sim_t2['retained_oligomeric_count']} [{sim_t2['retained_oligomeric_pct']}%], "
             f"med_aa={sim_t2['retained_median_aa']}) [AGGREGATE ONLY]"
@@ -3994,15 +5431,18 @@ def run_dry_run_v12(
         if sim_t2.get("pruned_by_gate_counts"):
             print(f"    sim_t2_gate_counts : {sim_t2['pruned_by_gate_counts']}")
         print(
-            f"  v1.2 aux_rigid_neg : pass={sim_aux['retained_count']}/{sim_aux['initial_n']} "
+            f"  v{MANIFEST_VERSION} aux_rigid_neg : pass={sim_aux['retained_count']}/{sim_aux['initial_n']} "
             f"(oligo={sim_aux['retained_oligomeric_count']} [{sim_aux['retained_oligomeric_pct']}%], "
-            f"med_aa={sim_aux['retained_median_aa']}, G-E5B={sim_aux['g_e5b_passed']})"
+            f"med_aa={sim_aux['retained_median_aa']}, G-E5B={sim_aux['g_e5b_passed']}, res_match={sim_ok_res})"
         )
         for tid, fcs in sorted(sim_aux.get("failed_entries", {}).items()):
             print(f"    SIM_FAIL {tid:22s}: {fcs}")
         print(
-            f"  v1.2 cross-tier    : pairs={audit['n_pairs_checked']}, violations={audit['n_violations']}, "
+            f"  v{MANIFEST_VERSION} cross-tier    : pairs={audit['n_pairs_checked']}, violations={audit['n_violations']}, "
             f"max_seq_id={audit['max_seq_id']}, max_tm_score={audit['max_tm_score']}, passed={audit['passed']}"
+        )
+        print(
+            f"  v{MANIFEST_VERSION} within-tier   : passed={sim_within['passed']}, violations={sim_within['n_violations']}"
         )
     return summary
 
@@ -4043,31 +5483,40 @@ def _stage_cif_to_struct_dir(
 
 
 def _redact_holdout_pair(pair: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Redact tier2_holdout target IDs from leakage_audit.json summary pairs for holdout sanctity."""
+    """Redact tier2_holdout and tier3_challenge target IDs from leakage_audit.json summary pairs."""
     if not pair:
         return pair
     out = dict(pair)
-    if out.get("tier_a") == "tier2_holdout":
-        out["target_a"] = "REDACTED_TIER2_HOLDOUT"
-    if out.get("tier_b") == "tier2_holdout":
-        out["target_b"] = "REDACTED_TIER2_HOLDOUT"
+    redaction_by_tier = {
+        "tier2_holdout": "REDACTED_TIER2_HOLDOUT",
+        "tier3_challenge": "REDACTED_TIER3_CHALLENGE",
+    }
+    if out.get("tier_a") in redaction_by_tier:
+        out["target_a"] = redaction_by_tier[out["tier_a"]]
+    if out.get("tier_b") in redaction_by_tier:
+        out["target_b"] = redaction_by_tier[out["tier_b"]]
     return out
 
 
-def lock_v12_plan(
+def lock_plan(
     *,
-    v12_plan_path: Path,
+    plan_path: Path,
     output_dir: Path = BENCH_DIR,
     struct_dir: Path = STRUCT_DIR,
     cif_search_dirs: tuple[Path, ...] = (),
     max_workers: int = 8,
+    require_kinase_panel: bool = True,
+    preserve_tier2_verbatim: bool = False,
 ) -> dict[str, TierManifest]:
-    """Verify, stage repo-relative mmCIFs, cross-tier audit, and SHA-256 lock v1.2 manifests.
+    """Verify, stage repo-relative mmCIFs, audit cross-tier + within-tier + resolution matching, and SHA-256 lock manifests.
 
-    Preserves ``tier3_challenge.json`` byte-for-byte verbatim and prints strictly aggregate-only
-    statistics for ``tier2_holdout`` (zero holdout IDs, PDBs, or UniProt accessions).
+    Locks all 5 manifests (``tier1_dev``, ``tier2_holdout``, ``tier3_challenge``, ``aux_rigid_negatives``,
+    ``aux_kinase_allostery``), preserves ``tier3_challenge.json`` byte-for-byte verbatim, and prints
+    strictly aggregate-only statistics for ``tier2_holdout`` (zero holdout IDs, PDBs, or UniProt accessions).
     """
-    plan = json.loads(v12_plan_path.read_text(encoding="utf-8"))
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    t2_path = BENCH_DIR / "tier2_holdout.json"
+    existing_t2_raw = t2_path.read_text(encoding="utf-8") if preserve_tier2_verbatim and t2_path.exists() else None
     t3_path = BENCH_DIR / "tier3_challenge.json"
     existing_t3_raw = t3_path.read_text(encoding="utf-8")
     m_t3 = load_manifest(t3_path)
@@ -4075,12 +5524,18 @@ def lock_v12_plan(
     search_dirs = (struct_dir, *cif_search_dirs, TIER3_EXISTING_DIR)
     now_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    tier_order: list[str] = ["tier1_dev", "tier2_holdout", "aux_rigid_negatives"]
+    if "aux_kinase_allostery" in plan:
+        tier_order.append("aux_kinase_allostery")
+    elif require_kinase_panel:
+        raise ValueError(f"v{MANIFEST_VERSION} plan JSON is missing required 'aux_kinase_allostery' manifest.")
+
     manifests: dict[str, TierManifest] = {}
-    for tname in ("tier1_dev", "tier2_holdout", "aux_rigid_negatives"):
+    for tname in tier_order:
         raw_m = TierManifest.model_validate(plan[tname])
         norm_entries: list[BenchmarkEntry] = []
         for e in raw_m.entries:
-            d = e.model_dump()
+            d = deduplicate_entry_residue_lists(e.model_dump())
             d["apo_cif_path"] = _stage_cif_to_struct_dir(e.apo_cif_path, e.apo_pdb, struct_dir, search_dirs)
             if e.holo_cif_path and e.holo_pdb:
                 d["holo_cif_path"] = _stage_cif_to_struct_dir(e.holo_cif_path, e.holo_pdb, struct_dir, search_dirs)
@@ -4094,40 +5549,37 @@ def lock_v12_plan(
         )
     manifests["tier3_challenge"] = m_t3
 
-    # Re-verify ALL tightened v1.2 gates (G-E1B..G-E5B + G-E1_DIST + G-E2) against staged repo-relative paths!
+    # Re-verify ALL tightened manifest gates (G-E1B..G-E5B, site invariants, G-E1_DIST, G-E2) against staged paths!
     all_pdbs = sorted(
         {
             p.upper()
-            for k in ("tier1_dev", "tier2_holdout", "aux_rigid_negatives")
+            for k in tier_order
             for e in manifests[k].entries
-            for p in (e.apo_pdb, e.holo_pdb)
+            for p in (e.apo_pdb, e.holo_pdb, extract_ortho_pdb_from_notes(e.notes))
             if p
         }
     )
     all_uniprots = sorted(
-        {
-            e.uniprot_id
-            for k in ("tier1_dev", "tier2_holdout", "aux_rigid_negatives")
-            for e in manifests[k].entries
-            if e.uniprot_id and "/" not in e.uniprot_id
-        }
+        {e.uniprot_id for k in tier_order for e in manifests[k].entries if e.uniprot_id and "/" not in e.uniprot_id}
     )
     rcsb_meta = fetch_rcsb_entry_metadata(all_pdbs)
     up_annots = fetch_uniprot_domain_annotations(all_uniprots)
 
-    for tname in ("tier1_dev", "tier2_holdout", "aux_rigid_negatives"):
+    for tname in tier_order:
         is_rigid = tname == "aux_rigid_negatives"
+        is_kinase = tname == "aux_kinase_allostery"
         blind = tname == "tier2_holdout"
         n_fail = 0
         fail_codes_agg: dict[str, int] = {}
         for e in manifests[tname].entries:
-            fails = _audit_single_manifest_entry_v12(
+            fails = _audit_manifest_entry(
                 e,
                 rcsb_meta,
                 up_annots,
                 struct_dir=struct_dir,
                 search_dirs=search_dirs,
                 is_rigid_negative=is_rigid,
+                is_kinase_aux=is_kinase,
             )
             if fails:
                 n_fail += 1
@@ -4137,37 +5589,114 @@ def lock_v12_plan(
                     print(f"LOCK_ABORT {tname} {e.target_id}: {fails}", file=sys.stderr)
         if n_fail > 0:
             raise AssertionError(
-                f"Refusing to lock {tname}: {n_fail} entries failed unified v1.2 gates ({fail_codes_agg})"
+                f"Refusing to lock {tname}: {n_fail} entries failed unified v{MANIFEST_VERSION} gates ({fail_codes_agg})"
             )
         if is_rigid:
             ok_5b, diag_5b = check_rigid_panel_size_matching(manifests[tname].entries)
             if not ok_5b:
-                raise AssertionError(f"Refusing to lock aux_rigid_negatives: G-E5B failed ({diag_5b})")
+                raise AssertionError(f"Refusing to lock aux_rigid_negatives: G-E5B size failed ({diag_5b})")
+            ok_res, diag_res = check_rigid_panel_resolution_matching(
+                manifests["tier1_dev"].entries, manifests[tname].entries
+            )
+            if not ok_res:
+                raise AssertionError(
+                    f"Refusing to lock aux_rigid_negatives: resolution confounder gate failed ({diag_res})"
+                )
 
-    # Exact 4-tier pairwise cross-tier leakage audit (0 violations required!)
+    # Exact 4-tier primary+rigid+challenge cross-tier leakage audit (0 violations required!)
+    core_four = {k: manifests[k] for k in ("tier1_dev", "tier2_holdout", "tier3_challenge", "aux_rigid_negatives")}
     audit = parallel_audit_cross_tier_leakage(
-        manifests, max_seq_id=0.30, max_tm_score=0.50, base_dir=REPO_ROOT, max_workers=max_workers
+        core_four, max_seq_id=0.30, max_tm_score=0.50, base_dir=REPO_ROOT, max_workers=max_workers
     )
     if audit["n_violations"] != 0 or not audit["passed"]:
         raise AssertionError(
-            f"Refusing to lock v1.2: cross-tier leakage audit failed (n_violations={audit['n_violations']})"
+            f"Refusing to lock v{MANIFEST_VERSION}: cross-tier leakage audit failed (n_violations={audit['n_violations']})"
         )
     audit["max_seq_id_pair"] = _redact_holdout_pair(audit.get("max_seq_id_pair"))
     audit["max_tm_score_pair"] = _redact_holdout_pair(audit.get("max_tm_score_pair"))
 
+    # Within-tier CATH/Pfam cluster, UniProt, seq_id & TM uniqueness audit (0 violations!)
+    within = audit_within_tier_redundancy(
+        core_four,
+        check_tiers=("tier1_dev", "tier2_holdout", "aux_rigid_negatives"),
+        max_seq_id=0.30,
+        max_tm_score=0.50,
+        base_dir=REPO_ROOT,
+        max_workers=max_workers,
+    )
+    if within["n_violations"] != 0 or not within["passed"]:
+        raise AssertionError(
+            f"Refusing to lock v{MANIFEST_VERSION}: within-tier redundancy audit failed (n_violations={within['n_violations']})"
+        )
+    audit["within_tier_redundancy"] = within
+
+    # Aux rigid resolution & size matching diagnostics in leakage_audit.json
+    _, res_diag = check_rigid_panel_resolution_matching(
+        manifests["tier1_dev"].entries, manifests["aux_rigid_negatives"].entries
+    )
+    _, size_diag = check_rigid_panel_size_matching(manifests["aux_rigid_negatives"].entries)
+    audit["aux_rigid_diagnostics"] = {"size_matching": size_diag, "resolution_matching": res_diag}
+
+    # Aux kinase generalizability panel isolation audit (0 leaks vs tier1/tier2/aux_rigid; 0 UniProt vs tier3)
+    if "aux_kinase_allostery" in manifests:
+        m_kin = manifests["aux_kinase_allostery"]
+        kin_u = {e.uniprot_id for e in m_kin.entries}
+        t3_u = {u.strip() for e in m_t3.entries for u in e.uniprot_id.split("/") if u.strip()}
+        if kin_u & t3_u:
+            raise AssertionError(f"Refusing to lock aux_kinase_allostery: Tier 3 UniProt overlap ({kin_u & t3_u})")
+        if len(kin_u) != len(m_kin.entries):
+            raise AssertionError("Refusing to lock aux_kinase_allostery: duplicate UniProt IDs within kinase panel.")
+        kin_iso = parallel_audit_cross_tier_leakage(
+            {
+                "tier1_dev": manifests["tier1_dev"],
+                "tier2_holdout": manifests["tier2_holdout"],
+                "aux_rigid_negatives": manifests["aux_rigid_negatives"],
+                "aux_kinase_allostery": m_kin,
+            },
+            max_seq_id=0.30,
+            max_tm_score=0.50,
+            base_dir=REPO_ROOT,
+            max_workers=max_workers,
+        )
+        # Filter strictly to pairs involving aux_kinase_allostery
+        kin_viols = [
+            _redact_holdout_pair(v)
+            for v in kin_iso["violations"]
+            if v["tier_a"] == "aux_kinase_allostery" or v["tier_b"] == "aux_kinase_allostery"
+        ]
+        if kin_viols:
+            raise AssertionError(
+                f"Refusing to lock aux_kinase_allostery: {len(kin_viols)} seq/TM overlaps vs primary/rigid tiers!"
+            )
+        audit["per_tier_counts"]["aux_kinase_allostery"] = m_kin.n_entries
+        audit["aux_kinase_isolation"] = {
+            "n_entries": m_kin.n_entries,
+            "n_unique_uniprots": len(kin_u),
+            "tier3_uniprot_overlap": 0,
+            "primary_rigid_seq_tm_violations": 0,
+            "passed": True,
+        }
+
     # Write manifests in canonical order (tier3_challenge verbatim!) + leakage_audit.json + manifest_hashes.json
     output_dir.mkdir(parents=True, exist_ok=True)
+    write_order = ["tier1_dev", "tier2_holdout", "tier3_challenge", "aux_rigid_negatives"]
+    if "aux_kinase_allostery" in manifests:
+        write_order.append("aux_kinase_allostery")
     manifest_paths: dict[str, Path] = {}
-    for tname in ("tier1_dev", "tier2_holdout", "tier3_challenge", "aux_rigid_negatives"):
+    for tname in write_order:
         mp = output_dir / f"{tname}.json"
         if tname == "tier3_challenge":
             mp.write_text(existing_t3_raw, encoding="utf-8")
+        elif tname == "tier2_holdout" and existing_t2_raw is not None:
+            mp.write_text(existing_t2_raw, encoding="utf-8")
         else:
             mp.write_text(manifests[tname].model_dump_json(indent=2) + "\n", encoding="utf-8")
         manifest_paths[tname] = mp
 
-    (output_dir / "leakage_audit.json").write_text(json.dumps(audit, indent=2) + "\n", encoding="utf-8")
-    hashes = {rel_str(mp): compute_sha256(mp) for mp in manifest_paths.values()}
+    audit_out = _stamp_leakage_audit_provenance(audit, generated_utc=now_utc)
+    (output_dir / "leakage_audit.json").write_text(json.dumps(audit_out, indent=2) + "\n", encoding="utf-8")
+    lock_base = REPO_ROOT if output_dir.resolve().is_relative_to(REPO_ROOT.resolve()) else output_dir
+    hashes = {rel_str(mp, base_dir=lock_base): compute_sha256(mp) for mp in manifest_paths.values()}
     (output_dir / "manifest_hashes.json").write_text(json.dumps(hashes, indent=2) + "\n", encoding="utf-8")
 
     print(f"=== v{MANIFEST_VERSION} MANIFESTS VERIFIED AND SHA-256 LOCKED SUCCESSFULLY! ===")
@@ -4175,7 +5704,12 @@ def lock_v12_plan(
         f"  cross-tier audit : pairs={audit['n_pairs_checked']}, violations={audit['n_violations']}, "
         f"max_seq_id={audit['max_seq_id']}, max_tm_score={audit['max_tm_score']}, passed={audit['passed']}"
     )
-    for tname in ("tier1_dev", "tier2_holdout", "tier3_challenge", "aux_rigid_negatives"):
+    print(f"  within-tier audit: passed={within['passed']}, violations={within['n_violations']}")
+    print(
+        f"  rigid res match  : p={res_diag['mwu_p']}, AUROC={res_diag['auroc_primary_gt_rigid']}, "
+        f"t1_med={res_diag['primary_median_res_A']} A, rigid_med={res_diag['rigid_median_res_A']} A"
+    )
+    for tname in write_order:
         m = manifests[tname]
         n_c = sum(1 for e in m.entries if e.stratum == "cryptic")
         n_p = sum(1 for e in m.entries if e.stratum == "preformed")
@@ -4184,45 +5718,45 @@ def lock_v12_plan(
         med_aa = round(float(np.median([e.n_residues_apo for e in m.entries])), 1) if m.entries else 0.0
         tag = " [AGGREGATE ONLY]" if tname == "tier2_holdout" else ""
         print(
-            f"  {tname:20s}: n={m.n_entries:2d} (cry={n_c:2d}, pre={n_p:2d}, CryoEM={n_em:2d}, "
-            f"oligo={n_oligo:2d}, med_aa={med_aa}) sha256={hashes[rel_str(manifest_paths[tname])][:16]}...{tag}"
+            f"  {tname:22s}: n={m.n_entries:2d} (cry={n_c:2d}, pre={n_p:2d}, CryoEM={n_em:2d}, "
+            f"oligo={n_oligo:2d}, med_aa={med_aa}) sha256={hashes[rel_str(manifest_paths[tname], base_dir=lock_base)][:16]}...{tag}"
         )
     return manifests
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parse CLI arguments for the v1.2 8-Gate + 5-Root-Cause-Gate manifest builder."""
+    """Parse CLI arguments for the 8-Gate + Root-Cause-Gate manifest builder."""
     parser = argparse.ArgumentParser(
         description=(
-            "Build, leakage-audit, and SHA-256 lock the v1.2 benchmark manifests "
-            "(tier1_dev, tier2_holdout, tier3_challenge, aux_rigid_negatives)."
+            f"Build, leakage-audit, and SHA-256 lock the v{MANIFEST_VERSION} benchmark manifests "
+            "(tier1_dev, tier2_holdout, tier3_challenge, aux_rigid_negatives, aux_kinase_allostery)."
         )
     )
     parser.add_argument(
-        "--dry-run-v12",
+        "--dry-run",
         action="store_true",
         help=(
-            "Run symmetric blind v1.2 root-cause gates (G-E1B..G-E5B) on tier1_dev, tier2_holdout "
-            "(aggregate counts ONLY), and aux_rigid_negatives WITHOUT modifying data/benchmarks/*.json."
+            "Run symmetric blind root-cause gates (G-E1B..G-E5B) on tier1_dev, "
+            "tier2_holdout (aggregate counts ONLY), and aux_rigid_negatives WITHOUT modifying manifests."
         ),
     )
     parser.add_argument(
-        "--v12-plan",
+        "--plan",
         type=Path,
         default=None,
-        help="Optional simulated v1.2 manifest bundle JSON to verify end-to-end during --dry-run-v12.",
+        help="Optional simulated manifest bundle JSON to verify end-to-end during --dry-run.",
     )
     parser.add_argument(
-        "--lock-v12-plan",
+        "--lock-plan",
         type=Path,
         default=None,
-        help="Verify, stage repo-relative mmCIFs, cross-tier audit, and SHA-256 lock a verified v1.2 plan JSON (requires --write-locked for data/benchmarks/).",
+        help="Verify, stage repo-relative mmCIFs, audit, and SHA-256 lock a verified plan JSON (requires --write-locked for data/benchmarks/).",
     )
     parser.add_argument(
         "--candidate-pool",
         type=Path,
         default=None,
-        help="Path to the 8-Gate verified multi-database candidate pool JSON (required unless --dry-run-v12).",
+        help="Path to the 8-Gate verified multi-database candidate pool JSON (required unless --dry-run or --lock-plan is set).",
     )
     parser.add_argument(
         "--rigid-negatives",
@@ -4311,16 +5845,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint."""
     args = parse_args(argv)
-    if args.dry_run_v12:
-        run_dry_run_v12(
+    if args.dry_run:
+        run_dry_run(
             bench_dir=BENCH_DIR,
             struct_dir=args.struct_dir.resolve(),
             cif_search_dirs=tuple(p.resolve() for p in args.cif_search_dir),
-            v12_plan_path=args.v12_plan.resolve() if args.v12_plan else None,
+            plan_path=args.plan.resolve() if args.plan else None,
             max_workers=args.workers,
         )
         return 0
-    if args.lock_v12_plan is not None:
+    if args.lock_plan is not None:
         out_dir = args.output_dir.resolve()
         if out_dir == BENCH_DIR.resolve() and not args.write_locked:
             print(
@@ -4329,8 +5863,8 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        lock_v12_plan(
-            v12_plan_path=args.lock_v12_plan.resolve(),
+        lock_plan(
+            plan_path=args.lock_plan.resolve(),
             output_dir=out_dir,
             struct_dir=args.struct_dir.resolve(),
             cif_search_dirs=tuple(p.resolve() for p in args.cif_search_dir),
@@ -4338,7 +5872,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.candidate_pool is None:
-        print("Error: --candidate-pool is required unless --dry-run-v12 is set.", file=sys.stderr)
+        print("Error: --candidate-pool is required unless --dry-run is set.", file=sys.stderr)
         return 2
     out_dir = args.output_dir.resolve()
     if out_dir == BENCH_DIR.resolve() and not args.write_locked:

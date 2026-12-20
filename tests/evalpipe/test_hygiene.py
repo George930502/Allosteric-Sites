@@ -95,8 +95,26 @@ def test_real_1opl_r1_xray_and_myristoyl_retention(repo_paths: dict[str, Path]) 
     myr = [
         f"A:{r}"
         for r in (
-            351, 356, 359, 360, 363, 448, 451, 452, 453, 454,
-            456, 481, 482, 483, 484, 487, 512, 521, 525, 529,
+            351,
+            356,
+            359,
+            360,
+            363,
+            448,
+            451,
+            452,
+            453,
+            454,
+            456,
+            481,
+            482,
+            483,
+            484,
+            487,
+            512,
+            521,
+            525,
+            529,
         )
     ]
     p90 = float(np.percentile(s.ca_neighbors_10a_array, 90))
@@ -123,7 +141,8 @@ def test_real_5tby_r3_guardrail_blocks_heavy_atoms_and_fake_bfactors(repo_paths:
     bb_upper = np.triu(g.backbone_mask, k=1)
     nc_upper = np.triu(g.noncovalent_mask, k=1)
     active = g.backbone_mask | g.noncovalent_mask
-    assert float(g.weight_matrix[bb_upper].min()) > 1.0 > float(g.weight_matrix[nc_upper].max())
+    assert float(g.weight_matrix[bb_upper].min()) > float(g.weight_matrix[nc_upper].max()) > 1.0
+    assert np.all(g.eps_matrix[active] < 0.0)
     assert np.allclose(g.weight_matrix[active], np.exp(-g.beta * g.eps_matrix[active]), atol=1e-12)
     _assert_finite_structure_and_graph(s, g)
 
@@ -314,8 +333,8 @@ def test_tier_r3_covalent_hierarchy_and_eps_consistency(repo_paths: dict[str, Pa
 
         assert g.heavy_atom_edge_count == 0
         assert np.allclose(g.eps_matrix[bb], -1.5, atol=1e-12)
-        assert np.all(g.eps_matrix[nc] > 0.0)
-        assert float(g.weight_matrix[bb].min()) > 1.0 > float(g.weight_matrix[nc].max())
+        assert np.all(g.eps_matrix[nc] < 0.0)
+        assert float(g.weight_matrix[bb].min()) > float(g.weight_matrix[nc].max()) > 1.0
         assert np.allclose(g.weight_matrix[active], np.exp(-beta * g.eps_matrix[active]), atol=1e-12)
         assert np.all(g.weight_matrix[~active] == 0.0)
         assert np.all(g.eps_matrix[~active] == 0.0)
@@ -857,7 +876,7 @@ def test_degrade_structure_to_r2_strips_sidechains_beyond_cb() -> None:
 
 @pytest.mark.requires_structures
 def test_tier1_dev_zero_r3_misclassifications(repo_paths: dict[str, Path]) -> None:
-    """All 25 v1.2 tier1_dev targets (including biological assemblies) classify as R1 with non-zero rSASA."""
+    """All 27 v1.3 tier1_dev targets (including biological assemblies) classify as R1 with non-zero rSASA."""
     root = repo_paths["root"]
     manifest = load_manifest(repo_paths["bench_dir"] / "tier1_dev.json")
     tiers: list[ResolutionTier] = []
@@ -871,3 +890,166 @@ def test_tier1_dev_zero_r3_misclassifications(repo_paths: dict[str, Path]) -> No
         assert bool(np.any(s.rsasa_array > 0.0)), f"{entry.target_id} had zero rSASA!"
     assert tiers.count(ResolutionTier.R3) == 0
     assert tiers.count(ResolutionTier.R1) == len(manifest.entries)
+
+
+def test_graph_bundle_with_weights_rebuilds_eps_and_noncovalent_mask(
+    make_synthetic_struct_and_graph: Any,
+) -> None:
+    """GraphBundle.with_weights synchronizes weight_matrix, eps_matrix, and noncovalent_mask."""
+    _, graph = make_synthetic_struct_and_graph(n=12)
+    orig_eps = graph.eps_matrix.copy()
+    orig_nc = graph.noncovalent_mask.copy()
+
+    # Construct a rewired symmetric non-backbone weight matrix
+    w_new = np.where(graph.backbone_mask, graph.weight_matrix, 0.0)
+    w_new[0, 8] = w_new[8, 0] = 2.5
+    w_new[2, 10] = w_new[10, 2] = 1.8
+    rebuilt = graph.with_weights(w_new)
+
+    assert np.array_equal(graph.eps_matrix, orig_eps)  # original immutable
+    assert np.array_equal(graph.noncovalent_mask, orig_nc)
+    assert bool(rebuilt.noncovalent_mask[0, 8]) is True
+    assert bool(rebuilt.noncovalent_mask[2, 10]) is True
+    assert int(np.sum(rebuilt.noncovalent_mask)) == 4  # 2 undirected edges
+    assert rebuilt.eps_matrix[0, 8] == pytest.approx(-math.log(2.5) / graph.beta)
+    assert rebuilt.eps_matrix[2, 10] == pytest.approx(-math.log(1.8) / graph.beta)
+    active = rebuilt.backbone_mask | rebuilt.noncovalent_mask
+    assert np.allclose(rebuilt.weight_matrix[active], np.exp(-rebuilt.beta * rebuilt.eps_matrix[active]), atol=1e-12)
+    assert np.all(rebuilt.eps_matrix[~active] == 0.0)
+
+
+def test_rsasa_strict_so3_invariance_and_r3_stabilizing_eps_sign(
+    make_synthetic_struct_and_graph: Any,
+) -> None:
+    """Local SO(3)-equivariant rSASA frame gives <1e-10 drift under arbitrary rotations; R3 eps < 0."""
+    struct, _ = make_synthetic_struct_and_graph(n=18)
+    comps = [r.comp for r in struct.residues]
+    base_rsasa = compute_rsasa(comps, struct.heavy_atoms_by_idx)
+
+    for seed in (11, 22, 33):
+        rot = Rotation.random(random_state=seed).as_matrix()
+        shift = np.array([15.0, -9.2, 4.7], dtype=np.float64)
+        rot_atoms = [[(nm, el, xyz @ rot.T + shift) for nm, el, xyz in atoms] for atoms in struct.heavy_atoms_by_idx]
+        rot_rsasa = compute_rsasa(comps, rot_atoms)
+        drift = float(np.max(np.abs(rot_rsasa - base_rsasa)))
+        assert drift < 1e-10, f"SO(3) rSASA drift {drift:.3e} >= 1e-10"
+
+    _, r3_g = downgrade_structure_to_r3_synthetic(struct, beta=0.5)
+    active = r3_g.backbone_mask | r3_g.noncovalent_mask
+    assert np.any(r3_g.noncovalent_mask)
+    assert np.all(r3_g.eps_matrix[active] < 0.0)
+    assert (
+        float(r3_g.weight_matrix[r3_g.backbone_mask].min())
+        > float(r3_g.weight_matrix[r3_g.noncovalent_mask].max())
+        > 1.0
+    )
+
+
+def test_sec_pyl_modified_aa_retention_and_native_r2_cb_parity(tmp_path: Path) -> None:
+    """SEC->CYS (SE->SG/S) & PYL->LYS are retained; native R2 cb_coords matches degraded R2."""
+    cif_text = """data_SECPYL
+_entry.id SECPYL
+_exptl.method 'ELECTRON MICROSCOPY'
+_em_3d_reconstruction.resolution 4.00
+_struct.title 'Native R2 test with SEC and PYL'
+loop_
+_atom_site.group_PDB
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.auth_comp_id
+_atom_site.auth_asym_id
+_atom_site.auth_seq_id
+_atom_site.pdbx_PDB_ins_code
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.pdbx_PDB_model_num
+HETATM C CA . SEC A 1 ? 0.0 0.0 0.0 1.00 30.0 1
+HETATM C CB . SEC A 1 ? 0.0 1.5 0.0 1.00 30.0 1
+HETATM SE SE . SEC A 1 ? 0.0 3.3 0.0 1.00 30.0 1
+HETATM C CA . PYL A 2 ? 3.8 0.0 0.0 1.00 30.0 1
+HETATM C CB . PYL A 2 ? 3.8 1.5 0.0 1.00 30.0 1
+HETATM C CG . PYL A 2 ? 3.8 3.0 0.0 1.00 30.0 1
+HETATM N NZ . PYL A 2 ? 3.8 6.5 0.0 1.00 30.0 1
+ATOM   C CA . GLY A 3 ? 7.6 0.0 0.0 1.00 30.0 1
+"""
+    cif_p = tmp_path / "sec_pyl_r2.cif"
+    cif_p.write_text(cif_text, encoding="utf-8")
+
+    s_r2 = load_and_clean_structure(cif_p, chains=["A"])
+    assert s_r2.resolution_tier == ResolutionTier.R2
+    assert [r.comp for r in s_r2.residues] == ["CYS", "LYS", "GLY"]
+    sec_atoms = {nm: el for nm, el, _ in s_r2.heavy_atoms_by_idx[0]}
+    assert sec_atoms.get("SG") == "S"
+    assert "SE" not in sec_atoms
+    # Native R2 prefers CB atom (not distal sidechain centroid!) matching degrade_structure_to_r2
+    assert np.allclose(s_r2.cb_coords[1], [3.8, 1.5, 0.0])
+    assert np.allclose(s_r2.cb_coords[2], [7.6, 0.0, 0.0])
+    s_deg = degrade_structure_to_r2(s_r2)
+    assert np.allclose(s_r2.cb_coords, s_deg.cb_coords)
+
+
+def test_r3_cutoff_default_and_with_weights_heavy_count_and_backbone_regressions(
+    make_synthetic_struct_and_graph: Any,
+) -> None:
+    """Verify R3 C-alpha cutoff default (10.0 A) and GraphBundle.with_weights invariants."""
+    import inspect
+
+    assert inspect.signature(build_structural_graph).parameters["ca_cutoff_r3"].default == 10.0
+
+    # Identity with_weights on R1 preserves heavy_atom_edge_count (never inflates with Cα baseline edges)
+    struct, graph = make_synthetic_struct_and_graph(n=18)
+    assert graph.resolution_tier == ResolutionTier.R1
+    id_rebuilt = graph.with_weights(graph.weight_matrix)
+    assert id_rebuilt.heavy_atom_edge_count == graph.heavy_atom_edge_count
+
+    # Zeroing a backbone edge in new_weight_matrix clears backbone_mask even with preserve_backbone=True
+    bb_i, bb_j = np.where(np.triu(graph.backbone_mask, k=1))
+    assert bb_i.size > 0
+    i0, j0 = int(bb_i[0]), int(bb_j[0])
+    w_drop_bb = graph.weight_matrix.copy()
+    w_drop_bb[i0, j0] = w_drop_bb[j0, i0] = 0.0
+    rebuilt_drop = graph.with_weights(w_drop_bb, preserve_backbone=True)
+    assert bool(rebuilt_drop.backbone_mask[i0, j0]) is False
+    assert bool(rebuilt_drop.backbone_mask[j0, i0]) is False
+    assert rebuilt_drop.weight_matrix[i0, j0] == 0.0
+    assert rebuilt_drop.eps_matrix[i0, j0] == 0.0
+    assert rebuilt_drop.edge_class_counts["backbone"] == graph.edge_class_counts["backbone"] - 1
+    assert struct.pdb_id is not None
+
+    # build_structural_graph rejects bool beta (must not coerce True -> 1.0)
+    with pytest.raises(ValueError, match="beta"):
+        build_structural_graph(struct, beta=True)  # type: ignore[arg-type]
+
+
+def test_graph_bundle_with_weights_extreme_scale_no_overflow(
+    make_synthetic_struct_and_graph: Any,
+) -> None:
+    """GraphBundle.with_weights symmetrizes 0.9e308 overflow-safely without inf/neginf eps."""
+    _, graph = make_synthetic_struct_and_graph(n=16)
+    w_huge = np.zeros((16, 16), dtype=np.float64)
+    w_huge[0, 1] = w_huge[1, 0] = 0.9e308
+    g_huge = graph.with_weights(w_huge)
+    assert np.all(np.isfinite(g_huge.weight_matrix))
+    assert np.all(np.isfinite(g_huge.eps_matrix))
+    assert g_huge.weight_matrix[0, 1] == pytest.approx(0.9e308, rel=1e-12)
+    assert g_huge.eps_matrix[0, 1] < 0.0
+
+
+def test_graph_bundle_with_weights_rejects_complex_and_bool(
+    make_synthetic_struct_and_graph: Any,
+) -> None:
+    """GraphBundle.with_weights strictly rejects complex and bool weight matrices."""
+    import warnings
+
+    _, graph = make_synthetic_struct_and_graph(n=10)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError, match="complex"):
+            graph.with_weights(np.ones((10, 10), dtype=np.complex128) + 1j)
+        with pytest.raises(ValueError, match="bool"):
+            graph.with_weights(np.ones((10, 10), dtype=bool))
+    assert not caught

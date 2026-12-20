@@ -13,27 +13,35 @@ Architectural invariants:
 
 from __future__ import annotations
 
-import dataclasses
 import importlib
 import importlib.util
-import json
-import math
-import re
 import subprocess
 import sys
 import time
 from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 import numpy as np
 from scipy.spatial import cKDTree
 
-from evalpipe import HARNESS_VERSION
+from evalpipe._validation import (
+    loads_json_no_duplicate_keys as _loads_json_no_duplicate_keys,
+)
+from evalpipe._validation import (
+    validate_strict_int as _validate_strict_int,
+)
+from evalpipe._validation import (
+    validate_target_ids_selection,
+)
+from evalpipe._version import HARNESS_VERSION
+from evalpipe.connectivity import validate_connectivity_matrix
 from evalpipe.contract import (
     CRASH_FAILURE_STATUSES,
     FAILED_STATUSES,
+    STOCHASTIC_QUANTUM_MODES,
     TIMEOUT_FAILURE_STATUSES,
     AllostericSolver,
     BenchmarkTier,
@@ -62,8 +70,16 @@ from evalpipe.hygiene import (
     load_and_clean_structure_with_atoms,
     parse_mmcif_atoms,
 )
+from evalpipe.invariance import (
+    align_block_assignments,
+    align_solver_output,
+    run_se3_permutation_invariance_check,
+    verify_premeasurement_artifact_invariance,
+    verify_stage2_hardware_invariance,
+)
 from evalpipe.manifests import (
     compute_sha256,
+    entry_seq_bounds,
     kabsch_weighted,
     load_manifest,
     verify_manifest_hashes,
@@ -73,68 +89,32 @@ from evalpipe.metrics import (
     compute_enrichment_factor,
     compute_pr_auc,
     evaluate_top5_hits,
-    validate_connectivity_matrix,
 )
 from evalpipe.models import BenchmarkEntry, TierManifest
 from evalpipe.projection import (
     build_surface_and_distal_mask,
+    compute_coarse_block_diagnostics,
     compute_oracle_ceiling_max_ji,
     extract_native_discrete_pocket_sites,
     project_cleaned_structure,
     project_symmetry_collapsed_top5_sites,
 )
-from evalpipe.scaffold import scaffold_solver
+from evalpipe.stats import paired_wilcoxon_signed_rank
 from evalpipe.watchdog import (
     DEFAULT_STALL_TIMEOUT_SEC,
     DEFAULT_TIMEOUT_SEC,
-    DEFAULT_WATCHDOG_POLL_SEC,
     SolverComputeCeilingError,
     SolverStallError,
-    _extract_docker_container_name,
-    _inject_async_exception,
-    _parse_ps_time_to_sec,
-    _reap_docker_containers,
-    _run_cmd_exact_rusage,
-    _run_solver_with_watchdog,
-    _sample_cumulative_cpu_and_descendants,
-    _sample_docker_containers_cpu_pct,
-    _sample_process_tree_ps,
-    _terminate_process_tree,
-    run_monitored_subprocess,
     run_solver_with_watchdog,
 )
-
-if TYPE_CHECKING:
-    from evalpipe.exporter import (
-        _validate_external_predictions_provenance,
-        evaluate_predictions_file,
-        export_tier_inputs,
-    )
-    from evalpipe.specificity import (
-        _canonical_pseudo_orthosteric_patch,
-        _compute_specificity_summary,
-        _compute_within_protein_spatial_null_z,
-        canonical_pseudo_orthosteric_patch,
-        compute_specificity_summary,
-        compute_within_protein_spatial_null_z,
-        evaluate_specificity,
-    )
 
 MANIFEST_REL_PATHS: dict[str, str] = {
     "tier1_dev": "data/benchmarks/tier1_dev.json",
     "tier2_holdout": "data/benchmarks/tier2_holdout.json",
     "tier3_challenge": "data/benchmarks/tier3_challenge.json",
     "aux_rigid_negatives": "data/benchmarks/aux_rigid_negatives.json",
+    "aux_kinase_allostery": "data/benchmarks/aux_kinase_allostery.json",
 }
-
-_DECLARED_SEQ_RANGE_RE = re.compile(
-    r"(?:"
-    r"\b(?:residues?|res\.?|aa|domain|head|motor|kinase|chain\s+[A-Za-z0-9]+|seq(?:_bounds?)?|truncated\s+to|only)\s*[:=(]?\s*(\d{1,5})\s*[-–]\s*(\d{2,5})\b"
-    r"|\b(\d{1,5})\s*[-–]\s*(\d{2,5})\s*(?:aa|residues?)\b"
-    r"|\(\s*(\d{1,5})\s*[-–]\s*(\d{2,5})\s*\)"
-    r")",
-    re.IGNORECASE,
-)
 
 
 def _default_repo_root() -> Path:
@@ -179,9 +159,7 @@ def _enforce_holdout_guard(
 ) -> None:
     """Enforce Holdout Anti-Peeking Guard on locked benchmark tiers."""
     if tier not in MANIFEST_REL_PATHS:
-        raise ValueError(
-            f"Unknown tier '{tier}'. Valid tiers: {sorted(MANIFEST_REL_PATHS.keys())}"
-        )
+        raise ValueError(f"Unknown tier '{tier}'. Valid tiers: {sorted(MANIFEST_REL_PATHS.keys())}")
     if tier == "tier2_holdout" and not confirm_one_shot_holdout:
         raise PermissionError(
             "tier2_holdout is a ONE-SHOT BLIND HOLDOUT tier. "
@@ -199,7 +177,7 @@ def _load_and_verify_tier_manifest(
     root: Path,
     tier: str,
 ) -> tuple[TierManifest, str, dict[str, str]]:
-    """Verify manifest_hashes.json (4/4 OK) and load the requested tier manifest."""
+    """Verify manifest_hashes.json (5/5 OK) and load the requested tier manifest."""
     hashes_path = root / "data" / "benchmarks" / "manifest_hashes.json"
     if not hashes_path.exists():
         raise FileNotFoundError(f"Missing manifest hashes file: {hashes_path}")
@@ -211,31 +189,23 @@ def _load_and_verify_tier_manifest(
             f"Benchmark manifest hash verification failed ({sum(verify_results.values())}/{len(verify_results)} OK): {failed}"
         )
 
-    raw_hashes = json.loads(hashes_path.read_text(encoding="utf-8"))
+    raw_hashes = _loads_json_no_duplicate_keys(hashes_path.read_text(encoding="utf-8"))
     mapping = raw_hashes["files"] if isinstance(raw_hashes, dict) and "files" in raw_hashes else raw_hashes
+    if not isinstance(mapping, dict):
+        raise RuntimeError(f"Malformed manifest_hashes.json (expected mapping): {hashes_path}")
     manifest_hashes = {str(k): str(v) for k, v in mapping.items()}
     rel_path = MANIFEST_REL_PATHS[tier]
+    if (
+        rel_path not in verify_results
+        or not verify_results[rel_path]
+        or rel_path not in manifest_hashes
+        or not manifest_hashes[rel_path]
+    ):
+        raise RuntimeError(f"Requested tier '{tier}' ({rel_path}) is missing from or unverified in {hashes_path}.")
     manifest_path = root / rel_path
-    manifest_sha = manifest_hashes.get(rel_path) or compute_sha256(manifest_path)
+    manifest_sha = manifest_hashes[rel_path]
     manifest = load_manifest(manifest_path)
     return manifest, manifest_sha, manifest_hashes
-
-
-def _entry_seq_bounds(entry: BenchmarkEntry) -> tuple[int | None, int | None]:
-    """Resolve declarative sequence bounds from explicit manifest fields or scope annotations."""
-    if entry.min_seq is not None or entry.max_seq is not None:
-        return entry.min_seq, entry.max_seq
-    for text in (entry.scope_note, entry.notes):
-        if not text:
-            continue
-        for match in _DECLARED_SEQ_RANGE_RE.finditer(text):
-            groups = [g for g in match.groups() if g is not None]
-            if len(groups) != 2:
-                continue
-            lo, hi = int(groups[0]), int(groups[1])
-            if 0 < lo < hi and (hi - lo) >= 50 and not (1900 <= lo <= 2100 and 1900 <= hi <= 2100):
-                return lo, hi
-    return None, None
 
 
 def load_solver(spec: str, *, base_dir: Path | None = None) -> tuple[AllostericSolver, str]:
@@ -252,9 +222,7 @@ def load_solver(spec: str, *, base_dir: Path | None = None) -> tuple[AllostericS
     target_ref = target_ref.strip()
     class_name = class_name.strip()
     if not target_ref or not class_name:
-        raise ValueError(
-            f"Invalid solver spec '{spec}'. Both module/file path and ClassName must be non-empty."
-        )
+        raise ValueError(f"Invalid solver spec '{spec}'. Both module/file path and ClassName must be non-empty.")
 
     root = Path(base_dir).resolve() if base_dir is not None else _default_repo_root()
     candidate_path = Path(target_ref)
@@ -293,51 +261,8 @@ def load_solver(spec: str, *, base_dir: Path | None = None) -> tuple[AllostericS
             "(requires 'metadata: SolverMetadata' and 'solve(structure, graph, orthosteric_keys, *, seed=42)')."
         )
     if not isinstance(getattr(obj, "metadata", None), SolverMetadata):
-        raise TypeError(
-            f"Loaded solver '{spec}' has invalid metadata (must be evalpipe.contract.SolverMetadata)."
-        )
+        raise TypeError(f"Loaded solver '{spec}' has invalid metadata (must be evalpipe.contract.SolverMetadata).")
     return obj, source_sha256
-
-
-def _align_solver_output(
-    structure: CleanedStructure,
-    output: SolverOutput,
-) -> tuple[np.ndarray, np.ndarray | None]:
-    """Verify exact residue-key bijection and align scores (and optional matrix) to structure order."""
-    expected_keys = [r.key for r in structure.residues]
-    n = len(expected_keys)
-    if len(output.residue_keys) != n:
-        raise ValueError(
-            f"Solver returned {len(output.residue_keys)} residue_keys, expected {n}."
-        )
-    if output.residue_keys == expected_keys:
-        scores = np.asarray(output.residue_scores, dtype=np.float64)
-        c_mat = (
-            np.asarray(output.connectivity_matrix, dtype=np.float64)
-            if output.connectivity_matrix is not None
-            else None
-        )
-        return scores, c_mat
-
-    out_key_to_idx: dict[str, int] = {}
-    for idx, k in enumerate(output.residue_keys):
-        if k in out_key_to_idx:
-            raise ValueError(f"Solver returned duplicate residue_key '{k}'.")
-        out_key_to_idx[k] = idx
-
-    missing = [k for k in expected_keys if k not in out_key_to_idx]
-    if missing:
-        raise ValueError(
-            f"Solver residue_keys missing {len(missing)} expected keys (e.g. {missing[:3]})."
-        )
-
-    perm = [out_key_to_idx[k] for k in expected_keys]
-    scores = np.asarray([output.residue_scores[i] for i in perm], dtype=np.float64)
-    c_mat = None
-    if output.connectivity_matrix is not None:
-        raw_c = np.asarray(output.connectivity_matrix, dtype=np.float64)
-        c_mat = raw_c[np.ix_(perm, perm)]
-    return scores, c_mat
 
 
 def _summarize_control2a(raw: dict[str, Any]) -> dict[str, Any]:
@@ -385,17 +310,71 @@ def _summarize_control2a(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _summarize_connectivity_validation(raw: dict[str, Any]) -> dict[str, Any]:
-    """Keep all 4 axes of connectivity validation without large per-residue vectors."""
-    axis4 = dict(raw.get("axis4", {}))
-    axis4.pop("cfb_scores", None)
+    """Keep connectivity validation axes without large per-residue vectors."""
+    raw_a4 = raw.get("axis4")
+    axis4: dict[str, Any] | None = dict(raw_a4) if isinstance(raw_a4, dict) else None
+    if axis4 is not None:
+        axis4.pop("cfb_scores", None)
     return {
         "n_residues": raw.get("n_residues"),
         "n_nonfinite": raw.get("n_nonfinite"),
+        "axes_evaluated": raw.get("axes_evaluated"),
         "axis1": raw.get("axis1"),
         "axis2": raw.get("axis2"),
         "axis3": raw.get("axis3"),
         "axis4": axis4,
         "all_axes_passed": raw.get("all_axes_passed"),
+    }
+
+
+def _summarize_null_replicates(
+    n_replicates: int,
+    pr_aucs: list[float],
+    aurocs: list[float],
+    n_failed: int,
+    *,
+    obs_pr_auc: float | None = None,
+    obs_auroc: float | None = None,
+) -> dict[str, Any]:
+    """Compute per-target PR-AUC + AUROC null means, SDs, deltas, and z-scores."""
+    if not pr_aucs:
+        return {
+            "n_replicates": int(n_replicates),
+            "n_null_ok": 0,
+            "n_null_failed": int(n_failed),
+            "mean_pr_auc": None,
+            "sd_pr_auc": None,
+            "delta_pr_auc": None,
+            "z_pr_auc": None,
+            "mean_auroc": None,
+            "sd_auroc": None,
+            "delta_auroc": None,
+            "z_auroc": None,
+            "evaluated": False,
+        }
+    pr_arr = np.asarray(pr_aucs, dtype=np.float64)
+    au_arr = np.asarray(aurocs, dtype=np.float64)
+    mean_pr = float(np.mean(pr_arr))
+    sd_pr = float(np.std(pr_arr, ddof=1)) if pr_arr.size >= 2 else 0.0
+    mean_au = float(np.mean(au_arr))
+    sd_au = float(np.std(au_arr, ddof=1)) if au_arr.size >= 2 else 0.0
+    delta_pr = float(obs_pr_auc - mean_pr) if obs_pr_auc is not None else None
+    delta_au = float(obs_auroc - mean_au) if obs_auroc is not None else None
+    z_pr = float((obs_pr_auc - mean_pr) / sd_pr) if (obs_pr_auc is not None and sd_pr > 1e-12) else None
+    z_au = float((obs_auroc - mean_au) / sd_au) if (obs_auroc is not None and sd_au > 1e-12) else None
+    return {
+        "n_replicates": int(n_replicates),
+        "n_null_ok": len(pr_aucs),
+        "n_null_failed": int(n_failed),
+        "mean_pr_auc": mean_pr,
+        "sd_pr_auc": sd_pr,
+        "delta_pr_auc": delta_pr,
+        "z_pr_auc": z_pr,
+        "mean_auroc": mean_au,
+        "sd_auroc": sd_au,
+        "delta_auroc": delta_au,
+        "z_auroc": z_au,
+        "evaluated": True,
     }
 
 
@@ -412,14 +391,17 @@ def _run_full_mode_nulls(
     n_replicates: int | None = None,
     n_replicates_graph: int = 25,
     n_replicates_seed: int = 10,
+    obs_pr_auc: float | None = None,
+    obs_auroc: float | None = None,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
 ) -> dict[str, Any]:
-    """Run Nulls N1, N2, and (if orthosteric-seeded) N4 diagnostics in full mode (Protocol v3.4).
+    """Run Nulls N1, N2, and (if orthosteric-seeded) N4 diagnostics in full mode (Protocol v3.5).
 
-    Default replicate budgets: ``n_replicates_graph = 25`` for fast canonical-graph nulls
-    (N1/N2) and ``n_replicates_seed = 10`` for N4 random-seed patches. Passing an explicit
-    ``n_replicates`` overrides both budgets identically.
+    Uses ``GraphBundle.with_weights(...)`` so ``eps_matrix`` and ``noncovalent_mask``
+    stay physically synchronized with rewired ``weight_matrix`` across all N1/N2 replicates,
+    gates N1/N2 on ``consumes_canonical_graph``, and co-reports both PR-AUC and AUROC
+    means, SDs, deltas, and z-scores.
     """
     eff_graph_reps = int(n_replicates) if n_replicates is not None else int(n_replicates_graph)
     eff_seed_reps = int(n_replicates) if n_replicates is not None else int(n_replicates_seed)
@@ -427,9 +409,7 @@ def _run_full_mode_nulls(
     allo_set = set(entry.allosteric_residues_distal or entry.allosteric_residues)
     secondary_set = set(entry.known_secondary_allosteric_residues) - allo_set
     secondary_keys = sorted(secondary_set)
-    secondary_mask = np.asarray(
-        [r.key in secondary_set for r in structure.residues], dtype=bool
-    )
+    secondary_mask = np.asarray([r.key in secondary_set for r in structure.residues], dtype=bool)
     labels_all = np.asarray([1 if r.key in allo_set else 0 for r in structure.residues], dtype=int)
     uses_seed = solver.metadata.uses_orthosteric_seed if solver is not None else False
     effective_ortho_default = list(entry.orthosteric_residues) if uses_seed else []
@@ -438,6 +418,7 @@ def _run_full_mode_nulls(
         offline_na = {
             "n_replicates": 0,
             "mean_pr_auc": None,
+            "mean_auroc": None,
             "evaluated": False,
             "not_applicable_reason": "external_predictions_offline",
         }
@@ -446,9 +427,7 @@ def _run_full_mode_nulls(
         nulls_out["N4_random_seed_patches"] = dict(offline_na)
         return nulls_out
 
-    def _score_null_pr_auc(
-        g_mod: GraphBundle, ortho_override: list[str]
-    ) -> tuple[float | None, bool]:
+    def _score_null_metrics(g_mod: GraphBundle, ortho_override: list[str]) -> tuple[float | None, float | None, bool]:
         try:
             out = run_solver_with_watchdog(
                 solver,
@@ -460,7 +439,7 @@ def _run_full_mode_nulls(
                 stall_timeout_sec=stall_timeout_sec,
             )
             out_valid = SolverOutput.model_validate(out)
-            sc, _ = _align_solver_output(structure, out_valid)
+            sc, _ = align_solver_output(structure, out_valid)
             proj = project_cleaned_structure(
                 structure,
                 sc,
@@ -470,20 +449,25 @@ def _run_full_mode_nulls(
             dmask = np.asarray(proj.distal_mask, dtype=bool) & (~secondary_mask)
             d_scores = np.asarray(proj.per_residue_scores, dtype=float)[dmask]
             d_labels = labels_all[dmask]
-            return compute_pr_auc(d_scores, d_labels), False
+            return compute_pr_auc(d_scores, d_labels), compute_auroc(d_scores, d_labels), False
         except Exception:
-            return None, True
+            return None, None, True
 
-    # Run canonical GraphBundle nulls N1/N2 ONLY for live solvers that consume GraphBundle.
-    run_graph_nulls = (not solver.metadata.uses_custom_graph) and (
-        solver.metadata.paradigm != "sanity_control"
+    # Run canonical GraphBundle nulls N1/N2 for live solvers that consume canonical GraphBundle.
+    consumes_canon = (
+        bool(solver.metadata.consumes_canonical_graph)
+        if solver.metadata.consumes_canonical_graph is not None
+        else (not solver.metadata.uses_custom_graph)
     )
-    if not run_graph_nulls:
+    run_graph_nulls = consumes_canon and (solver.metadata.paradigm != "sanity_control")
+    if not run_graph_nulls or eff_graph_reps <= 0:
+        reason = "n_replicates == 0" if run_graph_nulls else "ignores canonical GraphBundle"
         na_null = {
             "n_replicates": 0,
             "mean_pr_auc": None,
+            "mean_auroc": None,
             "evaluated": False,
-            "not_applicable_reason": "ignores canonical GraphBundle",
+            "not_applicable_reason": reason,
         }
         nulls_out["N1_maslov_sneppen"] = dict(na_null)
         nulls_out["N2_distance_shell_shuffle"] = dict(na_null)
@@ -496,21 +480,24 @@ def _run_full_mode_nulls(
             seed=seed,
         )
         n1_pr_aucs: list[float] = []
+        n1_aurocs: list[float] = []
         n1_failed = 0
         for w_rep in n1_mats:
-            g_rep = dataclasses.replace(graph, weight_matrix=w_rep)
-            val, failed = _score_null_pr_auc(g_rep, effective_ortho_default)
+            g_rep = graph.with_weights(w_rep)
+            pr_v, au_v, failed = _score_null_metrics(g_rep, effective_ortho_default)
             if failed:
                 n1_failed += 1
-            elif val is not None:
-                n1_pr_aucs.append(val)
-        nulls_out["N1_maslov_sneppen"] = {
-            "n_replicates": len(n1_mats),
-            "n_null_ok": len(n1_pr_aucs),
-            "n_null_failed": n1_failed,
-            "mean_pr_auc": float(np.mean(n1_pr_aucs)) if n1_pr_aucs else None,
-            "evaluated": bool(n1_pr_aucs),
-        }
+            elif pr_v is not None and au_v is not None:
+                n1_pr_aucs.append(pr_v)
+                n1_aurocs.append(au_v)
+        nulls_out["N1_maslov_sneppen"] = _summarize_null_replicates(
+            len(n1_mats),
+            n1_pr_aucs,
+            n1_aurocs,
+            n1_failed,
+            obs_pr_auc=obs_pr_auc,
+            obs_auroc=obs_auroc,
+        )
 
         n2_mats = null_n2_distance_shell_shuffle(
             graph.weight_matrix,
@@ -521,50 +508,65 @@ def _run_full_mode_nulls(
             seed=seed + 100,
         )
         n2_pr_aucs: list[float] = []
+        n2_aurocs: list[float] = []
         n2_failed = 0
         for w_rep in n2_mats:
-            g_rep = dataclasses.replace(graph, weight_matrix=w_rep)
-            val, failed = _score_null_pr_auc(g_rep, effective_ortho_default)
+            g_rep = graph.with_weights(w_rep)
+            pr_v, au_v, failed = _score_null_metrics(g_rep, effective_ortho_default)
             if failed:
                 n2_failed += 1
-            elif val is not None:
-                n2_pr_aucs.append(val)
-        nulls_out["N2_distance_shell_shuffle"] = {
-            "n_replicates": len(n2_mats),
-            "n_null_ok": len(n2_pr_aucs),
-            "n_null_failed": n2_failed,
-            "mean_pr_auc": float(np.mean(n2_pr_aucs)) if n2_pr_aucs else None,
-            "evaluated": bool(n2_pr_aucs),
-        }
+            elif pr_v is not None and au_v is not None:
+                n2_pr_aucs.append(pr_v)
+                n2_aurocs.append(au_v)
+        nulls_out["N2_distance_shell_shuffle"] = _summarize_null_replicates(
+            len(n2_mats),
+            n2_pr_aucs,
+            n2_aurocs,
+            n2_failed,
+            obs_pr_auc=obs_pr_auc,
+            obs_auroc=obs_auroc,
+        )
 
     # N4: Random-seed patches (only when orthosteric-seeded)
     if uses_seed and ortho_idx:
-        surf_indices = [i for i, flag in enumerate(surface_mask) if flag]
-        n4_res = null_n4_random_seed_patches(
-            surf_indices,
-            structure.ca_coords,
-            structure.ca_neighbors_10a_array,
-            ortho_idx,
-            allo_idx,
-            n_replicates=eff_seed_reps,
-            seed=seed + 200,
-        )
-        n4_pr_aucs: list[float] = []
-        n4_failed = 0
-        for patch in n4_res["patches"]:
-            patch_keys = [structure.residues[i].key for i in patch]
-            val, failed = _score_null_pr_auc(graph, patch_keys)
-            if failed:
-                n4_failed += 1
-            elif val is not None:
-                n4_pr_aucs.append(val)
-        nulls_out["N4_random_seed_patches"] = {
-            "n_replicates": int(n4_res["n_patches"]),
-            "n_null_ok": len(n4_pr_aucs),
-            "n_null_failed": n4_failed,
-            "mean_pr_auc": float(np.mean(n4_pr_aucs)) if n4_pr_aucs else None,
-            "evaluated": bool(n4_pr_aucs),
-        }
+        if eff_seed_reps <= 0:
+            nulls_out["N4_random_seed_patches"] = {
+                "n_replicates": 0,
+                "mean_pr_auc": None,
+                "mean_auroc": None,
+                "evaluated": False,
+                "not_applicable_reason": "n_replicates == 0",
+            }
+        else:
+            surf_indices = [i for i, flag in enumerate(surface_mask) if flag]
+            n4_res = null_n4_random_seed_patches(
+                surf_indices,
+                structure.ca_coords,
+                structure.ca_neighbors_10a_array,
+                ortho_idx,
+                allo_idx,
+                n_replicates=eff_seed_reps,
+                seed=seed + 200,
+            )
+            n4_pr_aucs: list[float] = []
+            n4_aurocs: list[float] = []
+            n4_failed = 0
+            for patch in n4_res["patches"]:
+                patch_keys = [structure.residues[i].key for i in patch]
+                pr_v, au_v, failed = _score_null_metrics(graph, patch_keys)
+                if failed:
+                    n4_failed += 1
+                elif pr_v is not None and au_v is not None:
+                    n4_pr_aucs.append(pr_v)
+                    n4_aurocs.append(au_v)
+            nulls_out["N4_random_seed_patches"] = _summarize_null_replicates(
+                int(n4_res["n_patches"]),
+                n4_pr_aucs,
+                n4_aurocs,
+                n4_failed,
+                obs_pr_auc=obs_pr_auc,
+                obs_auroc=obs_auroc,
+            )
 
     return nulls_out
 
@@ -660,17 +662,13 @@ def _extract_holo_ligand_in_apo_frame(
                 continue
 
             if comp == target_comp and comp != "HOH":
-                lig_instances_raw.setdefault(
-                    (ch, a["seq"], a["ins_code"], comp), []
-                ).append(xyz)
+                lig_instances_raw.setdefault((ch, a["seq"], a["ins_code"], comp), []).append(xyz)
 
         if not lig_instances_raw or not holo_prot_pts_by_chain:
             return None
 
         chain_trees: dict[str, cKDTree] = {
-            ch: cKDTree(np.asarray(pts, dtype=np.float64))
-            for ch, pts in holo_prot_pts_by_chain.items()
-            if pts
+            ch: cKDTree(np.asarray(pts, dtype=np.float64)) for ch, pts in holo_prot_pts_by_chain.items() if pts
         }
         if not chain_trees:
             return None
@@ -714,9 +712,7 @@ def _extract_holo_ligand_in_apo_frame(
         for idx_a, res_a in enumerate(apo_structure.residues):
             tok = f"{res_a.auth_seq_id}{res_a.ins_code}"
             aa1 = AA3_TO_1.get(res_a.comp, "X")
-            apo_chain_res.setdefault(res_a.chain, []).append(
-                (tok, aa1, apo_structure.ca_coords[idx_a])
-            )
+            apo_chain_res.setdefault(res_a.chain, []).append((tok, aa1, apo_structure.ca_coords[idx_a]))
 
         # Per-subunit homologous Kabsch projection onto all matching apo chains.
         apo_chains = list(apo_structure.chains)
@@ -785,19 +781,20 @@ def _evaluate_single_target(
     solver: AllostericSolver | None = None,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
+    n_null_graph_replicates: int = 25,
+    n_null_seed_replicates: int = 10,
+    save_connectivity_dir: Path | None = None,
     raw_atoms: list[dict[str, Any]] | None = None,
 ) -> TargetEvalRecord:
-    """Run the canonical downstream evaluation pipeline for one target (Protocol v3.4).
+    """Run the canonical downstream evaluation pipeline for one target (Protocol v3.5).
 
     Shared by BOTH ``evaluate_solver`` and ``evaluate_predictions_file`` to guarantee
     bit-for-bit parity, full ``secondary_mask`` chaining across all 4 downstream stages,
-    and true elapsed ``runtime_sec`` accounting on every failure status.
+    non-overridable harness ``runtime_sec`` accounting, and full connectivity Axis 1-4 wiring.
     """
     is_blind = entry.stratum in ("blind", "rigid_negative") or len(entry.allosteric_residues) == 0
     allo_keys = entry.allosteric_residues_distal or entry.allosteric_residues
-    ortho_idx = [
-        structure.key_to_idx[k] for k in entry.orthosteric_residues if k in structure.key_to_idx
-    ]
+    ortho_idx = [structure.key_to_idx[k] for k in entry.orthosteric_residues if k in structure.key_to_idx]
     allo_idx = [structure.key_to_idx[k] for k in allo_keys if k in structure.key_to_idx]
 
     cluster = entry.homolog_cluster if entry.homolog_cluster else entry.uniprot_id
@@ -815,9 +812,7 @@ def _evaluate_single_target(
     allo_set = set(allo_keys)
     secondary_set = set(entry.known_secondary_allosteric_residues) - allo_set
     secondary_keys = sorted(secondary_set)
-    secondary_mask = np.asarray(
-        [r.key in secondary_set for r in structure.residues], dtype=bool
-    )
+    secondary_mask = np.asarray([r.key in secondary_set for r in structure.residues], dtype=bool)
     secondary_idx = [i for i, flag in enumerate(secondary_mask) if flag]
 
     ortho_only_distal_mask, surface_mask_arr, _ = build_surface_and_distal_mask(
@@ -836,11 +831,7 @@ def _evaluate_single_target(
     covariates["n_secondary_masked"] = n_secondary_masked
     labels_all = np.asarray([1 if r.key in allo_set else 0 for r in structure.residues], dtype=int)
     n_allo_distal = int(np.sum(labels_all[eval_distal_mask])) if not is_blind else 0
-    pi_p = (
-        float(n_allo_distal / n_distal_eligible)
-        if (not is_blind and n_distal_eligible > 0)
-        else None
-    )
+    pi_p = float(n_allo_distal / n_distal_eligible) if (not is_blind and n_distal_eligible > 0) else None
     oracle_ceiling_max_ji: float | None = (
         compute_oracle_ceiling_max_ji(
             structure,
@@ -855,33 +846,42 @@ def _evaluate_single_target(
 
     aligned_scores: np.ndarray | None = None
     aligned_cmat: np.ndarray | None = None
+    aligned_block_ids: np.ndarray | None = None
+    validated_out: SolverOutput | None = None
+    compute_breakdown: dict[str, Any] | None = None
+    # Harness wall-clock elapsed_runtime_sec is strictly non-overridable in live runs.
     runtime_sec = max(0.0, float(elapsed_runtime_sec)) if elapsed_runtime_sec is not None else 0.0
     if output is not None and error_message is None:
         try:
-            validated = SolverOutput.model_validate(output)
-            aligned_scores, aligned_cmat = _align_solver_output(structure, validated)
-            if validated.runtime_sec > 0.0:
-                runtime_sec = float(validated.runtime_sec)
+            validated_out = SolverOutput.model_validate(output)
+            aligned_scores, aligned_cmat = align_solver_output(structure, validated_out)
+            aligned_block_ids = align_block_assignments(structure, validated_out)
+            if validated_out.compute_breakdown is not None:
+                compute_breakdown = dict(validated_out.compute_breakdown)
+            if elapsed_runtime_sec is None and validated_out.runtime_sec > 0.0:
+                runtime_sec = float(validated_out.runtime_sec)
         except Exception as exc:
             error_message = f"SolverOutput validation/alignment failed: {exc}"
 
     resolved_fail_status: TargetFailureStatus = failure_status
     if error_message is None and aligned_scores is not None and not is_blind:
         distal_gate_scores = aligned_scores[eval_distal_mask]
-        if (
-            distal_gate_scores.size == 0
-            or not bool(np.all(np.isfinite(distal_gate_scores)))
-            or float(np.ptp(distal_gate_scores)) <= 1e-12
-        ):
+        if distal_gate_scores.size == 0 or not bool(np.all(np.isfinite(distal_gate_scores))):
+            is_degen_distal = True
+        else:
+            d_min = float(np.min(distal_gate_scores))
+            d_max = float(np.max(distal_gate_scores))
+            d_ptp = d_max - d_min
+            d_mag = max(abs(d_min), abs(d_max))
+            is_degen_distal = (d_ptp <= 0.0) or (d_mag > 0.0 and d_ptp <= 1e-12 * d_mag)
+        if is_degen_distal:
             error_message = (
-                "Degenerate distal score vector (non-finite or distal ptp <= 1e-12; "
+                "Degenerate distal score vector (non-finite or constant within relative 1e-12; "
                 "scored identically to failure)."
             )
             resolved_fail_status = "failed_degenerate"
 
-    has_holo_ligand = bool(
-        not is_blind and entry.holo_cif_path and entry.allosteric_ligand_comp
-    )
+    has_holo_ligand = bool(not is_blind and entry.holo_cif_path and entry.allosteric_ligand_comp)
     if error_message is not None or aligned_scores is None:
         return TargetEvalRecord(
             target_id=entry.target_id,
@@ -895,6 +895,7 @@ def _evaluate_single_target(
             status=resolved_fail_status,
             error_message=error_message or "Unknown solver failure",
             runtime_sec=runtime_sec,
+            compute_breakdown=compute_breakdown,
             pr_auc=None if is_blind else 0.0,
             auroc=None if is_blind else 0.5,
             ef_5pct=None if is_blind else 0.0,
@@ -926,8 +927,17 @@ def _evaluate_single_target(
         exclude_keys=secondary_keys,
     )
 
+    # Always run Axes 1-2 (<5 ms) when connectivity_matrix is present;
+    # run Axes 3-4 only in non-blind full mode with explicit secondary exclusion and relay hubs.
     conn_val: dict[str, Any] | None = None
-    if aligned_cmat is not None and (mode == "full" or is_blind):
+    if aligned_cmat is not None:
+        meta_for_conn = validated_out.metadata if validated_out is not None else None
+        is_stoch_q = bool(
+            meta_for_conn is not None and meta_for_conn.quantum_execution_mode in STOCHASTIC_QUANTUM_MODES
+        )
+        sym_tol = 0.05 if is_stoch_q else 1e-6
+        k_blocks = meta_for_conn.coarsening_k_blocks if meta_for_conn is not None else None
+        relay_hub_idx = [structure.key_to_idx[k] for k in entry.relay_hub_residues if k in structure.key_to_idx]
         raw_conn = validate_connectivity_matrix(
             aligned_cmat,
             structure.ca_dmat,
@@ -936,8 +946,21 @@ def _evaluate_single_target(
             contact_adj=graph.noncovalent_mask | graph.backbone_mask,
             backbone_mask=graph.backbone_mask,
             residue_keys=[r.key for r in structure.residues],
+            relay_hub_indices=relay_hub_idx if relay_hub_idx else None,
+            exclude_indices=secondary_idx if secondary_idx else None,
+            sym_threshold=sym_tol,
+            coarsening_k_blocks=k_blocks,
+            evaluate_axes_3_4=(mode == "full" and not is_blind),
         )
         conn_val = _summarize_connectivity_validation(raw_conn)
+        if save_connectivity_dir is not None:
+            save_connectivity_dir.mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(
+                save_connectivity_dir / f"{entry.target_id}.npz",
+                cmat=aligned_cmat.astype(np.float64),
+                residue_keys=np.asarray([r.key for r in structure.residues], dtype=str),
+                ca_dmat=structure.ca_dmat.astype(np.float64),
+            )
 
     if is_blind:
         return TargetEvalRecord(
@@ -951,6 +974,7 @@ def _evaluate_single_target(
             n_residues=len(structure.residues),
             status="blind_predicted",
             runtime_sec=runtime_sec,
+            compute_breakdown=compute_breakdown,
             n_distal_eligible=n_distal_eligible,
             n_allosteric_distal=0,
             top5_sites=proj.sites,
@@ -967,9 +991,7 @@ def _evaluate_single_target(
     ef_5pct = compute_enrichment_factor(distal_scores, distal_labels, top_frac=0.05)
     ef_10pct = compute_enrichment_factor(distal_scores, distal_labels, top_frac=0.10)
     holo_lig_atoms = _extract_holo_ligand_in_apo_frame(entry, structure, base_dir)
-    ca_coords_by_key = {
-        r.key: structure.ca_coords[i] for i, r in enumerate(structure.residues)
-    }
+    ca_coords_by_key = {r.key: structure.ca_coords[i] for i, r in enumerate(structure.residues)}
     hits = evaluate_top5_hits(
         proj.sites,
         allo_keys,
@@ -1013,6 +1035,18 @@ def _evaluate_single_target(
         native_max_ji = float(native_hits["max_ji_top5"])
         native_top5_hit = bool(native_hits["top5_hit"])
 
+    coarse_oracle_pr: float | None = None
+    block_recall5: float | None = None
+    if aligned_block_ids is not None:
+        coarse_oracle_pr, block_recall5 = compute_coarse_block_diagnostics(
+            structure,
+            aligned_scores,
+            aligned_block_ids.tolist(),
+            allo_keys,
+            ortho_keys=entry.orthosteric_residues,
+            exclude_keys=secondary_keys,
+        )
+
     n_draws = 200 if mode == "fast" else 10000
     c1 = negative_control_1_random_background(
         proj.per_residue_scores,
@@ -1025,8 +1059,7 @@ def _evaluate_single_target(
     allo_sites_idx: list[list[int]] | None = None
     if entry.allosteric_sites:
         mapped_sites = [
-            [structure.key_to_idx[k] for k in s if k in structure.key_to_idx]
-            for s in entry.allosteric_sites
+            [structure.key_to_idx[k] for k in s if k in structure.key_to_idx] for s in entry.allosteric_sites
         ]
         valid_mapped = [s for s in mapped_sites if len(s) >= 3]
         if valid_mapped:
@@ -1059,6 +1092,10 @@ def _evaluate_single_target(
             proj.surface_mask,
             solver,
             seed=seed,
+            n_replicates_graph=n_null_graph_replicates,
+            n_replicates_seed=n_null_seed_replicates,
+            obs_pr_auc=float(pr_auc),
+            obs_auroc=float(auroc),
             timeout_sec=timeout_sec,
             stall_timeout_sec=stall_timeout_sec,
         )
@@ -1074,6 +1111,7 @@ def _evaluate_single_target(
         n_residues=len(structure.residues),
         status="ok",
         runtime_sec=runtime_sec,
+        compute_breakdown=compute_breakdown,
         pr_auc=float(pr_auc),
         auroc=float(auroc),
         ef_5pct=float(ef_5pct),
@@ -1090,6 +1128,8 @@ def _evaluate_single_target(
         symmetry_collapsed_top5_hit=bool(sym_hits["top5_hit"]),
         native_pocket_max_ji_top5=native_max_ji,
         native_pocket_top5_hit=native_top5_hit,
+        coarse_oracle_ceiling_pr_auc=coarse_oracle_pr,
+        block_rank_recall_at_5=block_recall5,
         dca_min=hits["dca_min"],
         dcc_min=hits["dcc_min"],
         dca_hit_4a=hits["dca_hit_4a"],
@@ -1104,136 +1144,6 @@ def _evaluate_single_target(
         connectivity_validation=conn_val,
         covariates=covariates,
     )
-
-
-def _run_se3_permutation_invariance_check(
-    solver: AllostericSolver,
-    structure: CleanedStructure,
-    graph: GraphBundle,
-    entry: BenchmarkEntry,
-    orig_scores: np.ndarray,
-    *,
-    seed: int,
-    n_rotations: int = 2,
-    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
-    stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
-) -> dict[str, Any]:
-    """Check SE(3) rigid-body rotation+translation and residue-order permutation invariance."""
-    n = len(structure.residues)
-    effective_ortho = (
-        list(entry.orthosteric_residues) if solver.metadata.uses_orthosteric_seed else []
-    )
-    max_drift = 0.0
-    for rot_idx in range(max(1, int(n_rotations))):
-        rng = np.random.default_rng(seed + 9999 + rot_idx * 101)
-        q, _ = np.linalg.qr(rng.normal(size=(3, 3)))
-        if np.linalg.det(q) < 0:
-            q[:, 0] *= -1.0
-        rot = q
-        trans = np.array(
-            [13.7 + rot_idx * 5.1, -24.2 - rot_idx * 3.3, 8.9 + rot_idx * 2.7], dtype=np.float64
-        )
-
-        perm = rng.permutation(n)
-        inv_perm = np.empty(n, dtype=np.int64)
-        inv_perm[perm] = np.arange(n)
-
-        def _xform_pt(pt: np.ndarray, _rot: np.ndarray = rot, _trans: np.ndarray = trans) -> np.ndarray:
-            return pt @ _rot.T + _trans
-
-        new_residues = []
-        for old_i in perm:
-            r = structure.residues[int(old_i)]
-            ca_new = _xform_pt(np.asarray(r.ca_xyz, dtype=np.float64))
-            cb_new = _xform_pt(np.asarray(r.cb_or_centroid_xyz, dtype=np.float64))
-            new_residues.append(
-                r.model_copy(
-                    update={
-                        "ca_xyz": (float(ca_new[0]), float(ca_new[1]), float(ca_new[2])),
-                        "cb_or_centroid_xyz": (float(cb_new[0]), float(cb_new[1]), float(cb_new[2])),
-                    }
-                )
-            )
-
-        new_heavy = [
-            [(atom_name, elem, _xform_pt(xyz)) for atom_name, elem, xyz in structure.heavy_atoms_by_idx[int(old_i)]]
-            for old_i in perm
-        ]
-        new_struct = CleanedStructure(
-            pdb_id=structure.pdb_id,
-            cif_path="<in-memory-transformed>",
-            chains=list(structure.chains),
-            method=structure.method,
-            resolution_A=structure.resolution_A,
-            title=structure.title,
-            resolution_tier=structure.resolution_tier,
-            b_factor_valid=structure.b_factor_valid,
-            b_factor_reason=structure.b_factor_reason,
-            stripped_het_counts=dict(structure.stripped_het_counts),
-            residues=new_residues,
-            ca_coords=_xform_pt(structure.ca_coords[perm]),
-            cb_coords=_xform_pt(structure.cb_coords[perm]),
-            rsasa_array=structure.rsasa_array[perm].copy(),
-            ca_neighbors_10a_array=structure.ca_neighbors_10a_array[perm].copy(),
-            z_b_array=structure.z_b_array[perm].copy(),
-            ca_dmat=structure.ca_dmat[np.ix_(perm, perm)].copy(),
-            key_to_idx={r.key: idx for idx, r in enumerate(new_residues)},
-            heavy_atoms_by_idx=new_heavy,
-        )
-        new_graph = GraphBundle(
-            resolution_tier=graph.resolution_tier,
-            n_residues=graph.n_residues,
-            beta=graph.beta,
-            backbone_mask=graph.backbone_mask[np.ix_(perm, perm)].copy(),
-            noncovalent_mask=graph.noncovalent_mask[np.ix_(perm, perm)].copy(),
-            eps_matrix=graph.eps_matrix[np.ix_(perm, perm)].copy(),
-            weight_matrix=graph.weight_matrix[np.ix_(perm, perm)].copy(),
-            heavy_atom_edge_count=graph.heavy_atom_edge_count,
-            edge_class_counts=dict(graph.edge_class_counts),
-        )
-
-        try:
-            out = run_solver_with_watchdog(
-                solver,
-                new_struct,
-                new_graph,
-                list(effective_ortho),
-                seed=seed,
-                timeout_sec=timeout_sec,
-                stall_timeout_sec=stall_timeout_sec,
-            )
-            validated = SolverOutput.model_validate(out)
-            xform_scores_in_new_order, _ = _align_solver_output(new_struct, validated)
-            xform_scores_orig_order = xform_scores_in_new_order[inv_perm]
-            drift = float(np.max(np.abs(xform_scores_orig_order - orig_scores)))
-            if not math.isfinite(drift):
-                return {
-                    "target_id": entry.target_id,
-                    "n_chains": len(structure.chains),
-                    "n_rotations": int(n_rotations),
-                    "max_abs_score_drift": None,
-                    "passed": False,
-                    "error": "Non-finite score drift",
-                }
-            max_drift = max(max_drift, drift)
-        except Exception as exc:
-            return {
-                "target_id": entry.target_id,
-                "n_chains": len(structure.chains),
-                "n_rotations": int(n_rotations),
-                "max_abs_score_drift": None,
-                "passed": False,
-                "error": str(exc),
-            }
-
-    return {
-        "target_id": entry.target_id,
-        "n_chains": len(structure.chains),
-        "n_rotations": int(n_rotations),
-        "max_abs_score_drift": max_drift,
-        "passed": bool(math.isfinite(max_drift) and max_drift <= 1e-6),
-        "error": None,
-    }
 
 
 def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1284,30 +1194,16 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
         pr_vals = [float(r.pr_auc) for r in scored]
         dca_vals = [1.0 if r.dca_hit_4a else 0.0 for r in scored if r.dca_hit_4a is not None]
         dcc_vals = [1.0 if r.dcc_hit_10a else 0.0 for r in scored if r.dcc_hit_10a is not None]
-        oracle_vals = [
-            float(r.oracle_ceiling_max_ji)
-            for r in scored
-            if r.oracle_ceiling_max_ji is not None
-        ]
+        oracle_vals = [float(r.oracle_ceiling_max_ji) for r in scored if r.oracle_ceiling_max_ji is not None]
         sym_ji_vals = [
-            float(r.symmetry_collapsed_max_ji_top5)
-            for r in scored
-            if r.symmetry_collapsed_max_ji_top5 is not None
+            float(r.symmetry_collapsed_max_ji_top5) for r in scored if r.symmetry_collapsed_max_ji_top5 is not None
         ]
         sym_hit_vals = [
-            1.0 if r.symmetry_collapsed_top5_hit else 0.0
-            for r in scored
-            if r.symmetry_collapsed_top5_hit is not None
+            1.0 if r.symmetry_collapsed_top5_hit else 0.0 for r in scored if r.symmetry_collapsed_top5_hit is not None
         ]
-        nat_ji_vals = [
-            float(r.native_pocket_max_ji_top5)
-            for r in scored
-            if r.native_pocket_max_ji_top5 is not None
-        ]
+        nat_ji_vals = [float(r.native_pocket_max_ji_top5) for r in scored if r.native_pocket_max_ji_top5 is not None]
         nat_hit_vals = [
-            1.0 if r.native_pocket_top5_hit else 0.0
-            for r in scored
-            if r.native_pocket_top5_hit is not None
+            1.0 if r.native_pocket_top5_hit else 0.0 for r in scored if r.native_pocket_top5_hit is not None
         ]
         n_ok = sum(1 for r in scored if r.status == "ok")
         runtimes = [float(r.runtime_sec) for r in scored]
@@ -1330,22 +1226,12 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
             "top1_hit_rate": float(np.mean([1.0 if r.top1_hit else 0.0 for r in scored])),
             "top3_hit_rate": float(np.mean([1.0 if r.top3_hit else 0.0 for r in scored])),
             "top5_hit_rate": float(np.mean([1.0 if r.top5_hit else 0.0 for r in scored])),
-            "top1_any_overlap_rate": float(
-                np.mean([1.0 if r.top1_any_overlap else 0.0 for r in scored])
-            ),
-            "top3_any_overlap_rate": float(
-                np.mean([1.0 if r.top3_any_overlap else 0.0 for r in scored])
-            ),
-            "top5_any_overlap_rate": float(
-                np.mean([1.0 if r.top5_any_overlap else 0.0 for r in scored])
-            ),
+            "top1_any_overlap_rate": float(np.mean([1.0 if r.top1_any_overlap else 0.0 for r in scored])),
+            "top3_any_overlap_rate": float(np.mean([1.0 if r.top3_any_overlap else 0.0 for r in scored])),
+            "top5_any_overlap_rate": float(np.mean([1.0 if r.top5_any_overlap else 0.0 for r in scored])),
             "mean_oracle_ceiling_max_ji": float(np.mean(oracle_vals)) if oracle_vals else None,
-            "mean_symmetry_collapsed_max_ji_top5": (
-                float(np.mean(sym_ji_vals)) if sym_ji_vals else None
-            ),
-            "symmetry_collapsed_top5_hit_rate": (
-                float(np.mean(sym_hit_vals)) if sym_hit_vals else None
-            ),
+            "mean_symmetry_collapsed_max_ji_top5": (float(np.mean(sym_ji_vals)) if sym_ji_vals else None),
+            "symmetry_collapsed_top5_hit_rate": (float(np.mean(sym_hit_vals)) if sym_hit_vals else None),
             "mean_native_pocket_max_ji_top5": float(np.mean(nat_ji_vals)) if nat_ji_vals else None,
             "native_pocket_top5_hit_rate": float(np.mean(nat_hit_vals)) if nat_hit_vals else None,
             "n_native_pocket_evaluated": len(nat_ji_vals),
@@ -1357,7 +1243,7 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
         }
 
     def _agg_cluster_collapsed(subset: list[TargetEvalRecord]) -> dict[str, Any]:
-        """Stratum-pure family-cluster-collapsed equal-weight aggregate (Protocol v3.4)."""
+        """Stratum-pure family-cluster-collapsed equal-weight aggregate (Protocol v3.5)."""
         scored = [r for r in subset if r.pr_auc is not None and r.auroc is not None]
         if not scored:
             return {
@@ -1389,9 +1275,7 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
         return {
             "n_clusters": len(clusters),
             "n_targets": len(scored),
-            "multi_member_clusters": {
-                cid: len(recs) for cid, recs in clusters.items() if len(recs) > 1
-            },
+            "multi_member_clusters": {cid: len(recs) for cid, recs in clusters.items() if len(recs) > 1},
             "mean_pr_auc": _cmean(lambda r: float(r.pr_auc)),
             "mean_auroc": _cmean(lambda r: float(r.auroc)),
             "mean_ef_5pct": _cmean(lambda r: float(r.ef_5pct or 0.0)),
@@ -1409,8 +1293,7 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
     preformed = [r for r in non_blind if r.stratum == "preformed"]
     cryptic = [r for r in non_blind if r.stratum == "cryptic"]
     by_archetype = {
-        arch: _agg([r for r in non_blind if r.archetype == arch])
-        for arch in sorted({r.archetype for r in non_blind})
+        arch: _agg([r for r in non_blind if r.archetype == arch]) for arch in sorted({r.archetype for r in non_blind})
     }
     by_resolution_tier = {
         rt: _agg([r for r in non_blind if r.resolution_tier == rt])
@@ -1422,6 +1305,47 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
     n_failed_crash_total = sum(1 for r in records if r.status in CRASH_FAILURE_STATUSES)
     n_failed_degenerate_total = sum(1 for r in records if r.status == "failed_degenerate")
     ok_non_blind = [r for r in non_blind if r.status == "ok"]
+
+    # Aggregate paired Wilcoxon null_audit across N1, N2, N4 when evaluated.
+    null_audit: dict[str, Any] = {}
+    for n_key in ("N1_maslov_sneppen", "N2_distance_shell_shuffle", "N4_random_seed_patches"):
+        obs_prs: list[float] = []
+        null_prs: list[float] = []
+        z_prs: list[float] = []
+        obs_aus: list[float] = []
+        null_aus: list[float] = []
+        z_aus: list[float] = []
+        for r in ok_non_blind:
+            n_info = r.nulls.get(n_key) if isinstance(r.nulls, dict) else None
+            if not isinstance(n_info, dict) or not n_info.get("evaluated"):
+                continue
+            if r.pr_auc is not None and n_info.get("mean_pr_auc") is not None:
+                obs_prs.append(float(r.pr_auc))
+                null_prs.append(float(n_info["mean_pr_auc"]))
+                if n_info.get("z_pr_auc") is not None:
+                    z_prs.append(float(n_info["z_pr_auc"]))
+            if r.auroc is not None and n_info.get("mean_auroc") is not None:
+                obs_aus.append(float(r.auroc))
+                null_aus.append(float(n_info["mean_auroc"]))
+                if n_info.get("z_auroc") is not None:
+                    z_aus.append(float(n_info["z_auroc"]))
+        if obs_prs:
+            w_pr = paired_wilcoxon_signed_rank(obs_prs, null_prs)["p_one_sided_greater"] if len(obs_prs) >= 2 else None
+            w_au = paired_wilcoxon_signed_rank(obs_aus, null_aus)["p_one_sided_greater"] if len(obs_aus) >= 2 else None
+            null_audit[n_key] = {
+                "n_targets_evaluated": len(obs_prs),
+                "mean_obs_pr_auc": float(np.mean(obs_prs)),
+                "mean_null_pr_auc": float(np.mean(null_prs)),
+                "mean_delta_pr_auc": float(np.mean(np.asarray(obs_prs) - np.asarray(null_prs))),
+                "median_z_pr_auc": float(np.median(z_prs)) if z_prs else None,
+                "wilcoxon_pr_auc_p_greater": float(w_pr) if w_pr is not None else None,
+                "mean_obs_auroc": float(np.mean(obs_aus)) if obs_aus else None,
+                "mean_null_auroc": float(np.mean(null_aus)) if null_aus else None,
+                "mean_delta_auroc": (float(np.mean(np.asarray(obs_aus) - np.asarray(null_aus))) if obs_aus else None),
+                "median_z_auroc": float(np.median(z_aus)) if z_aus else None,
+                "wilcoxon_auroc_p_greater": float(w_au) if w_au is not None else None,
+            }
+
     aggregate = {
         "overall": _agg(non_blind),
         "completed_subset_diagnostic": _agg(ok_non_blind),
@@ -1430,6 +1354,7 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
         "cryptic": _agg(cryptic),
         "by_archetype": by_archetype,
         "by_resolution_tier": by_resolution_tier,
+        "null_audit": null_audit,
         "n_failed": sum(1 for r in records if r.status in FAILED_STATUSES),
         "n_timeout": sum(1 for r in records if r.status in TIMEOUT_FAILURE_STATUSES),
         "n_failed_stall": n_failed_stall_total,
@@ -1449,28 +1374,18 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
             "false": _agg([r for r in non_blind if r.covariates.get("assembly_truncated") is False]),
         },
         "stripped_metal_or_cofactor": {
-            "true": _agg(
-                [r for r in non_blind if r.covariates.get("stripped_metal_or_cofactor") is True]
-            ),
-            "false": _agg(
-                [r for r in non_blind if r.covariates.get("stripped_metal_or_cofactor") is False]
-            ),
+            "true": _agg([r for r in non_blind if r.covariates.get("stripped_metal_or_cofactor") is True]),
+            "false": _agg([r for r in non_blind if r.covariates.get("stripped_metal_or_cofactor") is False]),
         },
         "has_organic_cosolvent_in_pocket": {
-            "true": _agg(
-                [r for r in non_blind if r.covariates.get("has_organic_cosolvent_in_pocket") is True]
-            ),
-            "false": _agg(
-                [r for r in non_blind if r.covariates.get("has_organic_cosolvent_in_pocket") is False]
-            ),
+            "true": _agg([r for r in non_blind if r.covariates.get("has_organic_cosolvent_in_pocket") is True]),
+            "false": _agg([r for r in non_blind if r.covariates.get("has_organic_cosolvent_in_pocket") is False]),
         },
     }
 
     # Dynamic multi-member homolog_cluster breakdowns (never hardcodes dataset-specific cluster IDs).
     cluster_counts = Counter(
-        str(r.covariates.get("homolog_cluster"))
-        for r in non_blind
-        if r.covariates.get("homolog_cluster")
+        str(r.covariates.get("homolog_cluster")) for r in non_blind if r.covariates.get("homolog_cluster")
     )
     multi_member_breakdowns: dict[str, Any] = {}
     for cid in sorted(c for c, cnt in cluster_counts.items() if cnt >= 2):
@@ -1494,6 +1409,10 @@ def evaluate_solver(
     seed: int = 42,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
+    n_null_graph_replicates: int = 25,
+    n_null_seed_replicates: int = 10,
+    target_ids: Sequence[str] | None = None,
+    save_connectivity_dir: str | Path | None = None,
     verify_invariance: bool = False,
     confirm_one_shot_holdout: bool = False,
     unlock_tier3: bool = False,
@@ -1502,9 +1421,21 @@ def evaluate_solver(
     solver_sha256: str = "",
     output_path: str | Path | None = None,
 ) -> EvaluationRunReport:
-    """Evaluate an ``AllostericSolver`` blindly on a locked benchmark tier (Protocol v3.4)."""
+    """Evaluate an ``AllostericSolver`` blindly on a locked benchmark tier (Protocol v3.5).
+
+    Optionally restricts evaluation to an explicit non-empty ``target_ids`` subset
+    (validated strictly against the locked manifest) while preserving exact full-tier
+    ``manifest_sha256`` provenance and invariance verification.
+    """
     if mode not in ("fast", "full"):
         raise ValueError(f"Invalid mode '{mode}'. Expected 'fast' or 'full'.")
+    min_null_reps = 1 if mode == "full" else 0
+    n_null_graph_replicates = _validate_strict_int(
+        n_null_graph_replicates, "n_null_graph_replicates", min_value=min_null_reps
+    )
+    n_null_seed_replicates = _validate_strict_int(
+        n_null_seed_replicates, "n_null_seed_replicates", min_value=min_null_reps
+    )
 
     _enforce_holdout_guard(
         tier,
@@ -1517,7 +1448,20 @@ def evaluate_solver(
     metadata = SolverMetadata.model_validate(solver.metadata)
 
     root = Path(base_dir).resolve() if base_dir is not None else _default_repo_root()
+    conn_dir: Path | None = None
+    if save_connectivity_dir is not None:
+        conn_dir = Path(save_connectivity_dir)
+        if not conn_dir.is_absolute():
+            conn_dir = root / conn_dir
+
     manifest, manifest_sha, manifest_hashes = _load_and_verify_tier_manifest(root, tier)
+    entries_by_id = {e.target_id: e for e in manifest.entries}
+    selected_ids = validate_target_ids_selection(
+        [e.target_id for e in manifest.entries],
+        target_ids,
+        label=f"target_ids for tier '{tier}'",
+    )
+    selected_entries = [entries_by_id[tid] for tid in selected_ids]
     git_sha, git_dirty = _git_provenance(root)
 
     records: list[TargetEvalRecord] = []
@@ -1526,9 +1470,9 @@ def evaluate_solver(
     checked_oligomer = False
     checked_assembly = False
 
-    for entry in manifest.entries:
+    for entry in selected_entries:
         cif_path = root / entry.apo_cif_path
-        min_seq, max_seq = _entry_seq_bounds(entry)
+        min_seq, max_seq = entry_seq_bounds(entry)
         structure, raw_atoms = load_and_clean_structure_with_atoms(
             cif_path,
             chains=entry.apo_chains,
@@ -1539,9 +1483,7 @@ def evaluate_solver(
         graph = build_structural_graph(structure, beta=beta)
 
         # Runtime seed stripping: blind unseeded solvers physically cannot see orthosteric_residues.
-        effective_ortho = (
-            list(entry.orthosteric_residues) if metadata.uses_orthosteric_seed else []
-        )
+        effective_ortho = list(entry.orthosteric_residues) if metadata.uses_orthosteric_seed else []
         solver_out: SolverOutput | None = None
         err_msg: str | None = None
         fail_status: TargetFailureStatus = "failed_crash"
@@ -1558,8 +1500,6 @@ def evaluate_solver(
             )
             elapsed_sec = max(0.0, time.perf_counter() - t0)
             solver_out = SolverOutput.model_validate(raw_out)
-            if solver_out.runtime_sec == 0.0:
-                solver_out = solver_out.model_copy(update={"runtime_sec": elapsed_sec})
         except SolverStallError as exc:
             elapsed_sec = max(0.0, time.perf_counter() - t0)
             err_msg = f"Stall ({stall_timeout_sec:.1f}s): {exc}"
@@ -1587,11 +1527,14 @@ def evaluate_solver(
             solver=solver,
             timeout_sec=timeout_sec,
             stall_timeout_sec=stall_timeout_sec,
+            n_null_graph_replicates=n_null_graph_replicates,
+            n_null_seed_replicates=n_null_seed_replicates,
+            save_connectivity_dir=conn_dir,
             raw_atoms=raw_atoms,
         )
         records.append(rec)
 
-        # Protocol v3.4: Verify SE(3)+permutation invariance on a monomer,
+        # Protocol v3.5: Verify SE(3)+permutation invariance on a monomer,
         # multi-chain oligomer, AND biological assembly (_asm1.cif) when present.
         if (
             verify_invariance
@@ -1599,9 +1542,7 @@ def evaluate_solver(
             and solver_out is not None
             and rec.status == "ok"
         ):
-            is_assembly = ("_asm" in entry.apo_cif_path.lower()) or any(
-                "-" in c for c in structure.chains
-            )
+            is_assembly = ("_asm" in entry.apo_cif_path.lower()) or any("-" in c for c in structure.chains)
             is_oligo = len(structure.chains) > 1
             should_check = (
                 (not is_oligo and not checked_monomer)
@@ -1609,13 +1550,16 @@ def evaluate_solver(
                 or (is_assembly and not checked_assembly)
             )
             if should_check:
-                orig_scores, _ = _align_solver_output(structure, solver_out)
-                chk = _run_se3_permutation_invariance_check(
+                orig_scores, orig_cmat = align_solver_output(structure, solver_out)
+                orig_blocks = align_block_assignments(structure, solver_out)
+                chk = run_se3_permutation_invariance_check(
                     solver,
                     structure,
                     graph,
                     entry,
                     orig_scores,
+                    orig_cmat=orig_cmat,
+                    orig_block_assignments=orig_blocks,
                     seed=seed,
                     n_rotations=2,
                     timeout_sec=timeout_sec,
@@ -1624,6 +1568,8 @@ def evaluate_solver(
                 invariance_checks.append(chk)
                 if is_assembly:
                     checked_assembly = True
+                    if not is_oligo:
+                        checked_monomer = True
                 elif is_oligo:
                     checked_oligomer = True
                 else:
@@ -1633,17 +1579,21 @@ def evaluate_solver(
     if verify_invariance:
         if invariance_checks:
             valid_drifts = [
-                float(c["max_abs_score_drift"])
-                for c in invariance_checks
-                if c.get("max_abs_score_drift") is not None
+                float(c["max_abs_score_drift"]) for c in invariance_checks if c.get("max_abs_score_drift") is not None
+            ]
+            valid_cmat_drifts = [
+                float(c["max_abs_cmat_drift"]) for c in invariance_checks if c.get("max_abs_cmat_drift") is not None
             ]
             all_passed = all(bool(c.get("passed")) for c in invariance_checks)
             errors = [c["error"] for c in invariance_checks if c.get("error")]
             invariance_check = {
                 "target_id": invariance_checks[0]["target_id"],
                 "targets_checked": [c["target_id"] for c in invariance_checks],
+                "invariance_mode": metadata.invariance_mode,
                 "per_target": invariance_checks,
                 "max_abs_score_drift": max(valid_drifts) if valid_drifts else None,
+                "max_abs_cmat_drift": max(valid_cmat_drifts) if valid_cmat_drifts else None,
+                "cmat_checked": any(bool(c.get("cmat_checked")) for c in invariance_checks),
                 "passed": all_passed,
                 "error": errors[0] if errors else None,
             }
@@ -1651,8 +1601,11 @@ def evaluate_solver(
             invariance_check = {
                 "target_id": None,
                 "targets_checked": [],
+                "invariance_mode": metadata.invariance_mode,
                 "per_target": [],
                 "max_abs_score_drift": None,
+                "max_abs_cmat_drift": None,
+                "cmat_checked": False,
                 "passed": False,
                 "error": "No passing targets available for invariance check",
             }
@@ -1665,6 +1618,7 @@ def evaluate_solver(
         git_dirty=git_dirty,
         tier=tier,
         eval_mode=mode,
+        nulls_mode="live_full" if mode == "full" else "not_run",
         beta=float(beta),
         seed=int(seed),
         timeout_sec=float(timeout_sec),
@@ -1694,84 +1648,12 @@ def evaluate_solver(
     return report
 
 
-_EXPORTER_EXPORTS = frozenset(
-    {
-        "export_tier_inputs",
-        "evaluate_predictions_file",
-        "_validate_external_predictions_provenance",
-    }
-)
-_SPECIFICITY_EXPORTS = frozenset(
-    {
-        "evaluate_specificity",
-        "compute_specificity_summary",
-        "_compute_specificity_summary",
-        "canonical_pseudo_orthosteric_patch",
-        "_canonical_pseudo_orthosteric_patch",
-        "compute_within_protein_spatial_null_z",
-        "_compute_within_protein_spatial_null_z",
-    }
-)
-
-
-def __getattr__(name: str) -> Any:
-    """Backward-compatible lazy re-exports for split exporter & specificity modules."""
-    if name in _EXPORTER_EXPORTS:
-        from evalpipe import exporter
-
-        return getattr(exporter, name)
-    if name in _SPECIFICITY_EXPORTS:
-        from evalpipe import specificity
-
-        return getattr(specificity, name)
-    raise AttributeError(f"module 'evalpipe.runner' has no attribute {name!r}")
-
-
 __all__ = [
-    "DEFAULT_STALL_TIMEOUT_SEC",
-    "DEFAULT_TIMEOUT_SEC",
-    "DEFAULT_WATCHDOG_POLL_SEC",
     "HARNESS_VERSION",
     "MANIFEST_REL_PATHS",
-    "SolverComputeCeilingError",
-    "SolverStallError",
-    "_align_solver_output",
-    "_canonical_pseudo_orthosteric_patch",
-    "_compute_specificity_summary",
-    "_compute_within_protein_spatial_null_z",
-    "_default_repo_root",
-    "_enforce_holdout_guard",
-    "_entry_seq_bounds",
-    "_evaluate_single_target",
-    "_extract_docker_container_name",
-    "_extract_holo_ligand_in_apo_frame",
-    "_git_provenance",
-    "_inject_async_exception",
-    "_load_and_verify_tier_manifest",
-    "_match_chain_ca_pairs",
-    "_parse_ps_time_to_sec",
-    "_reap_docker_containers",
-    "_run_cmd_exact_rusage",
-    "_run_full_mode_nulls",
-    "_run_se3_permutation_invariance_check",
-    "_run_solver_with_watchdog",
-    "_sample_cumulative_cpu_and_descendants",
-    "_sample_docker_containers_cpu_pct",
-    "_sample_process_tree_ps",
-    "_summarize_connectivity_validation",
-    "_summarize_control2a",
-    "_summarize_records",
-    "_terminate_process_tree",
-    "_validate_external_predictions_provenance",
-    "canonical_pseudo_orthosteric_patch",
-    "compute_specificity_summary",
-    "compute_within_protein_spatial_null_z",
-    "evaluate_predictions_file",
     "evaluate_solver",
-    "evaluate_specificity",
-    "export_tier_inputs",
     "load_solver",
-    "run_monitored_subprocess",
-    "run_solver_with_watchdog",
-    "scaffold_solver",
+    "run_se3_permutation_invariance_check",
+    "verify_premeasurement_artifact_invariance",
+    "verify_stage2_hardware_invariance",
 ]

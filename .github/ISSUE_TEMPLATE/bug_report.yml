@@ -13,7 +13,7 @@ body:
       label: Affected Component
       options:
         - "src/evalpipe (Evaluation Harness)"
-        - "src/allostery (Core Solvers — classical / ml / dl / hybrid)"
+        - "src/allostery (Core Solvers — classical / ml / dl / hybrid / quantum)"
         - "submissions (Solver Sandbox)"
         - "data/benchmarks (Locked Manifests / Structures)"
         - "scripts / CI / Hygiene"

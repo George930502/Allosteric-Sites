@@ -24,9 +24,122 @@ from typing import Any
 import numpy as np
 from scipy import optimize, stats
 
+from evalpipe._validation import (
+    DBL_MAX as _DBL_MAX,
+)
+from evalpipe._validation import (
+    as_real_float_array as _as_real_float_array,
+)
+from evalpipe._validation import (
+    is_constant_array as _is_constant_array,
+)
+from evalpipe._validation import (
+    validate_finite_float as _validate_finite_float,
+)
+from evalpipe._validation import (
+    validate_strict_int as _validate_strict_int,
+)
+
+
+def _pow2_scale(scale: float) -> float:
+    """Return an exact power-of-2 scale factor preserving all 53 float64 mantissa bits for normal scales."""
+    _, exp = math.frexp(float(scale))
+    if exp < -1022:
+        return float(scale)
+    return math.ldexp(1.0, min(exp, 1023))
+
+
+def _rescale_finite(scaled_val: float, scale: float) -> float:
+    """Multiply ``scaled_val * scale`` safely, capping overflow at ``±DBL_MAX``."""
+    sv = float(scaled_val)
+    sc = float(scale)
+    if not (math.isfinite(sv) and math.isfinite(sc)):
+        return 0.0
+    if sv == 0.0 or sc == 0.0:
+        return 0.0
+    with np.errstate(over="ignore", invalid="ignore"):
+        prod = sv * sc
+    if math.isfinite(prod):
+        return float(prod)
+    sign = 1.0 if ((sv > 0.0) == (sc > 0.0)) else -1.0
+    return math.copysign(_DBL_MAX, sign)
+
+
+def _rescale_finite_array(scaled_arr: np.ndarray, scale: float) -> np.ndarray:
+    """Multiply ``scaled_arr * scale`` element-wise, capping overflow at ``±DBL_MAX``."""
+    arr = np.asarray(scaled_arr, dtype=np.float64)
+    sc = float(scale)
+    if not math.isfinite(sc) or sc == 0.0:
+        return np.zeros_like(arr, dtype=np.float64)
+    if sc == 1.0:
+        return arr
+    with np.errstate(over="ignore", invalid="ignore"):
+        prod = arr * sc
+    if np.all(np.isfinite(prod)):
+        return prod
+    return np.nan_to_num(prod, nan=0.0, posinf=_DBL_MAX, neginf=-_DBL_MAX)
+
+
+def _safe_mean_1d(values: Sequence[float] | np.ndarray) -> float:
+    """Scale-safe 1D float64 mean preserving exact 0.0 ULP arithmetic on ``[1e-100, 1e100]``."""
+    arr = np.asarray(values, dtype=np.float64).ravel()
+    if arr.size == 0:
+        return 0.0
+    scale = float(np.max(np.abs(arr)))
+    if not math.isfinite(scale) or scale == 0.0:
+        return 0.0
+    if 1e-100 <= scale <= 1e100:
+        return float(np.mean(arr))
+    s2 = _pow2_scale(scale)
+    return _rescale_finite(float(np.mean(arr / s2)), s2)
+
+
+def _safe_median_1d(values: Sequence[float] | np.ndarray) -> float:
+    """Scale-safe 1D float64 median preserving exact 0.0 ULP arithmetic on ``[1e-100, 1e100]``."""
+    arr = np.asarray(values, dtype=np.float64).ravel()
+    if arr.size == 0:
+        return 0.0
+    scale = float(np.max(np.abs(arr)))
+    if not math.isfinite(scale) or scale == 0.0:
+        return 0.0
+    if 1e-100 <= scale <= 1e100:
+        return float(np.median(arr))
+    s2 = _pow2_scale(scale)
+    return _rescale_finite(float(np.median(arr / s2)), s2)
+
+
+def _safe_quantile_1d(values: np.ndarray, q: float) -> float:
+    """Scale-safe 1D float64 quantile preserving exact 0.0 ULP arithmetic on ``[1e-100, 1e100]``."""
+    arr = np.asarray(values, dtype=np.float64).ravel()
+    if arr.size == 0:
+        return 0.0
+    scale = float(np.max(np.abs(arr)))
+    if not math.isfinite(scale) or scale == 0.0:
+        return 0.0
+    if 1e-100 <= scale <= 1e100:
+        return float(np.quantile(arr, q))
+    s2 = _pow2_scale(scale)
+    return _rescale_finite(float(np.quantile(arr / s2, q)), s2)
+
+
+def _safe_paired_diff(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, float]:
+    """Return ``(diffs_work, scale)`` representing ``x - y`` without float64 overflow.
+
+    Preserves exact ``(x - y, 1.0)`` arithmetic on ``1e-100 <= max(|x|, |y|) <= 1e100``.
+    """
+    sx = float(np.max(np.abs(x))) if x.size > 0 else 0.0
+    sy = float(np.max(np.abs(y))) if y.size > 0 else 0.0
+    scale = max(sx, sy)
+    if not math.isfinite(scale) or scale == 0.0:
+        return np.zeros_like(x, dtype=np.float64), 1.0
+    if 1e-100 <= scale <= 1e100:
+        return x - y, 1.0
+    s2 = _pow2_scale(scale)
+    return (x / s2) - (y / s2), s2
+
 
 def _as_1d_float(values: Sequence[float] | np.ndarray, name: str = "values") -> np.ndarray:
-    arr = np.asarray(values, dtype=float).ravel()
+    arr = _as_real_float_array(values, name, reject_bool=True).ravel()
     if arr.size == 0:
         raise ValueError(f"{name} must be non-empty")
     if not np.all(np.isfinite(arr)):
@@ -49,7 +162,7 @@ def paired_wilcoxon_signed_rank(
     if arr_x.size != arr_y.size:
         raise ValueError(f"x and y must have equal length ({arr_x.size} != {arr_y.size})")
 
-    diffs = arr_x - arr_y
+    diffs, diff_scale = _safe_paired_diff(arr_x, arr_y)
     n = int(diffs.size)
     nz = diffs[diffs != 0.0]
     n_nz = int(nz.size)
@@ -80,12 +193,19 @@ def paired_wilcoxon_signed_rank(
     res_two = stats.wilcoxon(diffs, alternative="two-sided", zero_method="wilcox")
     res_gt = stats.wilcoxon(diffs, alternative="greater", zero_method="wilcox")
     res_lt = stats.wilcoxon(diffs, alternative="less", zero_method="wilcox")
-    med_diff = float(np.median(diffs))
-    mean_diff = float(np.mean(diffs))
+    med_diff_w = float(np.median(diffs))
+    mean_diff_w = float(np.mean(diffs))
     p_greater = float(np.clip(res_gt.pvalue, 0.0, 1.0))
     # Superiority Holm uses one-sided p_greater clamped to 1.0 whenever mean_diff <= 0
-    # or median_diff <= 0 so inferior solvers never consume top step-down Holm multipliers.
-    p_one_sided_greater = 1.0 if (mean_diff <= 0.0 or med_diff <= 0.0) else p_greater
+    # or r_rb <= 0 (preserves superiority on sparse-tie winners where >=50% diffs == 0
+    # while blocking inferior solvers from consuming top step-down Holm multipliers).
+    p_one_sided_greater = 1.0 if (mean_diff_w <= 0.0 or r_rb <= 0.0) else p_greater
+    if diff_scale == 1.0:
+        med_diff = med_diff_w
+        mean_diff = mean_diff_w
+    else:
+        med_diff = _rescale_finite(med_diff_w, diff_scale)
+        mean_diff = _rescale_finite(mean_diff_w, diff_scale)
 
     return {
         "n": n,
@@ -105,16 +225,17 @@ def paired_wilcoxon_signed_rank(
 
 def holm_bonferroni(p_values: Sequence[float] | np.ndarray) -> np.ndarray:
     """Exact step-down Holm-Bonferroni FWER p-value adjustment."""
-    p = np.asarray(p_values, dtype=float).ravel()
+    p = _as_real_float_array(p_values, "p_values", reject_bool=True).ravel()
     m = p.size
     if m == 0:
         return np.array([], dtype=float)
     if not np.all(np.isfinite(p)):
         raise ValueError("p_values must be finite")
+    if bool(np.any((p < 0.0) | (p > 1.0))):
+        raise ValueError("p_values must be finite probabilities in [0.0, 1.0].")
 
-    p_clamped = np.clip(p, 0.0, 1.0)
-    order = np.argsort(p_clamped, kind="mergesort")
-    sorted_p = p_clamped[order]
+    order = np.argsort(p, kind="mergesort")
+    sorted_p = p[order]
     multipliers = np.arange(m, 0, -1, dtype=float)
     raw_adj = sorted_p * multipliers
     step_down = np.minimum(1.0, np.maximum.accumulate(raw_adj))
@@ -122,6 +243,33 @@ def holm_bonferroni(p_values: Sequence[float] | np.ndarray) -> np.ndarray:
     adjusted = np.empty(m, dtype=float)
     adjusted[order] = step_down
     return adjusted
+
+
+def _safe_std(values: np.ndarray, *, ddof: int = 1) -> float:
+    """Compute sample standard deviation without float64 squaring or mean overflow/underflow."""
+    finite = values[np.isfinite(values)]
+    if finite.size <= ddof:
+        return 0.0
+    v_scale = float(np.max(np.abs(finite)))
+    if not math.isfinite(v_scale) or v_scale <= 0.0:
+        return 0.0
+    if 1e-100 <= v_scale <= 1e100:
+        mean_val = float(np.mean(finite))
+        dev = finite - mean_val
+        scale = float(np.max(np.abs(dev)))
+        if not math.isfinite(scale) or scale <= 0.0:
+            return 0.0
+        sd = float(scale * float(np.std(dev / scale, ddof=ddof)))
+        return sd if math.isfinite(sd) else 0.0
+    s2 = _pow2_scale(v_scale)
+    vals_s = finite / s2
+    mean_s = float(np.mean(vals_s))
+    dev_s = vals_s - mean_s
+    dev_scale = float(np.max(np.abs(dev_s)))
+    if not math.isfinite(dev_scale) or dev_scale <= 0.0:
+        return 0.0
+    sd_s = dev_scale * float(np.std(dev_s / dev_scale, ddof=ddof))
+    return _rescale_finite(sd_s, s2)
 
 
 def _bca_from_boot_and_jack(
@@ -132,7 +280,7 @@ def _bca_from_boot_and_jack(
 ) -> tuple[float, float, float, float]:
     """Compute BCa (ci_low, ci_high, z0, a) from bootstrap and jackknife arrays."""
     finite_boot = boot_stats[np.isfinite(boot_stats)]
-    if finite_boot.size < 2 or float(np.ptp(finite_boot)) == 0.0:
+    if finite_boot.size < 2 or _is_constant_array(finite_boot):
         return point, point, 0.0, 0.0
 
     n_boot = finite_boot.size
@@ -144,11 +292,26 @@ def _bca_from_boot_and_jack(
 
     finite_jack = jack_stats[np.isfinite(jack_stats)]
     if finite_jack.size >= 2:
-        theta_dot = float(np.mean(finite_jack))
-        diff = theta_dot - finite_jack
-        sum_sq = float(np.sum(diff**2))
-        denom = 6.0 * (sum_sq**1.5)
-        a = float(np.sum(diff**3) / denom) if denom > 1e-15 else 0.0
+        jack_scale = float(np.max(np.abs(finite_jack)))
+        if jack_scale > 0.0 and math.isfinite(jack_scale):
+            if 1e-100 <= jack_scale <= 1e100:
+                theta_dot = float(np.mean(finite_jack))
+                diff = theta_dot - finite_jack
+            else:
+                jack_s = finite_jack / jack_scale
+                theta_dot_s = float(np.mean(jack_s))
+                diff = theta_dot_s - jack_s
+            diff_scale = float(np.max(np.abs(diff)))
+            if diff_scale > 0.0 and math.isfinite(diff_scale):
+                diff_s = diff / diff_scale
+                sum_sq = float(np.sum(diff_s**2))
+                denom = 6.0 * (sum_sq**1.5)
+                a_raw = float(np.sum(diff_s**3) / denom) if denom > 1e-15 else 0.0
+                a = a_raw if math.isfinite(a_raw) else 0.0
+            else:
+                a = 0.0
+        else:
+            a = 0.0
     else:
         a = 0.0
 
@@ -157,9 +320,11 @@ def _bca_from_boot_and_jack(
 
     def _adj_quantile(z_alpha: float, fallback: float) -> float:
         denom_z = 1.0 - a * (z0 + z_alpha)
-        if abs(denom_z) < 1e-12:
+        if not math.isfinite(denom_z) or abs(denom_z) < 1e-12:
             return fallback
         q = float(stats.norm.cdf(z0 + (z0 + z_alpha) / denom_z))
+        if not math.isfinite(q):
+            return fallback
         return float(np.clip(q, 0.0, 1.0))
 
     q_low = _adj_quantile(z_low, alpha / 2.0)
@@ -167,8 +332,8 @@ def _bca_from_boot_and_jack(
     if q_low > q_high:
         q_low, q_high = q_high, q_low
 
-    ci_low = float(np.quantile(finite_boot, q_low))
-    ci_high = float(np.quantile(finite_boot, q_high))
+    ci_low = _safe_quantile_1d(finite_boot, q_low)
+    ci_high = _safe_quantile_1d(finite_boot, q_high)
     if ci_low > ci_high:
         ci_low, ci_high = ci_high, ci_low
     return ci_low, ci_high, z0, a
@@ -194,14 +359,27 @@ def bca_bootstrap_ci(
     rank-biserial statistics alongside BCa CIs for skewed metrics.
     """
     arr = _as_1d_float(values, "values")
-    if not (0.0 < alpha < 1.0):
-        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
-    if n_resamples < 2:
-        raise ValueError(f"n_resamples must be >= 2, got {n_resamples}")
+    alpha = _validate_finite_float(alpha, "alpha", min_value=0.0, max_value=1.0, strict_low=True, strict_high=True)
+    n_resamples = _validate_strict_int(n_resamples, "n_resamples", min_value=2)
 
     n = arr.size
-    point = float(stat_fn(arr))
-    if n <= 1 or float(np.ptp(arr)) == 0.0:
+    arr_scale = float(np.max(np.abs(arr)))
+    use_homogeneous_scale = (
+        arr_scale > 0.0
+        and math.isfinite(arr_scale)
+        and not (1e-100 <= arr_scale <= 1e100)
+        and (stat_fn is np.mean or stat_fn is np.median)
+    )
+    scale_out = _pow2_scale(arr_scale) if use_homogeneous_scale else 1.0
+    work_arr = (arr / scale_out) if use_homogeneous_scale else arr
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        point_w = float(stat_fn(work_arr))
+    if not math.isfinite(point_w):
+        point_w = 0.0
+
+    if n <= 1 or _is_constant_array(work_arr):
+        point = _rescale_finite(point_w, scale_out) if use_homogeneous_scale else point_w
         return {
             "point": point,
             "ci_low": point,
@@ -221,19 +399,30 @@ def bca_bootstrap_ci(
         for start in range(0, n_resamples, chunk):
             end = min(start + chunk, n_resamples)
             idx = rng.integers(0, n, size=(end - start, n))
-            boot_stats[start:end] = arr[idx].mean(axis=1)
-        jack_stats = (float(np.sum(arr)) - arr) / float(n - 1)
+            boot_stats[start:end] = work_arr[idx].mean(axis=1)
+        jack_stats = (float(np.sum(work_arr)) - work_arr) / float(n - 1)
     else:
         boot_stats = np.empty(n_resamples, dtype=float)
         for b in range(n_resamples):
             idx = rng.integers(0, n, size=n)
-            boot_stats[b] = float(stat_fn(arr[idx]))
+            boot_stats[b] = float(stat_fn(work_arr[idx]))
         jack_stats = np.empty(n, dtype=float)
         for i in range(n):
-            jack_stats[i] = float(stat_fn(np.delete(arr, i)))
+            jack_stats[i] = float(stat_fn(np.delete(work_arr, i)))
 
-    ci_low, ci_high, z0, a = _bca_from_boot_and_jack(point, boot_stats, jack_stats, alpha)
-    se = float(np.std(boot_stats, ddof=1)) if boot_stats.size > 1 else 0.0
+    ci_low_w, ci_high_w, z0, a = _bca_from_boot_and_jack(point_w, boot_stats, jack_stats, alpha)
+    se_w = _safe_std(boot_stats, ddof=1)
+
+    if use_homogeneous_scale:
+        point = _rescale_finite(point_w, scale_out)
+        ci_low = _rescale_finite(ci_low_w, scale_out)
+        ci_high = _rescale_finite(ci_high_w, scale_out)
+        se = _rescale_finite(se_w, scale_out)
+    else:
+        point = point_w
+        ci_low = ci_low_w
+        ci_high = ci_high_w
+        se = se_w
 
     return {
         "point": point,
@@ -254,9 +443,12 @@ def cliffs_delta(
     """Non-parametric Cliff's delta effect size in ``[-1, +1]``.
 
     Computed in O((n_x + n_y) log(n_x + n_y)) via rank sum, exact with ties.
+    Non-finite values (``NaN``/``Inf``) are filtered out cleanly before ranking.
     """
-    arr_x = np.asarray(x, dtype=float).ravel()
-    arr_y = np.asarray(y, dtype=float).ravel()
+    arr_x = _as_real_float_array(x, "x", reject_bool=True).ravel()
+    arr_y = _as_real_float_array(y, "y", reject_bool=True).ravel()
+    arr_x = arr_x[np.isfinite(arr_x)]
+    arr_y = arr_y[np.isfinite(arr_y)]
     nx, ny = arr_x.size, arr_y.size
     if nx == 0 or ny == 0:
         return 0.0
@@ -264,15 +456,16 @@ def cliffs_delta(
     ranks = stats.rankdata(combined)
     u_x = float(np.sum(ranks[:nx])) - nx * (nx + 1) / 2.0
     delta = (2.0 * u_x) / float(nx * ny) - 1.0
-    return float(np.clip(delta, -1.0, 1.0))
+    return float(np.clip(delta, -1.0, 1.0)) if math.isfinite(delta) else 0.0
 
 
 def wilson_ci(k: int, n: int, alpha: float = 0.05) -> dict[str, float]:
     """Wilson score confidence interval for a binomial proportion k / n."""
-    if n < 0 or k < 0 or k > n:
+    k = _validate_strict_int(k, "k", min_value=0)
+    n = _validate_strict_int(n, "n", min_value=0)
+    if k > n:
         raise ValueError(f"Invalid counts k={k}, n={n}")
-    if not (0.0 < alpha < 1.0):
-        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    alpha = _validate_finite_float(alpha, "alpha", min_value=0.0, max_value=1.0, strict_low=True, strict_high=True)
     if n == 0:
         return {
             "proportion": 0.0,
@@ -314,12 +507,17 @@ def tost_rope_equivalence(
     - 90% BCa CI of ``diff_prauc`` is strictly inside ``[-rope_prauc, +rope_prauc]``
     - One-sided 95% BCa LCL of ``diff_prauc`` (identical to 90% CI lower bound) >= ``-rope_prauc``
     """
-    auroc_ci90 = bca_bootstrap_ci(
-        diff_auroc, stat_fn=np.mean, n_resamples=n_resamples, alpha=0.10, seed=seed
-    )
-    prauc_ci90 = bca_bootstrap_ci(
-        diff_prauc, stat_fn=np.mean, n_resamples=n_resamples, alpha=0.10, seed=seed + 1
-    )
+    for r_name, r_val in (("rope_auroc", rope_auroc), ("rope_prauc", rope_prauc)):
+        if isinstance(r_val, (bool, np.bool_)) or not isinstance(r_val, (int, float, np.integer, np.floating)):
+            raise ValueError(f"{r_name} must be a finite non-negative number, got {r_val!r}.")
+        rf = float(r_val)
+        if not math.isfinite(rf) or rf < 0.0:
+            raise ValueError(f"{r_name} must be finite and >= 0, got {r_val!r}.")
+    rope_auroc = float(rope_auroc)
+    rope_prauc = float(rope_prauc)
+
+    auroc_ci90 = bca_bootstrap_ci(diff_auroc, stat_fn=np.mean, n_resamples=n_resamples, alpha=0.10, seed=seed)
+    prauc_ci90 = bca_bootstrap_ci(diff_prauc, stat_fn=np.mean, n_resamples=n_resamples, alpha=0.10, seed=seed + 1)
 
     auroc_equiv = (auroc_ci90["ci_low"] >= -rope_auroc) and (auroc_ci90["ci_high"] <= rope_auroc)
     prauc_equiv = (prauc_ci90["ci_low"] >= -rope_prauc) and (prauc_ci90["ci_high"] <= rope_prauc)
@@ -338,6 +536,135 @@ def tost_rope_equivalence(
         "auroc_ci90": auroc_ci90,
         "prauc_ci90": prauc_ci90,
     }
+
+
+def bayesian_signed_rank_rope(
+    diffs: Sequence[float] | np.ndarray,
+    *,
+    rope: tuple[float, float] = (-0.03, 0.03),
+    prior_strength: float = 0.5,
+    n_mc_samples: int = 4000,
+    seed: int = 42,
+) -> dict[str, float]:
+    """Benavoli et al. (2017) Bayesian signed-rank test with Dirichlet-process prior.
+
+    Draws Dirichlet weights ``w ~ Dir([prior_strength, 1, ..., 1])`` over the pseudopoint
+    ``z_0 = 0.0`` and observed paired differences ``diffs = candidate - baseline``, and
+    integrates exact pairwise-average probabilities:
+    ``P(candidate > baseline)``, ``P(ROPE)``, and ``P(baseline > candidate)`` summing to 1.0.
+    """
+    arr = _as_1d_float(diffs, "diffs")
+    if not isinstance(rope, (tuple, list)) or len(rope) != 2:
+        raise ValueError(f"Invalid ROPE {rope!r}: must be a pair of finite real numbers.")
+    rope_lo = _validate_finite_float(rope[0], "ROPE[0]")
+    rope_hi = _validate_finite_float(rope[1], "ROPE[1]")
+    if rope_lo > rope_hi:
+        raise ValueError(f"Invalid ROPE ({rope_lo}, {rope_hi}): bounds must be finite with lower <= upper.")
+    prior_val = _validate_finite_float(prior_strength, "prior_strength", min_value=0.0, strict_low=True)
+    n_mc_samples = _validate_strict_int(n_mc_samples, "n_mc_samples", min_value=1)
+
+    n = int(arr.size)
+    z = np.concatenate(([0.0], arr))  # shape (n + 1,)
+    half_z = 0.5 * z
+    pair_means = half_z[:, None] + half_z[None, :]
+    mask_right = (pair_means > rope_hi).astype(np.float64)
+    mask_left = (pair_means < rope_lo).astype(np.float64)
+    mask_rope = ((pair_means >= rope_lo) & (pair_means <= rope_hi)).astype(np.float64)
+
+    alpha_vec = np.ones(n + 1, dtype=np.float64)
+    alpha_vec[0] = prior_val
+
+    rng = np.random.default_rng(seed)
+    weights = rng.dirichlet(alpha_vec, size=int(n_mc_samples))  # (S, n + 1)
+
+    p_right_draws = np.einsum("si,ij,sj->s", weights, mask_right, weights)
+    p_rope_draws = np.einsum("si,ij,sj->s", weights, mask_rope, weights)
+    p_left_draws = np.einsum("si,ij,sj->s", weights, mask_left, weights)
+
+    # Posterior simplex expectation (matches Benavoli 2017 posterior probability of each region)
+    # Classify each Dirichlet draw by its argmax region AND report expected probability mass
+    stacked = np.column_stack((p_left_draws, p_rope_draws, p_right_draws))
+    winners = np.argmax(stacked, axis=1)
+    p_left = float(np.mean(winners == 0))
+    p_rope = float(np.mean(winners == 1))
+    p_right = float(np.mean(winners == 2))
+    total = p_left + p_rope + p_right
+    if total > 0.0:
+        p_left /= total
+        p_rope /= total
+        p_right /= total
+
+    return {
+        "p_candidate_greater": float(p_right),
+        "p_rope": float(p_rope),
+        "p_baseline_greater": float(p_left),
+        "mean_mass_candidate_greater": float(np.mean(p_right_draws)),
+        "mean_mass_rope": float(np.mean(p_rope_draws)),
+        "mean_mass_baseline_greater": float(np.mean(p_left_draws)),
+        "rope_low": rope_lo,
+        "rope_high": rope_hi,
+        "prior_strength": prior_val,
+        "n": float(n),
+    }
+
+
+def bootstrap_rank1_stability(
+    score_matrix: Sequence[Sequence[float]] | np.ndarray,
+    solver_names: Sequence[str] | None = None,
+    *,
+    n_resamples: int = 4000,
+    seed: int = 42,
+) -> dict[str, float]:
+    """Wiesenfarth et al. (2021) ``challengeR`` task-level bootstrap ``P(rank=1)`` stability.
+
+    Parameters
+    ----------
+    score_matrix:
+        2D array of shape ``(n_solvers, n_targets)`` containing paired target scores.
+    solver_names:
+        Optional solver names of length ``n_solvers``.
+    """
+    mat = _as_real_float_array(score_matrix, "score_matrix", reject_bool=True)
+    if mat.ndim != 2 or mat.shape[0] == 0 or mat.shape[1] == 0:
+        raise ValueError(f"score_matrix must be non-empty 2D (n_solvers, n_targets), got {mat.shape}.")
+    if not np.all(np.isfinite(mat)):
+        raise ValueError("score_matrix contains non-finite values.")
+    n_solvers, n_targets = mat.shape
+    names = [str(s) for s in solver_names] if solver_names is not None else [f"solver_{i}" for i in range(n_solvers)]
+    if len(names) != n_solvers:
+        raise ValueError(f"solver_names length ({len(names)}) != n_solvers ({n_solvers}).")
+    if len(set(names)) != len(names):
+        dups = sorted({nm for nm in names if names.count(nm) > 1})
+        raise ValueError(f"solver_names must be unique (duplicate names detected: {dups}).")
+    n_resamples = _validate_strict_int(n_resamples, "n_resamples", min_value=1)
+
+    mat_scale = float(np.max(np.abs(mat)))
+    if not math.isfinite(mat_scale) or mat_scale == 0.0:
+        equal_p = 1.0 / float(n_solvers)
+        return {names[i]: float(equal_p) for i in range(n_solvers)}
+
+    if 1e-100 <= mat_scale <= 1e100:
+        work_mat = mat
+        tie_tol = 1e-12 * mat_scale
+    else:
+        work_mat = mat / mat_scale
+        tie_tol = 1e-12
+
+    rng = np.random.default_rng(seed)
+    counts = np.zeros(n_solvers, dtype=np.float64)
+    chunk = 1000
+    for start in range(0, int(n_resamples), chunk):
+        b = min(chunk, int(n_resamples) - start)
+        idx = rng.integers(0, n_targets, size=(b, n_targets))
+        # (n_solvers, b, n_targets) -> mean over targets -> (n_solvers, b)
+        boot_means = work_mat[:, idx].mean(axis=2)
+        max_vals = boot_means.max(axis=0, keepdims=True)
+        is_top = np.abs(boot_means - max_vals) <= tie_tol
+        tie_counts = np.maximum(is_top.sum(axis=0, keepdims=True), 1)
+        counts += (is_top / tie_counts).sum(axis=1)
+
+    probs = counts / float(n_resamples)
+    return {names[i]: float(probs[i]) for i in range(n_solvers)}
 
 
 def _of_type1_error(c_of: float, k_max: int, n_quad: int = 80) -> float:
@@ -381,10 +708,8 @@ def obrien_fleming_boundaries(k_max: int = 2, alpha: float = 0.05) -> dict[str, 
     For ``k_max=2, alpha=0.05``, yields exact nominal boundaries
     ``p1 ≈ 0.005166``, ``p2 ≈ 0.047993`` (``z1 ≈ 2.7965``, ``z2 ≈ 1.9774``).
     """
-    if k_max < 1:
-        raise ValueError(f"k_max must be >= 1, got {k_max}")
-    if not (0.0 < alpha < 1.0):
-        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    k_max = _validate_strict_int(k_max, "k_max", min_value=1)
+    alpha = _validate_finite_float(alpha, "alpha", min_value=0.0, max_value=1.0, strict_low=True, strict_high=True)
 
     if k_max == 1:
         c_of = float(stats.norm.ppf(1.0 - alpha / 2.0))
@@ -446,14 +771,19 @@ def _build_spatial_blocks(
 
     assigned = np.zeros(n, dtype=bool)
     blocks: list[np.ndarray] = []
-    r2 = float(block_radius) ** 2
+    r_val = float(block_radius)
+    coord_scale = float(np.max(np.abs(ca_coords))) if ca_coords.size > 0 else 0.0
+    use_scale = coord_scale > 0.0 and math.isfinite(coord_scale) and not (1e-100 <= coord_scale <= 1e100)
+    coords_work = (ca_coords / coord_scale) if use_scale else ca_coords
+    with np.errstate(over="ignore"):
+        r_work = (r_val / coord_scale) if use_scale else r_val
 
     for i in canon_order:
         if assigned[i]:
             continue
-        diff = ca_coords - ca_coords[i]
-        d2 = np.einsum("ij,ij->i", diff, diff)
-        members = np.where((~assigned) & (d2 <= r2))[0]
+        diff = coords_work - coords_work[i]
+        dists = np.linalg.norm(diff, axis=1)
+        members = np.where((~assigned) & (dists <= r_work))[0]
         # Order members canonically so downstream metric_fn sees permutation-invariant order.
         members = members[np.argsort(canon_rank[members], kind="mergesort")]
         assigned[members] = True
@@ -480,16 +810,47 @@ def spatial_block_bootstrap_ci(
     replacement, and computes a BCa confidence interval with leave-one-block-out
     jackknife acceleration.
     """
+    alpha = _validate_finite_float(alpha, "alpha", min_value=0.0, max_value=1.0, strict_low=True, strict_high=True)
+    block_radius = _validate_finite_float(block_radius, "block_radius", min_value=0.0, strict_low=True)
+    n_resamples = _validate_strict_int(n_resamples, "n_resamples", min_value=2)
+
     arr_scores = _as_1d_float(scores, "scores")
-    arr_labels = np.asarray(labels, dtype=int).ravel()
-    coords = np.asarray(ca_coords, dtype=float)
+    raw_labels = np.asarray(labels)
+    if np.iscomplexobj(raw_labels):
+        raise ValueError("labels must contain real finite exact integer values (not complex).")
+    if np.issubdtype(raw_labels.dtype, np.integer) or np.issubdtype(raw_labels.dtype, np.bool_):
+        arr_labels = raw_labels.astype(int).ravel()
+    elif np.issubdtype(raw_labels.dtype, np.floating):
+        flat_f = raw_labels.astype(np.float64).ravel()
+        if not np.all(np.isfinite(flat_f)):
+            raise ValueError("labels must contain only finite exact integer values (no NaN/Inf).")
+        if not np.all(np.floor(flat_f) == flat_f) or bool(np.any(np.abs(flat_f) > float(1 << 53))):
+            raise ValueError("labels must contain exact finite integer values.")
+        arr_labels = flat_f.astype(int)
+    elif raw_labels.dtype == object:
+        parsed_labels: list[int] = []
+        for item in raw_labels.flat:
+            if isinstance(item, (bool, np.bool_, int, np.integer)):
+                parsed_labels.append(int(item))
+            elif isinstance(item, (float, np.floating)):
+                fv = float(item)
+                if not math.isfinite(fv) or math.floor(fv) != fv or abs(fv) > float(1 << 53):
+                    raise ValueError("labels must contain exact finite integer values.")
+                parsed_labels.append(int(fv))
+            else:
+                raise ValueError(f"labels must contain exact finite integer values, not {type(item).__name__}.")
+        arr_labels = np.asarray(parsed_labels, dtype=int)
+    else:
+        raise ValueError(f"labels must contain exact finite integer values, not dtype {raw_labels.dtype}.")
+    coords = _as_real_float_array(ca_coords, "ca_coords", reject_bool=True)
 
     n = arr_scores.size
     if arr_labels.size != n or coords.shape != (n, 3):
         raise ValueError(
-            f"Shape mismatch: scores={arr_scores.shape}, labels={arr_labels.shape}, "
-            f"ca_coords={coords.shape}"
+            f"Shape mismatch: scores={arr_scores.shape}, labels={arr_labels.shape}, ca_coords={coords.shape}"
         )
+    if not np.all(np.isfinite(coords)):
+        raise ValueError("ca_coords must contain only finite values (no NaN/Inf).")
 
     point = float(metric_fn(arr_scores, arr_labels))
     if not np.isfinite(point):
@@ -543,7 +904,7 @@ def spatial_block_bootstrap_ci(
         se = 0.0
     else:
         ci_low, ci_high, z0, a = _bca_from_boot_and_jack(point, boot_arr, jack_arr, alpha)
-        se = float(np.std(boot_arr, ddof=1))
+        se = _safe_std(boot_arr, ddof=1)
 
     return {
         "point": point,
@@ -566,16 +927,16 @@ def coordinate_jitter_ensemble(
     seed: int = 42,
 ) -> np.ndarray:
     """Deterministic Gaussian Cα coordinate-jitter ensemble for low-res EM UQ (§6.5)."""
-    coords = np.asarray(ca_coords, dtype=float)
+    coords = _as_real_float_array(ca_coords, "ca_coords", reject_bool=True)
     if coords.ndim != 2 or coords.shape[1] != 3:
         raise ValueError(f"ca_coords must have shape (N, 3), got {coords.shape}")
-    if sigma_A < 0.0:
-        raise ValueError(f"sigma_A must be >= 0, got {sigma_A}")
-    if n_draws < 1:
-        raise ValueError(f"n_draws must be >= 1, got {n_draws}")
+    if not np.all(np.isfinite(coords)):
+        raise ValueError("ca_coords contains non-finite values.")
+    sigma_val = _validate_finite_float(sigma_A, "sigma_A", min_value=0.0)
+    n_draws = _validate_strict_int(n_draws, "n_draws", min_value=1)
 
     rng = np.random.default_rng(seed)
-    noise = rng.normal(loc=0.0, scale=float(sigma_A), size=(n_draws, coords.shape[0], 3))
+    noise = rng.normal(loc=0.0, scale=sigma_val, size=(int(n_draws), coords.shape[0], 3))
     return coords[None, :, :] + noise
 
 
@@ -586,7 +947,9 @@ def _stratified_ipw_bca_ci(
     seed: int = 243,
 ) -> dict[str, float]:
     """Compute BCa CI for the equal-weight (IPW) mean across strata."""
-    valid_arrays = [np.asarray(d, dtype=float).ravel() for d in stratum_diffs if len(d) > 0]
+    valid_arrays = [
+        _as_real_float_array(d, "stratum_diffs", reject_bool=True).ravel() for d in stratum_diffs if len(d) > 0
+    ]
     k_strata = len(valid_arrays)
     if k_strata == 0:
         return {
@@ -600,10 +963,28 @@ def _stratified_ipw_bca_ci(
             "n_resamples": int(n_resamples),
         }
 
-    stratum_means = [float(np.mean(arr)) for arr in valid_arrays]
-    point = float(np.mean(stratum_means))
+    arr_scale = max(float(np.max(np.abs(a))) for a in valid_arrays)
+    if not math.isfinite(arr_scale) or arr_scale == 0.0:
+        return {
+            "point": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "se": 0.0,
+            "z0": 0.0,
+            "a": 0.0,
+            "alpha": float(alpha),
+            "n_resamples": int(n_resamples),
+        }
 
-    if all(arr.size <= 1 or float(np.ptp(arr)) == 0.0 for arr in valid_arrays):
+    use_scale = not (1e-100 <= arr_scale <= 1e100)
+    scale_out = _pow2_scale(arr_scale) if use_scale else 1.0
+    work_arrays = [a / scale_out for a in valid_arrays] if use_scale else valid_arrays
+
+    stratum_means = [float(np.mean(arr)) for arr in work_arrays]
+    point_w = float(np.mean(stratum_means))
+
+    if all(arr.size <= 1 or _is_constant_array(arr) for arr in work_arrays):
+        point = _rescale_finite(point_w, scale_out) if use_scale else point_w
         return {
             "point": point,
             "ci_low": point,
@@ -618,7 +999,7 @@ def _stratified_ipw_bca_ci(
     rng = np.random.default_rng(seed)
     boot_stats = np.zeros(n_resamples, dtype=float)
     chunk = 1000
-    for arr in valid_arrays:
+    for arr in work_arrays:
         ns = arr.size
         if ns == 1:
             boot_stats += float(arr[0])
@@ -631,7 +1012,7 @@ def _stratified_ipw_bca_ci(
 
     jack_list: list[float] = []
     sum_means = float(sum(stratum_means))
-    for s_idx, arr in enumerate(valid_arrays):
+    for s_idx, arr in enumerate(work_arrays):
         ns = arr.size
         if ns < 2:
             continue
@@ -640,8 +1021,18 @@ def _stratified_ipw_bca_ci(
         jack_list.extend(((other_sum + loo_means) / float(k_strata)).tolist())
     jack_stats = np.asarray(jack_list, dtype=float)
 
-    ci_low, ci_high, z0, a = _bca_from_boot_and_jack(point, boot_stats, jack_stats, alpha)
-    se = float(np.std(boot_stats, ddof=1)) if boot_stats.size > 1 else 0.0
+    ci_low_w, ci_high_w, z0, a = _bca_from_boot_and_jack(point_w, boot_stats, jack_stats, alpha)
+    se_w = _safe_std(boot_stats, ddof=1)
+    if use_scale:
+        point = _rescale_finite(point_w, scale_out)
+        ci_low = _rescale_finite(ci_low_w, scale_out)
+        ci_high = _rescale_finite(ci_high_w, scale_out)
+        se = _rescale_finite(se_w, scale_out)
+    else:
+        point = point_w
+        ci_low = ci_low_w
+        ci_high = ci_high_w
+        se = se_w
     return {
         "point": point,
         "ci_low": ci_low,
@@ -651,6 +1042,27 @@ def _stratified_ipw_bca_ci(
         "a": a,
         "alpha": float(alpha),
         "n_resamples": int(n_resamples),
+    }
+
+
+def _bca_bootstrap_ci_from_scaled_diffs(
+    diffs_work: np.ndarray,
+    diff_scale: float,
+    *,
+    n_resamples: int,
+    alpha: float,
+    seed: int,
+) -> dict[str, float]:
+    """Run ``bca_bootstrap_ci`` on scaled paired differences and rescale display fields safely."""
+    bca = bca_bootstrap_ci(diffs_work, stat_fn=np.mean, n_resamples=n_resamples, alpha=alpha, seed=seed)
+    if diff_scale == 1.0:
+        return bca
+    return {
+        **bca,
+        "point": _rescale_finite(bca["point"], diff_scale),
+        "ci_low": _rescale_finite(bca["ci_low"], diff_scale),
+        "ci_high": _rescale_finite(bca["ci_high"], diff_scale),
+        "se": _rescale_finite(bca["se"], diff_scale),
     }
 
 
@@ -669,7 +1081,7 @@ def evaluate_strict_and_gate(
     max_stratum_regression: float = 0.03,
     enforce_stratum_guard: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate the Strict AND superiority gate with blocking IPW stratum guard (§6.3, Protocol v3.4).
+    """Evaluate the Strict AND superiority gate with blocking IPW stratum guard (§6.3, Protocol v3.5).
 
     A superiority claim passes ONLY IF ALL core conditions hold simultaneously:
     1. ``p_holm < alpha``
@@ -683,25 +1095,34 @@ def evaluate_strict_and_gate(
     6. ``pass_ipw_positive`` (50/50 IPW balanced-stratum mean ``> 0.0``)
     7. ``pass_stratum_non_regression`` (``min_stratum_mean >= -max_stratum_regression``)
     """
+    alpha = _validate_finite_float(alpha, "alpha", min_value=0.0, max_value=1.0, strict_low=True, strict_high=True)
+    n_resamples = _validate_strict_int(n_resamples, "n_resamples", min_value=2)
+    family_index = _validate_strict_int(family_index, "family_index", min_value=0)
+    min_practical_delta = _validate_finite_float(min_practical_delta, "min_practical_delta")
+    min_r_rb = _validate_finite_float(min_r_rb, "min_r_rb", min_value=-1.0, max_value=1.0)
+    max_stratum_regression = _validate_finite_float(max_stratum_regression, "max_stratum_regression", min_value=0.0)
+
     arr_a = _as_1d_float(scores_a, "scores_a")
     arr_b = _as_1d_float(scores_b, "scores_b")
     if arr_a.size != arr_b.size:
         raise ValueError(f"scores_a and scores_b must have equal length ({arr_a.size} != {arr_b.size})")
 
-    diffs = arr_a - arr_b
+    diffs_work, diff_scale = _safe_paired_diff(arr_a, arr_b)
     wilcox = paired_wilcoxon_signed_rank(arr_a, arr_b)
-    bca = bca_bootstrap_ci(
-        diffs, stat_fn=np.mean, n_resamples=n_resamples, alpha=alpha, seed=seed
-    )
+    bca = _bca_bootstrap_ci_from_scaled_diffs(diffs_work, diff_scale, n_resamples=n_resamples, alpha=alpha, seed=seed)
 
     if p_holm is None:
         if all_family_p_values is not None:
             adj = holm_bonferroni(all_family_p_values)
+            if family_index >= len(adj):
+                raise ValueError(
+                    f"family_index ({family_index}) out of range for all_family_p_values of length {len(adj)}."
+                )
             resolved_p_holm = float(adj[family_index])
         else:
             resolved_p_holm = float(wilcox["p_one_sided_greater"])
     else:
-        resolved_p_holm = float(p_holm)
+        resolved_p_holm = _validate_finite_float(p_holm, "p_holm", min_value=0.0, max_value=1.0)
 
     pass_p_holm = bool(resolved_p_holm < alpha)
     pass_practical_delta = bool(bca["point"] >= min_practical_delta)
@@ -728,12 +1149,12 @@ def evaluate_strict_and_gate(
             mask = np.array([str(s) == name for s in strata_arr], dtype=bool)
             sub_a = arr_a[mask]
             sub_b = arr_b[mask]
-            sub_d = sub_a - sub_b
-            stratum_diff_map[name] = sub_d
+            sub_d_work, sub_d_scale = _safe_paired_diff(sub_a, sub_b)
+            stratum_diff_map[name] = _rescale_finite_array(sub_d_work, sub_d_scale)
             sub_w = paired_wilcoxon_signed_rank(sub_a, sub_b)
-            sub_bca = bca_bootstrap_ci(
-                sub_d,
-                stat_fn=np.mean,
+            sub_bca = _bca_bootstrap_ci_from_scaled_diffs(
+                sub_d_work,
+                sub_d_scale,
                 n_resamples=n_resamples,
                 alpha=alpha,
                 seed=seed + 101 + idx_s,
@@ -752,20 +1173,16 @@ def evaluate_strict_and_gate(
         if "preformed" in stratum_summaries and "cryptic" in stratum_summaries:
             m_pre = stratum_summaries["preformed"]["mean_diff"]
             m_cry = stratum_summaries["cryptic"]["mean_diff"]
-            opposite_sign_cancellation = bool(
-                (m_pre > 0.0 and m_cry < -reg_tol) or (m_cry > 0.0 and m_pre < -reg_tol)
-            )
+            opposite_sign_cancellation = bool((m_pre > 0.0 and m_cry < -reg_tol) or (m_cry > 0.0 and m_pre < -reg_tol))
             ipw_keys = ["preformed", "cryptic"]
         else:
             all_means = [stratum_summaries[k]["mean_diff"] for k in unique_strata]
             opposite_sign_cancellation = bool(
-                len(all_means) >= 2
-                and any(m > 0.0 for m in all_means)
-                and any(m < -reg_tol for m in all_means)
+                len(all_means) >= 2 and any(m > 0.0 for m in all_means) and any(m < -reg_tol for m in all_means)
             )
             ipw_keys = unique_strata
 
-        ipw_mean_diff = float(np.mean([stratum_summaries[k]["mean_diff"] for k in ipw_keys]))
+        ipw_mean_diff = _safe_mean_1d([stratum_summaries[k]["mean_diff"] for k in ipw_keys])
         ipw_bca_ci = _stratified_ipw_bca_ci(
             [stratum_diff_map[k] for k in ipw_keys],
             n_resamples=n_resamples,
@@ -778,12 +1195,7 @@ def evaluate_strict_and_gate(
         pass_stratum_non_regression = bool(min_stratum_mean >= -float(max_stratum_regression))
 
         if enforce_stratum_guard:
-            passed = bool(
-                passed
-                and pass_no_stratum_cancellation
-                and pass_ipw_positive
-                and pass_stratum_non_regression
-            )
+            passed = bool(passed and pass_no_stratum_cancellation and pass_ipw_positive and pass_stratum_non_regression)
 
     return {
         "passed": passed,
@@ -826,8 +1238,9 @@ def prevalence_neutrality_nonparametric_check(
     max_stratum_regression: float = 0.03,
     n_resamples: int = 4000,
     seed: int = 42,
+    precomputed_bca: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Nonparametric prevalence-neutrality check immune to skewness & R^2 shrinkage paradoxes (Protocol v3.4).
+    """Nonparametric prevalence-neutrality check immune to skewness & R^2 shrinkage paradoxes (Protocol v3.5).
 
     Replaces the deprecated parametric centered-OLS check (which suffered a reverse-incentive
     paradox where *less* prevalence confounding produced higher residual variance and failed
@@ -847,11 +1260,10 @@ def prevalence_neutrality_nonparametric_check(
     pi = _as_1d_float(pi_values, "pi_values")
     n_dist = _as_1d_float(n_dist_values, "n_dist_values")
     if not (y.size == pi.size == n_dist.size):
-        raise ValueError(
-            f"Length mismatch: diffs={y.size}, pi_values={pi.size}, n_dist_values={n_dist.size}"
-        )
-    if not (0.0 < alpha < 1.0):
-        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+        raise ValueError(f"Length mismatch: diffs={y.size}, pi_values={pi.size}, n_dist_values={n_dist.size}")
+    alpha = _validate_finite_float(alpha, "alpha", min_value=0.0, max_value=1.0, strict_low=True, strict_high=True)
+    max_stratum_regression = _validate_finite_float(max_stratum_regression, "max_stratum_regression", min_value=0.0)
+    n_resamples = _validate_strict_int(n_resamples, "n_resamples", min_value=2)
     if np.any(pi <= 0.0) or np.any(n_dist <= 0.0):
         raise ValueError("pi_values and n_dist_values must be strictly positive")
 
@@ -860,7 +1272,7 @@ def prevalence_neutrality_nonparametric_check(
     log_n = np.log(n_dist)
 
     def _safe_spearman(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
-        if a.size < 3 or float(np.ptp(a)) <= 1e-15 or float(np.ptp(b)) <= 1e-15:
+        if a.size < 3 or _is_constant_array(a, rel_tol=1e-15) or _is_constant_array(b, rel_tol=1e-15):
             return 0.0, 1.0
         res = stats.spearmanr(a, b)
         rho = float(res.statistic)
@@ -873,27 +1285,30 @@ def prevalence_neutrality_nonparametric_check(
     rho_log_pi, p_log_pi = _safe_spearman(y, log_pi)
     rho_log_n, p_log_n = _safe_spearman(y, log_n)
 
-    median_pi = float(np.median(pi))
+    median_pi = _safe_median_1d(pi)
     low_mask = pi <= median_pi
     high_mask = pi > median_pi
     if not np.any(high_mask):
-        low_mean = float(np.mean(y))
-        high_mean = float(np.mean(y))
+        low_mean = _safe_mean_1d(y)
+        high_mean = low_mean
         n_low = n
         n_high = 0
     else:
-        low_mean = float(np.mean(y[low_mask]))
-        high_mean = float(np.mean(y[high_mask]))
+        low_mean = _safe_mean_1d(y[low_mask])
+        high_mean = _safe_mean_1d(y[high_mask])
         n_low = int(np.sum(low_mask))
         n_high = int(np.sum(high_mask))
 
-    bca = bca_bootstrap_ci(y, stat_fn=np.mean, n_resamples=n_resamples, alpha=alpha, seed=seed)
+    bca = (
+        dict(precomputed_bca)
+        if precomputed_bca is not None
+        else bca_bootstrap_ci(y, stat_fn=np.mean, n_resamples=n_resamples, alpha=alpha, seed=seed)
+    )
     pass_bca_lcl_positive = bool(bca["point"] > 0.0 and bca["ci_low"] > 0.0)
     pass_low_prev_non_regression = bool(low_mean >= -float(max_stratum_regression))
     low_n_warning = bool(n < 10)
-    prevalence_neutral_pass = bool(
-        n >= 4 and pass_bca_lcl_positive and pass_low_prev_non_regression
-    )
+    prevalence_bias_warning = bool(rho_log_pi > 0.5 and p_log_pi < 0.05)
+    prevalence_neutral_pass = bool(n >= 4 and pass_bca_lcl_positive and pass_low_prev_non_regression)
 
     return {
         "method": "nonparametric_spearman_and_median_split",
@@ -916,6 +1331,7 @@ def prevalence_neutrality_nonparametric_check(
         "pass_bca_lcl_positive": pass_bca_lcl_positive,
         "pass_low_prevalence_non_regression": pass_low_prev_non_regression,
         "low_n_warning": low_n_warning,
+        "prevalence_bias_warning": prevalence_bias_warning,
         "prevalence_neutral_pass": prevalence_neutral_pass,
     }
 
@@ -940,7 +1356,7 @@ def evaluate_neutral_superiority_gate(
     n_resamples: int = 4000,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Prevalence-neutral superiority gate combining PR-AUC, directional AUROC co-gate, and nonparametric prevalence check (Protocol v3.4).
+    """Prevalence-neutral superiority gate combining PR-AUC, directional AUROC co-gate, and nonparametric prevalence check (Protocol v3.5).
 
     Passes ONLY IF ALL THREE hold simultaneously:
     1. ``evaluate_strict_and_gate`` on ``PR-AUC`` passes (one-sided superiority Holm,
@@ -948,10 +1364,23 @@ def evaluate_neutral_superiority_gate(
        plus blocking stratum guard).
     2. Directional ``AUROC`` non-regression co-gate passes (``mean_diff >= min_auroc_delta``
        default ``0.0``, lower 95% BCa CI ``>= -max_auroc_ci_regression`` default ``-0.02``,
-       and no opposite-sign stratum cancellation — NOT a second Holm superiority gate).
+       and when ``enforce_stratum_guard=True``: 50/50 IPW ``mean_diff >= min_auroc_delta``
+       default ``0.0`` and no opposite-sign stratum cancellation — NOT a second Holm superiority gate).
     3. ``prevalence_neutrality_nonparametric_check`` on ``PR-AUC`` diffs passes
        (full BCa LCL ``> 0`` and low-prevalence half non-regression ``>= -max_stratum_regression``).
     """
+    alpha = _validate_finite_float(alpha, "alpha", min_value=0.0, max_value=1.0, strict_low=True, strict_high=True)
+    min_pr_auc_delta = _validate_finite_float(min_pr_auc_delta, "min_pr_auc_delta")
+    min_auroc_delta = _validate_finite_float(min_auroc_delta, "min_auroc_delta")
+    max_auroc_ci_regression = _validate_finite_float(max_auroc_ci_regression, "max_auroc_ci_regression", min_value=0.0)
+    min_r_rb = _validate_finite_float(min_r_rb, "min_r_rb", min_value=-1.0, max_value=1.0)
+    max_stratum_regression = _validate_finite_float(max_stratum_regression, "max_stratum_regression", min_value=0.0)
+    n_resamples = _validate_strict_int(n_resamples, "n_resamples", min_value=2)
+    if p_holm_pr_auc is not None:
+        p_holm_pr_auc = _validate_finite_float(p_holm_pr_auc, "p_holm_pr_auc", min_value=0.0, max_value=1.0)
+    if p_holm_auroc is not None:
+        p_holm_auroc = _validate_finite_float(p_holm_auroc, "p_holm_auroc", min_value=0.0, max_value=1.0)
+
     pr_a = _as_1d_float(pr_auc_a, "pr_auc_a")
     pr_b = _as_1d_float(pr_auc_b, "pr_auc_b")
     au_a = _as_1d_float(auroc_a, "auroc_a")
@@ -973,13 +1402,16 @@ def evaluate_neutral_superiority_gate(
         enforce_stratum_guard=enforce_stratum_guard,
     )
 
-    au_diffs = au_a - au_b
+    au_diffs_work, au_diff_scale = _safe_paired_diff(au_a, au_b)
     au_wilcox = paired_wilcoxon_signed_rank(au_a, au_b)
-    au_bca = bca_bootstrap_ci(
-        au_diffs, stat_fn=np.mean, n_resamples=n_resamples, alpha=alpha, seed=seed + 500
+    au_bca = _bca_bootstrap_ci_from_scaled_diffs(
+        au_diffs_work, au_diff_scale, n_resamples=n_resamples, alpha=alpha, seed=seed + 500
     )
     au_stratum_summaries: dict[str, dict[str, Any]] = {}
     au_opposite_sign_cancellation = False
+    au_ipw_mean_diff: float | None = None
+    au_min_stratum_mean: float | None = None
+    auroc_pass_ipw_non_regression = True
     if strata is not None:
         strata_arr = np.asarray(list(strata), dtype=object)
         if strata_arr.size != au_a.size:
@@ -992,7 +1424,7 @@ def evaluate_neutral_superiority_gate(
             sub_w = paired_wilcoxon_signed_rank(sub_a, sub_b)
             au_stratum_summaries[name] = {
                 "n": int(sub_a.size),
-                "mean_diff": float(np.mean(sub_a - sub_b)),
+                "mean_diff": float(sub_w["mean_diff"]),
                 "median_diff": float(sub_w["median_diff"]),
                 "r_rb": float(sub_w["r_rb"]),
                 "p_two_sided": float(sub_w["p_two_sided"]),
@@ -1004,22 +1436,29 @@ def evaluate_neutral_superiority_gate(
             au_opposite_sign_cancellation = bool(
                 (m_pre > 0.0 and m_cry < -reg_tol) or (m_cry > 0.0 and m_pre < -reg_tol)
             )
+            au_ipw_keys = ["preformed", "cryptic"]
         else:
             all_means = [au_stratum_summaries[k]["mean_diff"] for k in unique_strata]
             au_opposite_sign_cancellation = bool(
-                len(all_means) >= 2
-                and any(m > 0.0 for m in all_means)
-                and any(m < -reg_tol for m in all_means)
+                len(all_means) >= 2 and any(m > 0.0 for m in all_means) and any(m < -reg_tol for m in all_means)
             )
+            au_ipw_keys = unique_strata
+        au_ipw_mean_diff = _safe_mean_1d([au_stratum_summaries[k]["mean_diff"] for k in au_ipw_keys])
+        au_min_stratum_mean = float(min(au_stratum_summaries[k]["mean_diff"] for k in unique_strata))
+        auroc_pass_ipw_non_regression = bool(au_ipw_mean_diff >= float(min_auroc_delta))
 
     auroc_pass_directional = bool(au_bca["point"] >= float(min_auroc_delta))
-    auroc_pass_bca_non_regression = bool(
-        au_bca["ci_low"] >= -float(max_auroc_ci_regression)
-    )
+    auroc_pass_bca_non_regression = bool(au_bca["ci_low"] >= -float(max_auroc_ci_regression))
     auroc_pass_no_cancel = bool(not au_opposite_sign_cancellation)
-    auroc_passed = bool(
-        auroc_pass_directional and auroc_pass_bca_non_regression and auroc_pass_no_cancel
-    )
+    if enforce_stratum_guard:
+        auroc_passed = bool(
+            auroc_pass_directional
+            and auroc_pass_bca_non_regression
+            and auroc_pass_no_cancel
+            and auroc_pass_ipw_non_regression
+        )
+    else:
+        auroc_passed = bool(auroc_pass_directional and auroc_pass_bca_non_regression)
     auroc_gate = {
         "passed": auroc_passed,
         "co_gate_mode": "directional_non_regression",
@@ -1028,12 +1467,14 @@ def evaluate_neutral_superiority_gate(
             "pass_directional_delta": auroc_pass_directional,
             "pass_bca_non_regression": auroc_pass_bca_non_regression,
             "pass_no_stratum_cancellation": auroc_pass_no_cancel,
+            "pass_ipw_non_regression": auroc_pass_ipw_non_regression,
         },
         "thresholds": {
             "alpha": float(alpha),
             "min_auroc_delta": float(min_auroc_delta),
             "max_auroc_ci_regression": float(max_auroc_ci_regression),
             "max_stratum_regression": float(max_stratum_regression),
+            "enforce_stratum_guard": bool(enforce_stratum_guard),
         },
         "p_holm": float(p_holm_auroc) if p_holm_auroc is not None else float(au_wilcox["p_one_sided_greater"]),
         "mean_diff": float(au_bca["point"]),
@@ -1043,23 +1484,23 @@ def evaluate_neutral_superiority_gate(
         "bca_ci": au_bca,
         "strata": au_stratum_summaries,
         "opposite_sign_cancellation": au_opposite_sign_cancellation,
+        "ipw_mean_diff": au_ipw_mean_diff,
+        "min_stratum_mean": au_min_stratum_mean,
     }
 
+    pr_diffs_work, pr_diff_scale = _safe_paired_diff(pr_a, pr_b)
     prevalence_check = prevalence_neutrality_nonparametric_check(
-        pr_a - pr_b,
+        _rescale_finite_array(pr_diffs_work, pr_diff_scale),
         pi_values=pi_values,
         n_dist_values=n_dist_values,
         alpha=alpha,
         max_stratum_regression=max_stratum_regression,
         n_resamples=n_resamples,
-        seed=seed + 700,
+        seed=seed,
+        precomputed_bca=pr_auc_gate["bca_ci"],
     )
 
-    passed = bool(
-        pr_auc_gate["passed"]
-        and auroc_gate["passed"]
-        and prevalence_check["prevalence_neutral_pass"]
-    )
+    passed = bool(pr_auc_gate["passed"] and auroc_gate["passed"] and prevalence_check["prevalence_neutral_pass"])
     return {
         "passed": passed,
         "criteria": {

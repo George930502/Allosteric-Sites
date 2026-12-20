@@ -1,5 +1,7 @@
 # Environment & Python artifacts
 .env
+.env.*
+!/.env.example
 .venv/
 .tools/
 __pycache__/
@@ -35,11 +37,18 @@ src/*/AGENTS.md
 
 # Large fetchable structural, binary, database, and PDF artifacts
 *.cif
+*.cif.gz
+*.cif.tmp
 *.pdb
+*.pdb.gz
 *.sqlite
+*.sqlite3
 *.db
 *.pdf
-data/structures/alphafold/*.json
+data/benchmarks/structures/*
+!data/benchmarks/structures/.gitkeep
+data/structures/alphafold/*
+!data/structures/alphafold/.gitkeep
 
 # Local experiment outputs (keep directory placeholder)
 outputs/*
