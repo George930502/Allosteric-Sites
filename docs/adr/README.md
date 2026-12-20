@@ -1,6 +1,6 @@
 # Architecture Decision Records (ADRs)
 
-This directory records the durable architectural and methodological decisions governing **Allosteric Sites** (`v0.8.0` | `evalpipe 0.6.0` | `Protocol v3.5` | locked `v1.3` suite | result schema `v4.0.0`). Each ADR captures *why* a foundational constraint exists, the exact contract enforced in code, and its trade-offs so Stage 2+ contributors can extend the library without weakening scientific neutrality, holdout sanctity, or repository governance.
+This directory records the durable architectural and methodological decisions governing **Allosteric Sites** (`v1.0.0` | `evalpipe 0.6.0` | `Protocol v3.5` | locked `v1.3` suite | result schema `v4.0.0`). Each ADR captures *why* a foundational constraint exists, the exact contract enforced in code, and its trade-offs so Stage 2+ contributors can extend the library without weakening scientific neutrality, holdout sanctity, or repository governance.
 
 > For system structure and module boundaries see [ARCHITECTURE.md](../../ARCHITECTURE.md). For full mathematical and operational specifications see [evaluation_protocol.md](../protocol/evaluation_protocol.md), [benchmark_design_sop.md](../protocol/benchmark_design_sop.md), and the [docs/README.md](../README.md) index.
 

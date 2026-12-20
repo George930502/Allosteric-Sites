@@ -1,6 +1,6 @@
 # Contributing to Allosteric Sites
 
-Thank you for contributing! **Allosteric Sites** (`v0.8.0`) serves both as a **plug-and-play blind evaluation platform (`src/evalpipe/`, `evalpipe 0.6.0` / `Protocol v3.5`)** for external collaborators and as a **collaborative 5-paradigm research workspace (`src/allostery/`, `experiments/`, `docs/`)** for advancing allosteric site discovery.
+Thank you for contributing! **Allosteric Sites** (`v1.0.0`) serves both as a **plug-and-play blind evaluation platform (`src/evalpipe/`, `evalpipe 0.6.0` / `Protocol v3.5`)** for external collaborators and as a **collaborative 5-paradigm research workspace (`src/allostery/`, `experiments/`, `docs/`)** for advancing allosteric site discovery.
 
 ---
 

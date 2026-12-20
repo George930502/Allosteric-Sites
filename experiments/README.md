@@ -1,6 +1,6 @@
 # Cross-Paradigm Executive Leaderboard & Research Progress Hub
 
-This directory is the committed **Single Source of Truth (SSOT)** research ledger for **Allosteric Sites** (`v0.8.0` | `evalpipe 0.6.0` | `Protocol v3.5` | schema `v4.0.0` | locked `v1.3` 5-manifest benchmark suite). It stores living 5-paradigm benchmark reports, `29` Pydantic-validated schema `v4.0.0` compact result summaries (each strictly under the `250 KiB (256,000 bytes)` repository cap), the collaborative Stage 2+ research workspace (`research/`), and the permanent negative-results & falsification ledger, while bulky per-solver raw `evalpipe` runs remain in gitignored `outputs/runs/`.
+This directory is the committed **Single Source of Truth (SSOT)** research ledger for **Allosteric Sites** (`v1.0.0` | `evalpipe 0.6.0` | `Protocol v3.5` | schema `v4.0.0` | locked `v1.3` 5-manifest benchmark suite). It stores living 5-paradigm benchmark reports, `29` Pydantic-validated schema `v4.0.0` compact result summaries (each strictly under the `250 KiB (256,000 bytes)` repository cap), the collaborative Stage 2+ research workspace (`research/`), and the permanent negative-results & falsification ledger, while bulky per-solver raw `evalpipe` runs remain in gitignored `outputs/runs/`.
 
 ---
 

@@ -1,6 +1,6 @@
 # System Architecture
 
-> **Design Objective:** Provide a domain-bounded, scientifically isolated, plug-and-play, and reproducible research software architecture for allosteric site discovery (`v0.8.0`). Every solver—classical physics, traditional ML, deep learning, hybrid, pure quantum, or collaborator submission—plugs into a single immutable evaluation harness (`evalpipe 0.6.0` / `Protocol v3.5`) governed by AST-enforced dependency isolation and 10-Factor Policy-as-Code automation.
+> **Design Objective:** Provide a domain-bounded, scientifically isolated, plug-and-play, and reproducible research software architecture for allosteric site discovery (`v1.0.0`). Every solver—classical physics, traditional ML, deep learning, hybrid, pure quantum, or collaborator submission—plugs into a single immutable evaluation harness (`evalpipe 0.6.0` / `Protocol v3.5`) governed by AST-enforced dependency isolation and 10-Factor Policy-as-Code automation.
 
 ---
 
@@ -33,7 +33,7 @@ src/
 │   ├── metrics.py            # Tie-averaged PR-AUC, AUROC, EF@5%/10%, max-JI@Top-K (JI>=0.25), multi-ligand DCA/DCC & connectivity re-exports
 │   └── stats.py              # Dual-scale Holm-Bonferroni, one-sided Wilcoxon (clamped r_rb), order-invariant BCa, TOST, anti-cancellation & prevalence neutrality
 │
-└── allostery/                # Layer 2: Validated Core Research Library (16 Modules + Packaged Data Catalog; __version__ = "0.8.0")
+└── allostery/                # Layer 2: Validated Core Research Library (16 Modules + Packaged Data Catalog; __version__ = "1.0.0")
     ├── interface.py          # Re-export of canonical evalpipe.contract symbols
     ├── _shared.py            # Shared cross-paradigm helpers (SE(3) canonicalization, hashing, tempdir subprocess helpers, .tools/ resolution)
     ├── _ml_runtime.py        # Shared learned-solver runtime & provenance loader reading packaged solver_provenance_catalog.json via importlib.resources

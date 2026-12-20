@@ -1,6 +1,6 @@
 """Allosteric site discovery solver package organized across all 5 MECE paradigms.
 
-Active baseline domains (``v0.8.0`` / ``evalpipe 0.6.0`` / Protocol ``v3.5`` / ``v1.3``):
+Active baseline domains (``v1.0.0`` / ``evalpipe 0.6.0`` / Protocol ``v3.5`` / ``v1.3``):
 - ``allostery.classical``: Pure Classical Physics baselines across 4 semantic modules
   (with PAVA-detrended ablation companions quarantined in ``ablation_registry``).
 - ``allostery.ml``: Pure Traditional ML baselines in ``pocket_descriptors``.
@@ -43,7 +43,7 @@ from allostery.registry import (
     total_active_solvers,
 )
 
-__version__: str = "0.8.0"
+__version__: str = "1.0.0"
 
 __all__ = [
     "ABLATION_COMPANION_PAIRS",

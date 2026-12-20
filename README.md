@@ -1,13 +1,13 @@
 # Allosteric Sites
 
 [![CI](https://github.com/George930502/Allosteric-Sites/actions/workflows/ci.yml/badge.svg)](https://github.com/George930502/Allosteric-Sites/actions/workflows/ci.yml)
-[![Version 0.8.0](https://img.shields.io/badge/version-0.8.0-informational.svg)](CHANGELOG.md)
+[![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-informational.svg)](CHANGELOG.md)
 [![EvalPipe 0.6.0 / Protocol v3.5](https://img.shields.io/badge/evalpipe-0.6.0%20%7C%20Protocol%20v3.5-blueviolet.svg)](docs/protocol/evaluation_protocol.md)
 [![Dataset v1.3](https://img.shields.io/badge/dataset-v1.3%20(89%20targets)-teal.svg)](data/DATA_MANIFEST.md)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**Allosteric Sites** (`v0.8.0`) is a scientific-neutral benchmark and blind evaluation platform (`evalpipe 0.6.0` / `Protocol v3.5`) for discovering allosteric binding sites from static apo protein structures across classical physics, traditional ML, deep learning, hybrid, and quantum paradigms. It pairs an immutable, holdout-guarded evaluation harness (`src/evalpipe/`) and plug-and-play collaborator sandbox (`submissions/`) with a modular 5-paradigm research library (`src/allostery/`) and reproducible discovery ledgers (`experiments/`, `docs/`).
+**Allosteric Sites** (`v1.0.0`) is a scientific-neutral benchmark and blind evaluation platform (`evalpipe 0.6.0` / `Protocol v3.5`) for discovering allosteric binding sites from static apo protein structures across classical physics, traditional ML, deep learning, hybrid, and quantum paradigms. It pairs an immutable, holdout-guarded evaluation harness (`src/evalpipe/`) and plug-and-play collaborator sandbox (`submissions/`) with a modular 5-paradigm research library (`src/allostery/`) and reproducible discovery ledgers (`experiments/`, `docs/`).
 
 ---
 
@@ -93,7 +93,7 @@ If you use this benchmark, evaluation harness, or biophysical analysis in your r
 @software{chang2026allostericsites,
   author       = {Chang, Yi-Chun},
   title        = {{Allosteric Sites}: Scientific-Neutral Benchmark, Evaluation Harness, and Quantum-Biophysical Research Framework},
-  version      = {0.8.0},
+  version      = {1.0.0},
   year         = {2026},
   license      = {MIT},
   url          = {https://github.com/George930502/Allosteric-Sites}

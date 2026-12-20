@@ -4,6 +4,17 @@ All notable changes to **Allosteric Sites** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-21
+
+### Milestone — Frozen Scientific-Neutral Benchmark & 5-Paradigm Evaluation Platform
+- **Stable Public Contract (`v1.0.0`):** Freezes the Stage-1 scientific-neutral benchmark suite, blind evaluation harness, collaborator sandbox (`submissions/`), and 10-Factor Policy-as-Code CI governance as the stable foundation for Stage-2+ novel method development (`v1.1.0+`).
+- **Frozen Internal Scientific Provenance (Zero Baseline Re-Runs):** Preserves immutable internal provenance constants (`evalpipe 0.6.0` / `Protocol v3.5` / SHA-256 locked `v1.3` 5-manifest 89-target benchmark suite / Pydantic schema `v4.0.0` 29 compact result ledgers covering all `44` active certified baselines + `6` quarantined PAVA ablations across all `5` MECE paradigms).
+
+### Fixed
+- **CI Determinism & Node 24 Runtime Parity:** Disabled ANSI color styling in the shared `CliRunner` test fixture (`NO_COLOR=1`, `TERM=dumb`) with an explicit `GITHUB_ACTIONS=true` regression test in [tests/evalpipe/test_cli.py](tests/evalpipe/test_cli.py), upgraded GitHub Actions workflow actions to native Node 24 (`actions/checkout@v7`, `actions/setup-python@v7`, `astral-sh/setup-uv@v10.4.2`), pinned single-threaded BLAS (`OMP/OPENBLAS/MKL_NUM_THREADS=1`), and aligned the CI sdist `.env.example` check with `.gitignore`.
+
+---
+
 ## [0.8.0] - 2026-12-20
 
 ### Added
@@ -180,6 +191,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Initial `evalpipe` Harness (`src/evalpipe/`):** Blind evaluation runner, canonical `AllostericSolver` Dual-Track contract, holdout anti-peeking guards, resolution-tier hygiene (`R1`/`R2`/`R3`), size-invariant projection, statistical comparison CLI, and collaborator sandbox (`submissions/_template/`).
 - **First-Principles Scientific Documentation (`docs/`):** Challenge scope, target structural dossier, biochemical foundations, allostery structural atlas, literature survey, quantum biophysics roadmap, benchmark design SOP, and evaluation protocol.
 
+[1.0.0]: https://github.com/George930502/Allosteric-Sites/compare/v0.8.0...v1.0.0
 [0.8.0]: https://github.com/George930502/Allosteric-Sites/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/George930502/Allosteric-Sites/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/George930502/Allosteric-Sites/compare/v0.5.0...v0.6.0

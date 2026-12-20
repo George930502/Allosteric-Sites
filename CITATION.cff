@@ -2,8 +2,8 @@ cff-version: 1.2.0
 type: software
 message: "If you use this benchmark, evaluation harness, or biophysical analysis in your research, please cite it using the metadata below."
 title: "Allosteric Sites: Scientific-Neutral Benchmark, Evaluation Harness, and Quantum-Biophysical Research Framework"
-version: "0.8.0"
-date-released: "2026-12-20"
+version: "1.0.0"
+date-released: "2026-12-21"
 license: MIT
 repository-code: "https://github.com/George930502/Allosteric-Sites"
 url: "https://github.com/George930502/Allosteric-Sites"

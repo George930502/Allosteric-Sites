@@ -35,7 +35,7 @@ from allostery.registry import (
 
 
 def test_version_and_single_source_5_paradigm_invariants() -> None:
-    assert allostery.__version__ == "0.8.0"
+    assert allostery.__version__ == "1.0.0"
     assert CANONICAL_TAXONOMY_GROUPS == (
         "classical",
         "sanity_control",

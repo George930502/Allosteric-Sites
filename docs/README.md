@@ -1,6 +1,6 @@
 # Documentation Index
 
-This directory contains the scientific background, biophysical theory, evaluation protocol, architecture decision records, and canonical bibliography for **Allosteric Sites** (`v0.8.0`).
+This directory contains the scientific background, biophysical theory, evaluation protocol, architecture decision records, and canonical bibliography for **Allosteric Sites** (`v1.0.0`).
 
 > Looking to get started quickly with your own method? Start at [README.md](../README.md), [CONTRIBUTING.md](../CONTRIBUTING.md), [submissions/README.md](../submissions/README.md), and the live benchmark hub [experiments/README.md](../experiments/README.md).
 
