@@ -1,0 +1,144 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish or update (e.g., v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: Invalid release tag '$tag' (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Sync locked dependencies
+        run: uv sync --dev --frozen
+
+      - name: Verify tag matches pyproject.toml version
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="${{ steps.meta.outputs.version }}"
+          actual="$(uv run python -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "ERROR: Tag version ($expected) != pyproject.toml version ($actual)" >&2
+            exit 1
+          fi
+          echo "Verified tag ${{ steps.meta.outputs.tag }} == pyproject.toml version $actual"
+
+      - name: Run release hygiene & manifest gates
+        run: |
+          uv run ruff check src tests scripts submissions
+          uv run ruff format --check src tests scripts submissions
+          uv run evalpipe verify-manifests
+          uv run python scripts/repo_hygiene_check.py
+
+      - name: Build and audit wheel & sdist distributions
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist_release && mkdir -p dist_release
+          uv build --wheel --sdist --out-dir dist_release
+          uv run python -c '
+          import glob, posixpath, sys, tarfile, zipfile
+          out_dir = sys.argv[1]
+          wheels = sorted(glob.glob(out_dir + "/*.whl"))
+          sdists = sorted(glob.glob(out_dir + "/*.tar.gz"))
+          assert len(wheels) == 1 and len(sdists) == 1, (wheels, sdists)
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = set(zf.namelist())
+          assert "allostery/data/solver_provenance_catalog.json" in names
+          assert not [n for n in names if n.startswith("src/")]
+          forbidden_prefixes = (".local/", ".agents/", ".tools/", ".licenses/", ".internal/", "docs_zh/")
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              rels = [m.name.split("/", 1)[1] for m in tf.getmembers() if m.isfile() and "/" in m.name]
+          leaks = [
+              r for r in rels
+              if r.lower().startswith(forbidden_prefixes)
+              or posixpath.basename(r.lower()) in ("agents.md", ".env")
+              or (posixpath.basename(r.lower()).startswith(".env.") and r.lower() != ".env.example")
+          ]
+          assert not leaks, f"Forbidden files leaked into sdist: {leaks[:10]}"
+          print(f"Verified wheel ({len(names)} files) and sdist ({len(rels)} files, 0 leaks)")
+          ' dist_release
+          (cd dist_release && sha256sum *.whl *.tar.gz > SHA256SUMS.txt)
+          cat dist_release/SHA256SUMS.txt
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run python -c '
+          import pathlib, re, sys
+          version = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pat = re.compile(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|^\[[0-9]|\Z)", re.MULTILINE | re.DOTALL)
+          m = pat.search(text)
+          if m and m.group(1).strip():
+              body = m.group(1).strip() + "\n"
+          else:
+              body = f"Release `v{version}` of Allosteric Sites.\n"
+          pathlib.Path("release_notes.md").write_text(body, encoding="utf-8")
+          ' "${{ steps.meta.outputs.version }}"
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ steps.meta.outputs.tag }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist_release/*.whl dist_release/*.tar.gz dist_release/SHA256SUMS.txt --clobber
+            gh release edit "$tag" --notes-file release_notes.md --latest
+          else
+            gh release create "$tag" dist_release/*.whl dist_release/*.tar.gz dist_release/SHA256SUMS.txt \
+              --title "$tag — Allosteric Sites" \
+              --notes-file release_notes.md \
+              --latest
+          fi

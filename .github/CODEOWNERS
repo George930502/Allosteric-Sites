@@ -1,0 +1,8 @@
+# Code owners for locked governance, harness, and benchmark surfaces.
+# Collaborator PRs touching these paths automatically request maintainer review.
+*                                  @George930502
+/src/evalpipe/                     @George930502
+/data/benchmarks/                  @George930502
+/scripts/repo_hygiene_check.py     @George930502
+/.github/                          @George930502
+/docs/adr/                         @George930502

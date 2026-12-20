@@ -1,6 +1,7 @@
 # Allosteric Sites
 
 [![CI](https://github.com/George930502/Allosteric-Sites/actions/workflows/ci.yml/badge.svg)](https://github.com/George930502/Allosteric-Sites/actions/workflows/ci.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/George930502/Allosteric-Sites)](https://github.com/George930502/Allosteric-Sites/releases/tag/v1.0.0)
 [![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-informational.svg)](CHANGELOG.md)
 [![EvalPipe 0.6.0 / Protocol v3.5](https://img.shields.io/badge/evalpipe-0.6.0%20%7C%20Protocol%20v3.5-blueviolet.svg)](docs/protocol/evaluation_protocol.md)
 [![Dataset v1.3](https://img.shields.io/badge/dataset-v1.3%20(89%20targets)-teal.svg)](data/DATA_MANIFEST.md)

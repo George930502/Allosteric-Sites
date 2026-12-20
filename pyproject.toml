@@ -37,6 +37,13 @@ dev = [
 [project.scripts]
 evalpipe = "evalpipe.cli:app"
 
+[project.urls]
+Homepage = "https://github.com/George930502/Allosteric-Sites"
+Repository = "https://github.com/George930502/Allosteric-Sites"
+Issues = "https://github.com/George930502/Allosteric-Sites/issues"
+Changelog = "https://github.com/George930502/Allosteric-Sites/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/George930502/Allosteric-Sites/blob/main/docs/README.md"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/evalpipe", "src/allostery"]
 artifacts = ["src/allostery/data/*.json"]
