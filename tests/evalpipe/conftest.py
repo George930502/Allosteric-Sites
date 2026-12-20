@@ -440,4 +440,4 @@ def write_mini_benchmark_workspace() -> Any:
 
 @pytest.fixture
 def cli_runner() -> CliRunner:
-    return CliRunner()
+    return CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})

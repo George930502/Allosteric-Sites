@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,8 @@ import evalpipe.cli as cli_mod
 from evalpipe.cli import _parse_target_list_option, app
 from evalpipe.contract import ComparisonReport, EvaluationRunReport, SpecificityReport
 from evalpipe.sanity_solvers import RandomNoiseSolver
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def test_cli_verify_manifests_default_and_custom(cli_runner: CliRunner) -> None:
@@ -509,11 +512,17 @@ def test_cli_compare_connectivity_error_exit_and_json_output_wiring(
 def test_cli_specificity_pseudo_patch_option_and_duplicate_json_target_list(
     cli_runner: CliRunner,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """specificity-predictions exposes --pseudo-patch-size and _parse_target_list_option rejects duplicate JSON keys."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
     res_help = cli_runner.invoke(app, ["specificity-predictions", "--help"])
     assert res_help.exit_code == 0
-    assert "--pseudo-patch-size" in res_help.output
+    assert "\x1b[" not in res_help.output
+    assert "--pseudo-patch-size" in _ANSI_ESCAPE_RE.sub("", res_help.output)
 
     dup_file = tmp_path / "dup_targets.json"
     dup_file.write_text('{"target_ids": ["T1"], "target_ids": ["T2"]}', encoding="utf-8")
